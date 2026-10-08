@@ -240,14 +240,18 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert validity: %s to %s\n",
              before_str.c_str(), after_str.c_str());
 
-    if (X509_cmp_time(before, &now) >= 0) {
+    // ASN1_TIME_cmp_time_t: -1/0/1 if earlier/equal/later than now, -2 on error
+    // (replaces X509_cmp_time, deprecated in OpenSSL 4.0)
+    int rc = ASN1_TIME_cmp_time_t(before, now);
+    if (rc > 0 || rc == -2) {
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert is not yet valid (notBefore=%s)\n", before_str.c_str());
         throw AuthError(AuthErrorCode::TlsConfigError,
             "Client TLS certificate validity date is in the future (notBefore=" + before_str + ")");
     }
-    if (X509_cmp_time(after, &now) <= 0) {
+    rc = ASN1_TIME_cmp_time_t(after, now);
+    if (rc <= 0) {
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert has expired (notAfter=%s)\n", after_str.c_str());
