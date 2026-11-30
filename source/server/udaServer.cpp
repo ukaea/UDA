@@ -10,9 +10,9 @@
 #include <string>
 #include <stdexcept>
 
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 #include <authentication/auth_error.h>
-#include <authentication/authLog.h>
+#include <authentication/auth_log.h>
 #include <common/uda_env_options.hpp>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
@@ -49,6 +49,13 @@ using PayloadType = std::unordered_map<std::string, std::string>;
 
 #ifdef SECURITYENABLED
 #  include <security/serverAuthentication.h>
+#endif
+
+// The SECURITYENABLED path replaces handshakeClient() with authenticateClient(), which
+// never runs the bearer-token gate: with OIDC also enabled, UDA_SERVER_AUTHENTICATION=OIDC
+// would serve every client unchecked. Refuse the combination at build time.
+#if defined(SECURITYENABLED) && defined(OIDCAUTHENTICATION)
+#  error "SECURITYENABLED bypasses the OIDC bearer-token handshake; build with ENABLE_OIDC_AUTH=OFF or without SECURITYENABLED"
 #endif
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
@@ -463,7 +470,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     //
     // The expiry comes from the token verified at the handshake, not from whatever the
     // client last sent: a later token is not decoded at all, let alone trusted.
-    if (auth_session.expired(std::time(nullptr))) {
+    //
+    // A client that is closing down is not refused: it is leaving anyway, the closedown
+    // test below handles it, and replying would write to a socket it has already closed.
+    const bool client_closing =
+        client_block->timeout == 0 || (client_block->clientFlags & CLIENTFLAG_CLOSEDOWN);
+    if (!client_closing && auth_session.expired(std::time(nullptr))) {
         AUTH_LOG(UDA_LOG_INFO,
             "Auth: bearer token for this session has expired; closing the connection\n");
         {
@@ -1168,8 +1180,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     int auth_err_code = 999;
 
 #ifdef OIDCAUTHENTICATION
+    // An empty value counts as unset, in both this branch and the non-OIDC one below.
     const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION");
-    if (auth_env != nullptr) {
+    if (auth_env != nullptr && auth_env[0] != '\0') {
         const auto gate = uda::server::check_oidc_client_auth(client_block, auth_env);
         if (gate.failed) {
             UDA_ADD_ERROR(gate.error_code, gate.message.c_str());
@@ -1194,11 +1207,27 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         // Free the XDR-decoded payload regardless of auth outcome. From here the token has
         // served its purpose: the session runs on the claims just verified, and later
         // copies arriving with each request are dropped without being decoded at all.
-        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_OAUTH) {
+        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_BEARER) {
             free(client_block->authenticationBlock.payload);
             client_block->authenticationBlock.payload = nullptr;
         }
         udaDiscardAuthenticationPayload(true);
+    }
+#else
+    // Built without OIDC support: if the operator asked for token authentication, refuse
+    // rather than silently serving every client unauthenticated (fail closed, as
+    // startupServer does for UDA_SERVER_TLS_MODE without SSLAUTHENTICATION).
+    if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+            "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+            "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
+            auth_env);
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
+        UDA_ADD_ERROR(999, msg);
+        concatUdaError(&server_block->idamerrorstack);
+        auth_failed   = true;
+        auth_err_code = 999;
     }
 #endif
 
@@ -1328,7 +1357,9 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
     {
         using namespace uda::common::env_config;
         const bool mode_requests_tls = match_custom_values("UDA_SERVER_TLS_MODE", {"server", "mutual"});
-        const bool legacy_on         = evaluate_bool_param("UDA_SERVER_SSL_AUTHENTICATE", false);
+        // As in getTlsMode(): an explicit UDA_SERVER_TLS_MODE overrides the legacy flag.
+        const bool legacy_on         = std::getenv("UDA_SERVER_TLS_MODE") == nullptr
+                                       && evaluate_bool_param("UDA_SERVER_SSL_AUTHENTICATE", false);
 
         if (mode_requests_tls || legacy_on) {
             const char* mode_var = std::getenv("UDA_SERVER_TLS_MODE");

@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
-#include "tlsMode.h"
+#include "tls_mode.h"
 
 namespace uda { namespace authentication {
 

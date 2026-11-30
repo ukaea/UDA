@@ -107,3 +107,16 @@ TEST_CASE("a fractional or oversized exp does not wrap", "[auth_session]")
     const PayloadType huge{{"exp", "999999999999999999999"}};
     REQUIRE(make_auth_session(huge, 0).expires_at == 0); // unparsable, treated as absent
 }
+
+TEST_CASE("an exp claim in exponent or fractional form is read in full", "[auth_session]")
+{
+    const auto a = make_auth_session(PayloadType{{"exp", "1.7e+09"}}, 0);
+    REQUIRE(a.expires_at == static_cast<std::time_t>(1700000000));
+
+    const auto b = make_auth_session(PayloadType{{"exp", "1700000000.75"}}, 0);
+    REQUIRE(b.expires_at == static_cast<std::time_t>(1700000000));
+
+    // A partial parse is treated as absent, not as a tiny timestamp.
+    const auto c = make_auth_session(PayloadType{{"exp", "1700000000abc"}}, 0);
+    REQUIRE(c.expires_at == 0);
+}

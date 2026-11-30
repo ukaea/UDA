@@ -33,7 +33,7 @@
 #include <nlohmann/json.hpp>
 #include <jwt-cpp/traits/nlohmann-json/defaults.h>
 
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 #include <authentication/oidc_config.h>
 #include <authentication/auth_error.h>
 #include <authentication/claim_policy.h>

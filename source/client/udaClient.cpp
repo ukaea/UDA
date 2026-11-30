@@ -1,6 +1,7 @@
 #include "udaClient.h"
 
 #include <cstdlib>
+#include <string>
 #include <vector>
 #include <algorithm>
 #include <tuple>
@@ -36,8 +37,8 @@
 #  endif
 #endif
 
-#include <authentication/authLog.h>
-#include <authentication/tlsMode.h>
+#include <authentication/auth_log.h>
+#include <authentication/tls_mode.h>
 #include <common/uda_env_options.hpp>
 
 //------------------------------------------------ Static Globals ------------------------------------------------------
@@ -61,6 +62,14 @@ LOGSTRUCTLIST* g_log_struct_list = nullptr;
 
 CLIENT_BLOCK client_block;
 thread_local SERVER_BLOCK server_block;
+
+// Storage for the bearer token that client_block.authenticationBlock.payload points at.
+// client_block is copied by value into and out of per-thread state (udaLockThread /
+// udaUnlockThread), so the payload must not be heap memory that client_block owns and
+// frees: one thread would free a buffer another thread's saved copy still points to.
+// The token comes from the process environment, so one copy serves every thread; the
+// payload pointer is re-aimed at it before each send.
+static std::string g_auth_token;
 
 time_t tv_server_start = 0;
 time_t tv_server_end = 0;
@@ -519,17 +528,6 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 			time(&tv_server_start);        // Start the Clock again: Age of Server
 
             //-------------------------------------------------------------------------
-            // Connect to the server with SSL (X509) authentication
-
-#  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            // Create the SSL context and load certificates
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: initialising TLS context\n");
-            if ((err = initUdaClientSSL()) != 0) {
-                break;
-            }
-#  endif
-
-            //-------------------------------------------------------------------------
             // Create the XDR Record Streams
             std::tie(client_input, client_output) = clientCreateXDRStream();
 
@@ -547,6 +545,24 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 #  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
         // Create the SSL binding and context, and verify the server certificate
         if (initServer) {
+            // Create the SSL context and load certificates. This must follow
+            // createConnection(): that is where the target host-list entry and any SSL://
+            // prefix are recorded, and the TLS mode is resolved from them.
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: initialising TLS context\n");
+            if ((err = initUdaClientSSL()) != 0) {
+                break;
+            }
+            // The XDR streams were created before the TLS mode was known, and they bind
+            // plain-socket or SSL read/write callbacks at creation. Rebuild them now that
+            // initUdaClientSSL() has settled it. They are static, so the pointers that
+            // createConnection() stored in the socket list stay valid.
+            if (client_input->x_ops != nullptr) {
+                xdr_destroy(client_input);
+            }
+            if (client_output->x_ops != nullptr) {
+                xdr_destroy(client_output);
+            }
+            std::tie(client_input, client_output) = clientCreateXDRStream();
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: initiating TLS handshake\n");
             if ((err = startUdaClientSSL()) != 0) {
                 break;
@@ -558,7 +574,9 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         {
             using namespace uda::common::env_config;
             const bool mode_requests_tls = match_custom_values("UDA_CLIENT_TLS_MODE", {"server", "mutual"});
-            const bool legacy_on         = evaluate_bool_param("UDA_CLIENT_SSL_AUTHENTICATE", false);
+            // As in getTlsMode(): an explicit UDA_CLIENT_TLS_MODE overrides the legacy flag.
+            const bool legacy_on         = std::getenv("UDA_CLIENT_TLS_MODE") == nullptr
+                                           && evaluate_bool_param("UDA_CLIENT_SSL_AUTHENTICATE", false);
             if (mode_requests_tls || legacy_on) {
                 const char* mode_var = std::getenv("UDA_CLIENT_TLS_MODE");
                 AUTH_LOG(UDA_LOG_ERROR,
@@ -632,6 +650,21 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         // User Authentication at startup
 
         const char* token = getenv("UDA_AUTH_TOKEN");
+#ifndef FATCLIENT
+        // The protocol caps the token size. Without this check an oversized token fails
+        // inside XDR encoding as an unexplained "Protocol 10 Error".
+        if (token != nullptr && strlen(token) > UDA_MAX_AUTH_PAYLOAD_LENGTH) {
+            err = UDA_AUTH_ERR_TOKEN_INVALID;
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                "UDA_AUTH_TOKEN is %zu bytes, larger than the %u-byte maximum the UDA protocol "
+                "carries; request a smaller token (fewer groups or roles in its claims)",
+                strlen(token), UDA_MAX_AUTH_PAYLOAD_LENGTH);
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
+            break;
+        }
+#endif
         if (token != nullptr) {
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN is set\n");
 
@@ -639,22 +672,34 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
             // path. UDA does not refuse to send it — local testing against a development
             // IdP over plain HTTP/TCP is a legitimate workflow — but it says so clearly.
             // Set UDA_ALLOW_TOKEN_WITHOUT_TLS=1 to silence this once the risk is accepted.
-            if (getClientTlsMode() == TlsMode::Off
-                && getenv("UDA_ALLOW_TOKEN_WITHOUT_TLS") == nullptr) {
+            // Judge by the mode TLS setup actually resolved (an SSL:// host means mutual
+            // TLS even with UDA_CLIENT_TLS_MODE unset), not by the environment alone.
+#  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+            const bool cleartext = getUdaClientSSLDisabled();
+#  elif !defined(FATCLIENT)
+            const bool cleartext = true;
+#  else
+            const bool cleartext = false; // no network connection in a fat client
+#  endif
+            if (cleartext
+                && !uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
                 AUTH_LOG(UDA_LOG_WARN,
                     "Auth: sending a bearer token over an unencrypted connection "
-                    "(UDA_CLIENT_TLS_MODE=off) — the token is exposed to anything on the "
+                    "(TLS mode off) — the token is exposed to anything on the "
                     "network path. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
                     "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 to acknowledge this.\n");
             }
 
             client_block.clientFlags |= CLIENTFLAG_AUTHENTICATE;
-            client_block.authenticationBlock.authentication_type = UDA_AUTHENTICATION_OAUTH;
-            // Free any existing payload before overwriting (avoids leak on repeated calls)
-            free(client_block.authenticationBlock.payload);
-            client_block.authenticationBlock.payload = reinterpret_cast<unsigned char*>(strdup(token));
-            client_block.authenticationBlock.payload_length = static_cast<unsigned int>(strlen(token));
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: attached authentication block type=OAUTH payload_length=%u\n",
+            client_block.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
+            if (g_auth_token != token) {
+                g_auth_token = token;
+            }
+            // XDR only reads the payload when sending, so a non-owning pointer is enough.
+            client_block.authenticationBlock.payload =
+                reinterpret_cast<unsigned char*>(const_cast<char*>(g_auth_token.c_str()));
+            client_block.authenticationBlock.payload_length = static_cast<unsigned int>(g_auth_token.size());
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: attached authentication block type=bearer payload_length=%u\n",
                      client_block.authenticationBlock.payload_length);
         } else {
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN not set, no bearer token will be sent\n");

@@ -35,8 +35,9 @@ else()
 endif()
 
 set( HEADER_FILES
-  oauth_authentication.h authLog.h oidc_config.h claim_policy.h claim_access.h
-  jwks_cache.h tls_policy.h refusal_log.h http_get.h auth_build_info.h auth_session.h
+  jwt_validation.h auth_log.h oidc_config.h claim_policy.h claim_access.h
+  jwks_cache.h tls_policy.h refusal_log.h http_client.h auth_build_info.h auth_session.h
+  auth_error.h tls_mode.h
 )
 
 include_directories(
@@ -57,7 +58,7 @@ endif()
 # claim_access is here rather than in the OIDC-only list because the plugin claim
 # helpers in udaPlugin.cpp are declared unconditionally, and plugins link the client lib.
 add_library( authentication-client-objects OBJECT
-  udaClientSSL.cpp authLog.cpp utils.cpp auth_build_info.cpp claim_access.cpp )
+  udaClientSSL.cpp auth_log.cpp utils.cpp auth_build_info.cpp claim_access.cpp )
 target_link_libraries( authentication-client-objects PRIVATE nlohmann_json::nlohmann_json )
 if( ENABLE_TLS )
   target_link_libraries( authentication-client-objects PRIVATE OpenSSL::SSL LibXml2::LibXml2 )
@@ -65,14 +66,14 @@ endif()
 
 if( NOT CLIENT_ONLY )
   # Server objects: TLS + OIDC — include only what is enabled
-  set( SERVER_AUTH_SRCS authLog.cpp utils.cpp refusal_log.cpp auth_build_info.cpp claim_access.cpp )
+  set( SERVER_AUTH_SRCS auth_log.cpp utils.cpp refusal_log.cpp auth_build_info.cpp claim_access.cpp )
   if( ENABLE_TLS )
     list( APPEND SERVER_AUTH_SRCS udaServerSSL.cpp )
   endif()
   if( ENABLE_OIDC_AUTH )
     list( APPEND SERVER_AUTH_SRCS
-      oauth_authentication.cpp oidc_config.cpp claim_policy.cpp
-      jwks_cache.cpp http_get.cpp auth_session.cpp )
+      jwt_validation.cpp oidc_config.cpp claim_policy.cpp
+      jwks_cache.cpp http_client.cpp auth_session.cpp )
   endif()
 
   add_library( authentication-server-objects OBJECT ${SERVER_AUTH_SRCS} )

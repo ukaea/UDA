@@ -1072,7 +1072,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
-        idam_plugin_interface.interfaceVersion = 1;
+        idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;

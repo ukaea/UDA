@@ -95,8 +95,10 @@ extern "C" {
 //--------------------------------------------------------
 // Authentication
 
+// AUTHENTICATION_BLOCK.authentication_type: what the payload carries. 1 is a bearer token
+// (an OAuth 2.0 / OIDC-issued JWT access token); the value is fixed by the wire protocol.
 #define UDA_AUTHENTICATION_UNKNOWN 0
-#define UDA_AUTHENTICATION_OAUTH 1
+#define UDA_AUTHENTICATION_BEARER 1
 
 //--------------------------------------------------------
 // Error Models

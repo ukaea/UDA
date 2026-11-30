@@ -5,17 +5,18 @@
 #include <string>
 #include <vector>
 
+#include <common/uda_env_options.hpp>
+
 namespace uda {
 namespace authentication {
 
 namespace {
 
+// Case-insensitive; an unrecognised value keeps the (secure) default rather than
+// silently reading as false.
 static bool parse_bool_env(const char* var, bool default_val)
 {
-    const char* v = getenv(var);
-    if (!v) return default_val;
-    const std::string s(v);
-    return s == "1" || s == "true" || s == "yes" || s == "on";
+    return uda::common::env_config::evaluate_bool_param(var, default_val);
 }
 
 static std::vector<std::string> split_csv(const std::string& s)
@@ -24,7 +25,11 @@ static std::vector<std::string> split_csv(const std::string& s)
     std::istringstream ss(s);
     std::string token;
     while (std::getline(ss, token, ',')) {
-        if (!token.empty()) result.push_back(token);
+        // "RS256, ES256" is the natural spelling; the space is not part of the name.
+        const auto first = token.find_first_not_of(" \t");
+        if (first == std::string::npos) continue;
+        const auto last = token.find_last_not_of(" \t");
+        result.push_back(token.substr(first, last - first + 1));
     }
     return result;
 }

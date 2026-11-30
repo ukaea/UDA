@@ -24,6 +24,14 @@ typedef struct PluginList PLUGINLIST;
 
 typedef struct AuthPayload AUTH_PAYLOAD;
 
+// The IDAM_PLUGIN_INTERFACE version the server fills in. Each version only adds fields at
+// the end of the struct.
+//   1  the original interface
+//   2  adds auth_payload (the verified bearer-token claims; null when there are none)
+// A plugin refuses an interfaceVersion above the highest it was written for, so a plugin
+// built against an older header (which would not know the struct is longer) does not run.
+#define UDA_PLUGIN_INTERFACE_VERSION 2
+
 typedef struct IdamPluginInterface {    // Standard Plugin interface
     unsigned short interfaceVersion;    // Interface Version
     unsigned short pluginVersion;       // Plugin Version
@@ -44,7 +52,7 @@ typedef struct IdamPluginInterface {    // Standard Plugin interface
     void* sqlConnection;                // Opaque structure
     const PLUGINLIST* pluginList;       // List of data readers, filters, models, and servers
     UDA_ERROR_STACK error_stack;
-    const AUTH_PAYLOAD* auth_payload;
+    const AUTH_PAYLOAD* auth_payload;   // Interface version 2 and later
 } IDAM_PLUGIN_INTERFACE;
 
 typedef int (* PLUGINFUNP)(IDAM_PLUGIN_INTERFACE*);             // Plugin function type

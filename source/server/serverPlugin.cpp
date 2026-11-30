@@ -48,7 +48,7 @@ void resetPlugins(const PLUGINLIST* plugin_list)
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     idam_plugin_interface.housekeeping = 1;            // Force a full reset
     idam_plugin_interface.request_data = &request_block;
     for (int i = 0; i < plugin_list->count; i++) {
@@ -408,7 +408,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     // Check the Interface Compliance
 
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
+    if (plugin_list->plugin[plugin_id].interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
     }
 
@@ -418,7 +418,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = client_block;
@@ -550,7 +550,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
 
     // Check the Interface Compliance
 
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
+    if (plugin_list->plugin[plugin_id].interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
     }
 
@@ -564,7 +564,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;

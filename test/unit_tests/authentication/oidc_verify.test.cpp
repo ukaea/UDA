@@ -23,7 +23,7 @@
 #include <nlohmann/json.hpp>
 #include <jwt-cpp/traits/nlohmann-json/defaults.h>
 
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 #include <authentication/oidc_config.h>
 #include <authentication/auth_error.h>
 #include <authentication/jwks_cache.h>
@@ -259,7 +259,7 @@ TEST_CASE("authenticate throws on empty token", "[oidc_verify]")
     const OidcConfig cfg    = make_cfg();
     const HttpFetcher fetch = make_jwks_fetcher(test_key().jwks_json);
 
-    require_auth_error([&]{ authenticate("", cfg, fetch); }, AuthErrorCode::MissingToken);
+    require_auth_error([&]{ authenticate("", cfg, fetch); }, AuthErrorCode::TokenMissing);
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +275,7 @@ TEST_CASE("authenticate throws when no issuer and no jwks_uri configured", "[oid
 
     require_auth_error(
         [&]{ authenticate("some-token", cfg, fetch); },
-        AuthErrorCode::InvalidConfig);
+        AuthErrorCode::ConfigInvalid);
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +418,7 @@ TEST_CASE("authenticate throws on malformed UDA_SERVER_OIDC_REQUIRED_CLAIMS", "[
 
     require_auth_error(
         [&]{ authenticate(token, cfg, fetch); },
-        AuthErrorCode::InvalidConfig);
+        AuthErrorCode::ConfigInvalid);
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +443,7 @@ TEST_CASE("authenticate requires claim policy or explicit opt-out", "[oidc_verif
         // no audience, no required_claims, no legacy client_id
         require_auth_error(
             [&]{ authenticate(token, cfg, fetch); },
-            AuthErrorCode::InvalidConfig);
+            AuthErrorCode::ConfigInvalid);
     }
 
     SECTION("UDA_SERVER_OIDC_POLICY=none bypasses the check") {
@@ -482,7 +482,7 @@ TEST_CASE("authenticate rejects a token signed with an unsupported algorithm", "
     cfg.required_claims     = "";
     const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
 
-    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::InvalidToken);
+    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::TokenInvalid);
 }
 
 TEST_CASE("authenticate rejects algorithm confusion: HS256 signed with the RSA public key",
@@ -507,7 +507,7 @@ TEST_CASE("authenticate rejects algorithm confusion: HS256 signed with the RSA p
     cfg.required_claims     = "";
     const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
 
-    require_auth_error([&]{ authenticate(forged, cfg, fetch); }, AuthErrorCode::InvalidToken);
+    require_auth_error([&]{ authenticate(forged, cfg, fetch); }, AuthErrorCode::TokenInvalid);
 }
 
 TEST_CASE("authenticate rejects an unsigned token (alg: none)", "[oidc_verify][attack]")
@@ -530,7 +530,7 @@ TEST_CASE("authenticate rejects an unsigned token (alg: none)", "[oidc_verify][a
     const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
 
     require_auth_error([&]{ authenticate(unsigned_token, cfg, fetch); },
-                       AuthErrorCode::InvalidToken);
+                       AuthErrorCode::TokenInvalid);
 }
 
 TEST_CASE("authenticate rejects a token whose signature was replaced", "[oidc_verify][attack]")
@@ -548,13 +548,13 @@ TEST_CASE("authenticate rejects a token whose signature was replaced", "[oidc_ve
     cfg.required_claims     = "";
     const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
 
-    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::InvalidToken);
+    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::TokenInvalid);
 }
 
 TEST_CASE("authenticate rejects a token with no kid", "[oidc_verify]")
 {
-    // Distinct from the algorithm cases above: without a kid there is no way to select a
-    // key from the JWKS, and no amount of refreshing will help.
+    // Distinct from the algorithm cases above. A kid-less token may only use a JWKS's sole
+    // key; here it does, but it is HS256-signed, which the allow-list rejects.
     const std::string token = jwt::create()
         .set_type("JWT")
         .set_issuer("https://test-issuer.example.com")
@@ -567,7 +567,7 @@ TEST_CASE("authenticate rejects a token with no kid", "[oidc_verify]")
     cfg.required_claims     = "";
     const HttpFetcher fetch = make_jwks_fetcher(test_key().jwks_json);
 
-    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::InvalidToken);
+    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::TokenInvalid);
 }
 
 TEST_CASE("authenticate rejects a structurally malformed token", "[oidc_verify]")
@@ -579,7 +579,7 @@ TEST_CASE("authenticate rejects a structurally malformed token", "[oidc_verify]"
     const HttpFetcher fetch = make_jwks_fetcher(test_key().jwks_json);
 
     for (const char* bad : {"not.a.jwt", "aaaa", "...", "a.b", "a.b.c.d"}) {
-        require_auth_error([&]{ authenticate(bad, cfg, fetch); }, AuthErrorCode::InvalidToken);
+        require_auth_error([&]{ authenticate(bad, cfg, fetch); }, AuthErrorCode::TokenInvalid);
     }
 }
 
@@ -644,7 +644,7 @@ TEST_CASE("authenticate rejects discovery when issuer in doc mismatches config",
 
     require_auth_error(
         [&]{ authenticate(token, cfg, fetch); },
-        AuthErrorCode::InvalidConfig);
+        AuthErrorCode::ConfigInvalid);
 }
 
 // ---------------------------------------------------------------------------
@@ -734,7 +734,7 @@ TEST_CASE("authenticate rejects RS256 token when only RS512 is allowed", "[oidc_
 
     require_auth_error(
         [&]{ authenticate(token, cfg, fetch); },
-        AuthErrorCode::InvalidToken);
+        AuthErrorCode::TokenInvalid);
 }
 
 // ---------------------------------------------------------------------------
@@ -864,4 +864,146 @@ TEST_CASE("authenticate with explicit cache: fresh cache does not share entries 
     JwksCache fresh_cache(300);
     REQUIRE_NOTHROW( authenticate(token, cfg, counting_fetch, fresh_cache) );
     REQUIRE( fetch_count == 1 );
+}
+
+TEST_CASE("authenticate accepts a kid-less token when the JWKS has exactly one key", "[oidc_verify]")
+{
+    // Some providers omit kid when they publish a single signing key.
+    const auto& k = test_key();
+    TokenBuilder b;
+    b.kid = "";
+    const std::string token = b.build(k);
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+    JwksCache cache(300);   // own cache: the global one holds earlier tests' key sets
+    REQUIRE_NOTHROW( authenticate(token, make_cfg(), fetch, cache) );
+}
+
+TEST_CASE("authenticate rejects a kid-less token when the JWKS has several keys", "[oidc_verify]")
+{
+    const auto& k = test_key();
+    TokenBuilder b;
+    b.kid = "";
+    const std::string token = b.build(k);
+
+    auto both = nlohmann::json::parse(k.jwks_json);
+    const auto other = nlohmann::json::parse(generate_rsa_test_key("other-key").jwks_json);
+    for (const auto& key : other["keys"]) {
+        both["keys"].push_back(key);
+    }
+    REQUIRE( both["keys"].size() == 2 );
+    const HttpFetcher fetch = make_jwks_fetcher(both.dump());
+    JwksCache cache(300);
+    require_auth_error([&]{ authenticate(token, make_cfg(), fetch, cache); }, AuthErrorCode::TokenInvalid);
+}
+
+TEST_CASE("a JWKS response that is not a key set is a JWKS failure, not a token fault", "[oidc_verify]")
+{
+    // A proxy error page served with HTTP 200, say. Blaming the client's token (704)
+    // would send the operator looking in the wrong place.
+    const std::string token = TokenBuilder{}.build(test_key());
+    const HttpFetcher fetch = make_jwks_fetcher("<html>Service Unavailable</html>");
+    JwksCache cache(300);
+    require_auth_error([&]{ authenticate(token, make_cfg(), fetch, cache); }, AuthErrorCode::JwksFetchFailed);
+    // And it was not cached: a later good response is used straight away.
+    REQUIRE_NOTHROW( authenticate(token, make_cfg(), make_jwks_fetcher(test_key().jwks_json), cache) );
+}
+
+// ---------------------------------------------------------------------------
+// Malformed input from the IdP or the token must stay inside the AuthError family.
+// A nlohmann type_error or a std::bad_cast escaping would reach the client as a generic
+// 999 and be audited as a bad signature.
+
+namespace {
+
+OidcConfig discovery_cfg(const std::string& issuer)
+{
+    OidcConfig cfg = make_cfg(issuer);
+    cfg.jwks_uri = ""; // force discovery
+    return cfg;
+}
+
+HttpFetcher discovery_fetcher(const std::string& discovery_body, const std::string& jwks)
+{
+    return [discovery_body, jwks](const std::string& url) -> std::string {
+        if (url.find("openid-configuration") != std::string::npos) return discovery_body;
+        return jwks;
+    };
+}
+
+} // namespace
+
+TEST_CASE("a malformed discovery document is a discovery failure", "[oidc_verify]")
+{
+    const auto& k = test_key();
+    const std::string issuer = "https://malformed-discovery.example.com";
+    TokenBuilder b;
+    b.issuer = issuer;
+    const std::string token = b.build(k);
+
+    for (const std::string body : {
+             std::string(R"(["not", "an", "object"])"),
+             std::string(R"({"issuer": 42, "jwks_uri": "https://x.example.com/jwks"})"),
+             json{{"issuer", issuer}, {"jwks_uri", 42}}.dump(),
+             json{{"issuer", issuer}}.dump(),
+         }) {
+        JwksCache cache(300);
+        require_auth_error([&]{ authenticate(token, discovery_cfg(issuer), discovery_fetcher(body, k.jwks_json), cache); },
+                           AuthErrorCode::DiscoveryFailed);
+    }
+}
+
+TEST_CASE("a token whose kid is not a string is an invalid token", "[oidc_verify]")
+{
+    const auto& k = test_key();
+    const std::string token = jwt::create()
+        .set_type("JWT")
+        .set_header_claim("kid", jwt::claim(json(42)))
+        .set_issuer("https://test-issuer.example.com")
+        .set_audience("test-audience")
+        .set_expires_at(std::chrono::system_clock::now() + std::chrono::minutes{5})
+        .sign(jwt::algorithm::rs256(k.public_pem, k.private_pem, "", ""));
+    JwksCache cache(300);
+    require_auth_error([&]{ authenticate(token, make_cfg(), make_jwks_fetcher(k.jwks_json), cache); },
+                       AuthErrorCode::TokenInvalid);
+}
+
+TEST_CASE("a token whose iss is not a string is refused as an AuthError", "[oidc_verify]")
+{
+    const auto& k = test_key();
+    const std::string token = jwt::create()
+        .set_type("JWT")
+        .set_key_id(k.kid)
+        .set_payload_claim("iss", jwt::claim(json(7)))
+        .set_audience("test-audience")
+        .set_expires_at(std::chrono::system_clock::now() + std::chrono::minutes{5})
+        .sign(jwt::algorithm::rs256(k.public_pem, k.private_pem, "", ""));
+    JwksCache cache(300);
+    try {
+        authenticate(token, make_cfg(), make_jwks_fetcher(k.jwks_json), cache);
+        FAIL("Expected AuthError");
+    } catch (const AuthError& e) {
+        REQUIRE( (e.code == AuthErrorCode::TokenBadIssuer || e.code == AuthErrorCode::TokenInvalid) );
+    }
+}
+
+TEST_CASE("a failed JWKS refresh is reported as a fetch failure, not unusable key material", "[oidc_verify]")
+{
+    const auto& k = test_key();
+    json stale = json::parse(k.jwks_json);
+    stale["keys"][0]["kid"] = "rotated-away";
+    const std::string stale_str = stale.dump();
+
+    int calls = 0;
+    const HttpFetcher fetch = [&](const std::string&) -> std::string {
+        if (++calls == 1) return stale_str;
+        throw std::runtime_error("connection reset");
+    };
+    JwksCache cache(300);
+    try {
+        authenticate(TokenBuilder{}.build(k), make_cfg(), fetch, cache);
+        FAIL("Expected AuthError");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::JwksFetchFailed );
+        REQUIRE( std::string(e.what()).find("refresh") != std::string::npos );
+    }
 }

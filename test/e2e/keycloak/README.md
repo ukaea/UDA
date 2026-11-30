@@ -164,28 +164,33 @@ The offline tests verify tokens. This group verifies a system:
 
 ## The authorisation service
 
-`authz_server.py` is the dummy decision endpoint `HELP::authorise()` calls. It listens on
-`127.0.0.1:8765` and returns the exact body `True` only for the configured claim and
-value, `False` otherwise. It never logs the claim value.
+`authz_server.py` is a dummy AuthZEN policy decision point (PDP) that `HELP::authorise()`
+calls. It mirrors the request handling of the
+[IMAS AuthZEN reference server](https://github.com/jholloc/imas_authzen_server): it listens
+on `127.0.0.1:8765`, implements `POST /access/v1`, requires `subject.type` `user`,
+`resource.type` `IDS` and `action.name` `can_read` (400 otherwise), and echoes
+`X-Request-ID`. It answers `{"decision": true}` only when `subject.id` is the configured
+email address, `{"decision": false}` otherwise. Unlike the reference it also rejects a
+`subject`, `resource`, `action` or `context` that is not a JSON object. It never logs
+request bodies.
 
 ```sh
-curl -fsS 'http://127.0.0.1:8765/authorize?claim=preferred_username&value=alice'  # True
-curl -fsS 'http://127.0.0.1:8765/authorize?claim=preferred_username&value=adam'   # False
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  --data '{"subject":{"type":"user","id":"alice@example.com"},"resource":{"type":"IDS","id":"summary"},"action":{"name":"can_read"}}' \
+  http://127.0.0.1:8765/access/v1     # {"decision": true}
 ```
 
-Change who it allows with `AUTHZ_ALLOWED_VALUE`. It does not verify JWTs and is not an
+Change who it allows with `AUTHZ_ALLOWED_SUBJECT`. It does not verify JWTs and is not an
 access control service.
 
 For the UDA server:
 
 ```sh
-export UDA_HELP_AUTHZ_URL=http://127.0.0.1:8765/authorize
-export UDA_HELP_AUTHZ_CLAIM=preferred_username
-export UDA_HELP_AUTHZ_EXPECT=True
+export UDA_HELP_AUTHZ_URL=http://127.0.0.1:8765        # PDP base URL
+# UDA_HELP_AUTHZ_PATH defaults to /access/v1; UDA_HELP_AUTHZ_CLAIM defaults to email
 ```
 
-Note the endpoint is spelled `/authorize`; the plugin function accepts both
-`HELP::authorise()` and `HELP::authorize()`.
+The plugin function accepts both `HELP::authorise()` and `HELP::authorize()`.
 
 ## Admin console
 

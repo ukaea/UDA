@@ -79,7 +79,7 @@ Client:
 
 ```sh
 export UDA_CLIENT_TLS_MODE=server
-export UDA_CLIENT_CA_TLS_CERT=/etc/uda/certs/ca.cert.pem
+export UDA_CLIENT_TLS_CA_CERT=/etc/uda/certs/ca.cert.pem
 ```
 
 The server certificate must match the name clients connect to — UDA verifies the hostname
@@ -87,7 +87,7 @@ against the certificate. Connecting by IP to a certificate issued for a name fai
 error 712, correctly.
 
 Use `mutual` instead of `server` if you want certificate-based client identity as well.
-That needs `UDA_SERVER_CA_TLS_CERT` on the server and a certificate and key on each client.
+That needs `UDA_SERVER_TLS_CA_CERT` on the server and a certificate and key on each client.
 
 Confirm a plain request works before continuing.
 
@@ -184,9 +184,10 @@ level does not switch off the audit trail.
 Worth alerting on:
 
 - any `TLS_CLIENT_CERT_REVOKED`
-- a sustained rate of `OIDC_TOKEN_INVALID_SIGNATURE` from one peer
-- any `OIDC_CONFIG_INVALID`, which means the server is misconfigured and refusing everyone
-- `oidc_policy_none` being true in `HELP::servermetadata()` on a production server
+- a sustained rate of `OIDC_TOKEN_INVALID` from one peer
+- any `OIDC_CONFIG_INVALID`, `OIDC_DISCOVERY_FAILED` or `OIDC_JWKS_FETCH_FAILED`, which
+  mean the server cannot validate anyone's token and is refusing everyone
+- the `UDA_SERVER_OIDC_POLICY=none` warning in the server log of a production server
 
 ### Key rotation
 
@@ -225,6 +226,8 @@ place that does — those happen before UDA's protocol exists, so the client can
 | `OIDC_CLAIM_POLICY_FAILED` | valid token, wrong claims | user not in the group, or the mapper is absent so the claim never arrives |
 | `OIDC_TOKEN_EXPIRED` | expired | clock skew between server and IdP, if it is persistent |
 | `OIDC_CONFIG_INVALID` | server config | no claim policy, or no issuer |
+| `OIDC_DISCOVERY_FAILED` | discovery | issuer URL wrong or unreachable from the server |
+| `OIDC_JWKS_FETCH_FAILED` | signing keys | JWKS endpoint unreachable, or a proxy answering in its place |
 | `OIDC_TOKEN_MISSING` | no token sent | `UDA_AUTH_TOKEN` unset, or a protocol-10 client |
 | `CLIENT_PROTOCOL_TOO_OLD` | client too old | upgrade the client library |
 | `TLS_CLIENT_CERT_*` | client certificate | the record names the subject and expiry |

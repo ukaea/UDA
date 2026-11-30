@@ -24,7 +24,7 @@
 
 #include <memory>
 #include <string>
-#include "tlsMode.h"
+#include "tls_mode.h"
 
 #include <client/udaClientHostList.h>
 #include <clientserver/export.h>

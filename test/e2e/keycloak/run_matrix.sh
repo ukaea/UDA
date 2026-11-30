@@ -15,7 +15,7 @@ set -uo pipefail
 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:8080}
 REALM=${KEYCLOAK_REALM:-uda-test}
 ISSUER="${KEYCLOAK_URL%/}/realms/${REALM}"
-AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765/authorize}
+AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 pass=0; fail=0; skip=0
@@ -168,10 +168,10 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
     [ $rc -eq 0 ] && ok "role policy ACCEPTS alice" || no "role policy ACCEPTS alice" "$out"
 
     out=$(verdict "$ADAM_TOKEN" "$ROLE_POLICY" uda); rc=$?
-    if [ $rc -eq 2 ] && grep -q "CLAIM_POLICY" <<<"$out"; then
-        ok "role policy REFUSES adam with 705 CLAIM_POLICY"
+    if [ $rc -eq 2 ] && grep -q "CLAIM_POLICY_FAILED" <<<"$out"; then
+        ok "role policy REFUSES adam with 705 CLAIM_POLICY_FAILED"
     else
-        no "role policy REFUSES adam with 705 CLAIM_POLICY" "$out"
+        no "role policy REFUSES adam with 705 CLAIM_POLICY_FAILED" "$out"
     fi
 
     out=$(verdict "$ALICE_TOKEN" "$GROUP_POLICY" uda); rc=$?
@@ -200,14 +200,14 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
     fi
 
     out=$("$CHECK" --token "$ALICE_TOKEN" --issuer "$ISSUER" --allow-http 2>&1); rc=$?
-    if [ $rc -eq 2 ] && grep -q "INVALID_CONFIG" <<<"$out"; then
+    if [ $rc -eq 2 ] && grep -q "CONFIG_INVALID" <<<"$out"; then
         ok "a server with no claim policy refuses rather than accepting anything"
     else
         no "a server with no claim policy refuses rather than accepting anything" "$out"
     fi
 
     out=$("$CHECK" --token "not.a.jwt" --issuer "$ISSUER" --audience uda --allow-http 2>&1); rc=$?
-    if [ $rc -eq 2 ] && grep -q "INVALID_TOKEN" <<<"$out"; then
+    if [ $rc -eq 2 ] && grep -q "TOKEN_INVALID" <<<"$out"; then
         ok "a malformed token is refused with 704, not an internal error"
     else
         no "a malformed token is refused with 704, not an internal error" "$out"
@@ -228,12 +228,17 @@ fi
 # ---------------------------------------------------------------------------
 group "Authorisation service (HELP::authorise backend)"
 
-if curl -fsS --max-time 5 "${AUTHZ_URL%/authorize}/health" >/dev/null 2>&1; then
-    body=$(curl -fsS "${AUTHZ_URL}?claim=preferred_username&value=alice")
-    [ "$body" = "True" ] && ok "authz service authorises alice" || no "authz service authorises alice" "got '$body'"
+if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
+    authzen() {
+        curl -fsS -X POST -H 'Content-Type: application/json' \
+            --data "{\"subject\":{\"type\":\"user\",\"id\":\"$1\"},\"resource\":{\"type\":\"IDS\",\"id\":\"summary\"},\"action\":{\"name\":\"can_read\"}}" \
+            "${AUTHZ_URL}/access/v1"
+    }
+    body=$(authzen alice@example.com)
+    [ "$body" = '{"decision": true}' ] && ok "authz service authorises alice" || no "authz service authorises alice" "got '$body'"
 
-    body=$(curl -fsS "${AUTHZ_URL}?claim=preferred_username&value=adam")
-    [ "$body" = "False" ] && ok "authz service refuses adam" || no "authz service refuses adam" "got '$body'"
+    body=$(authzen adam@example.com)
+    [ "$body" = '{"decision": false}' ] && ok "authz service refuses adam" || no "authz service refuses adam" "got '$body'"
 else
     skipit "authz service not running (docker compose up -d authz)"
 fi
@@ -343,13 +348,19 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --request "HELP::ping()" --repeat 25 2>&1); rc=$?
         [ $rc -eq 0 ] && ok "25 requests on one connection" || no "25 requests on one connection" "$out"
 
-        # HELP::authorise() reads a claim from the verified token and asks the external
-        # service about it. Both users authenticate; the service is configured to allow
-        # only alice, so this exercises authorisation downstream of authentication.
-        if curl -fsS --max-time 5 "${AUTHZ_URL%/authorize}/health" >/dev/null 2>&1; then
-            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --request "HELP::authorise()" 2>&1); rc=$?
-            [ $rc -eq 0 ] && ok "HELP::authorise() runs for alice" \
-                          || no "HELP::authorise() runs for alice" "$out"
+        # HELP::authorise() takes a claim from the verified token as the AuthZEN subject
+        # and asks the PDP for a decision. Only alice gets this far: the server's claim
+        # policy refuses adam at the handshake (705, above), and the PDP's refusal of adam
+        # is checked directly in the "Authorisation service" group.
+        if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
+            # Assert on the decision, not just the exit code: a malformed request or an
+            # unread reply still "runs", it just never authorises anyone.
+            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --print-string --request "HELP::authorise()" 2>&1); rc=$?
+            if [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -qx "data=authorised"; then
+                ok "HELP::authorise() authorises alice"
+            else
+                no "HELP::authorise() authorises alice" "$out"
+            fi
         else
             skipit "HELP::authorise() — authz service not running"
         fi

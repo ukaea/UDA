@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string>
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 #include <clientserver/udaStructs.h>
 
 namespace uda::server {

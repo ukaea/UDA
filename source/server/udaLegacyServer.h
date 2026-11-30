@@ -4,7 +4,7 @@
 #include <structures/genStructs.h>
 #include <clientserver/socketStructs.h>
 #include <plugins/pluginStructs.h>
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 
 /**
  * UDA Legacy Data Server (protocol versions <= 6)

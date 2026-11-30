@@ -8,6 +8,7 @@
 //
 //   uda_connect_check [--host H] [--port P] [--request "HELP::ping()"]
 //                     [--repeat N] [--interval S] [--client-version N] [--quiet]
+//                     [--print-string]   also print a string result as data=<value>
 //
 // --client-version makes the client announce an older protocol version. The wire format
 // of the client block is driven entirely by that number — the authentication block is
@@ -33,6 +34,7 @@
 #include <client/accAPI.h>
 #include <client/udaClient.h>
 #include <client/udaGetAPI.h>
+#include <clientserver/udaTypes.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -53,6 +55,7 @@ int main(int argc, char** argv)
     int         announce_version = 0; // 0 = leave the library default
     int         interval = 0;         // seconds to wait between repeated requests
     bool        quiet   = false;
+    bool        print_string = false;
 
     if (const char* h = std::getenv("UDA_HOST")) { host = h; }
     if (const char* p = std::getenv("UDA_PORT")) { port = std::atoi(p); }
@@ -70,10 +73,11 @@ int main(int argc, char** argv)
         else if (a == "--client-version") announce_version = std::atoi(next().c_str());
         else if (a == "--interval") interval = std::atoi(next().c_str());
         else if (a == "--quiet")   quiet   = true;
+        else if (a == "--print-string") print_string = true;
         else {
             std::cerr << "usage: " << argv[0]
                       << " [--host H] [--port P] [--request R] [--repeat N]"
-                         " [--interval S] [--client-version N] [--quiet]\n";
+                         " [--interval S] [--client-version N] [--quiet] [--print-string]\n";
             return 3;
         }
     }
@@ -133,6 +137,14 @@ int main(int argc, char** argv)
             std::cout << "OK request=" << request;
             if (repeat > 1) { std::cout << " repeat=" << repeat; }
             std::cout << "\n";
+            // Lets a test assert on what a function returned, not just that it ran.
+            if (print_string && getIdamDataType(handle) == UDA_TYPE_STRING) {
+                const char* data = getIdamData(handle);
+                const int   n    = getIdamDataNum(handle);
+                if (data != nullptr && n > 0) {
+                    std::cout << "data=" << std::string(data, strnlen(data, static_cast<size_t>(n))) << "\n";
+                }
+            }
         }
         return 0;
     }

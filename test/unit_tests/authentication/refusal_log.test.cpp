@@ -146,9 +146,10 @@ TEST_CASE("every stage and reason has a stable wire spelling", "[refusal_log]")
         RefusalReason::TlsClientCertUntrusted,   RefusalReason::TlsClientCertRevoked,
         RefusalReason::TlsClientCertMissing,     RefusalReason::TlsHandshakeFailed,
         RefusalReason::OidcTokenMissing,         RefusalReason::OidcTokenExpired,
-        RefusalReason::OidcTokenInvalidSignature, RefusalReason::OidcTokenBadIssuer,
+        RefusalReason::OidcTokenInvalid,         RefusalReason::OidcTokenBadIssuer,
         RefusalReason::OidcTokenBadAudience,     RefusalReason::OidcClaimPolicyFailed,
-        RefusalReason::OidcConfigInvalid,        RefusalReason::ClientProtocolTooOld,
+        RefusalReason::OidcConfigInvalid,        RefusalReason::OidcDiscoveryFailed,
+        RefusalReason::OidcJwksFetchFailed,      RefusalReason::ClientProtocolTooOld,
         RefusalReason::ClientBlockMalformed,
     };
     for (const auto r : reasons) {
@@ -192,4 +193,17 @@ TEST_CASE("the log appends rather than truncating", "[refusal_log]")
     std::remove(path.c_str());
 
     REQUIRE(lines == 2);
+}
+
+TEST_CASE("a client field that is not valid UTF-8 does not throw", "[refusal_log]")
+{
+    RefusalRecord rec = minimal_record();
+    rec.client_username = "jos\xe9";   // Latin-1, as a client might send it
+    rec.message         = "bad \xff byte";
+
+    std::string out;
+    REQUIRE_NOTHROW(out = format_refusal_record(rec));
+    const auto j = json::parse(out);
+    REQUIRE(j["client_username"] == "jos\xef\xbf\xbd");   // U+FFFD replacement
+    REQUIRE_NOTHROW(record_refused_request(rec));
 }

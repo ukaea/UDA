@@ -166,6 +166,13 @@ else()
   set( LINK_DL dl )
 endif()
 
+# libcurl is needed only by the OIDC code (JWKS/discovery fetches).
+set( LINK_CURL )
+if( ENABLE_OIDC_AUTH )
+  find_package( CURL REQUIRED )
+  set( LINK_CURL CURL::libcurl )
+endif()
+
 set( LINK_M )
 if( ( WIN32 AND MINGW ) OR NOT WIN32 )
   set( LINK_M m )
@@ -177,7 +184,7 @@ target_link_libraries( server-static PRIVATE
   LibXml2::LibXml2
   ${LINK_MEMCACHED}
   ${LINK_DL}
-  curl
+  ${LINK_CURL}
 )
 
 if( BUILD_SHARED_LIBS )
@@ -196,7 +203,7 @@ if( BUILD_SHARED_LIBS )
     LibXml2::LibXml2
     ${LINK_MEMCACHED}
     ${LINK_DL}
-    curl
+    ${LINK_CURL}
   )
 endif()
 
@@ -216,7 +223,7 @@ target_link_libraries( server-exe PRIVATE
   ${LINK_M}
   ${LINK_DL}
   ${LINK_XDR}
-  curl
+  ${LINK_CURL}
 )
 
 if( NOT WIN32 AND NOT MINGW )

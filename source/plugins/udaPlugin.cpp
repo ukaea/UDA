@@ -18,7 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "authentication/claim_access.h"
-#include "authentication/oauth_authentication.h"
+#include "authentication/jwt_validation.h"
 
 IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
 {
@@ -40,7 +40,7 @@ IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
     plugin_interface->userdefinedtypelist = user_defined_type_list;
     plugin_interface->logmalloclist = log_malloc_list;
 
-    plugin_interface->interfaceVersion = 1;
+    plugin_interface->interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     plugin_interface->pluginVersion = 0;
     plugin_interface->housekeeping = 0;
     plugin_interface->changePlugin = 0;
@@ -345,22 +345,6 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
     return 0;
 }
 
-/**
- * Find the value with the given key in the auth payload.
- * @param key the name of the value to find
- * @param plugin_interface the plugin interface
- * @return the value found in the auth payload or nullptr if not found
- */
-const char* authPayloadValue(const char* key, const IDAM_PLUGIN_INTERFACE* plugin_interface) {
-    if (!plugin_interface || !plugin_interface->auth_payload || !plugin_interface->auth_payload->auth_payload) {
-        return nullptr;
-    }
-    const auto& payload = plugin_interface->auth_payload->auth_payload;
-    if (payload->count(key) == 0) {
-        return nullptr;
-    }
-    return payload->at(key).c_str();
-}
 
 namespace {
 
@@ -368,13 +352,30 @@ namespace {
 // authenticated token.
 const uda::authentication::ClaimMap* claims_of(const IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    if (!plugin_interface || !plugin_interface->auth_payload) {
+    // auth_payload exists from interface version 2; a version-1 struct ends before it.
+    if (!plugin_interface || plugin_interface->interfaceVersion < 2 || !plugin_interface->auth_payload) {
         return nullptr;
     }
     return plugin_interface->auth_payload->auth_payload;
 }
 
 } // anonymous namespace
+
+/**
+ * Find the value with the given key in the auth payload.
+ * @param key the name of the value to find
+ * @param plugin_interface the plugin interface
+ * @return the value found in the auth payload or nullptr if not found
+ */
+const char* authPayloadValue(const char* key, const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const auto* payload = claims_of(plugin_interface);
+    if (!payload || !key) {
+        return nullptr;
+    }
+    const auto it = payload->find(key);
+    return it == payload->end() ? nullptr : it->second.c_str();
+}
 
 const char* authPayloadJSONString(const IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
@@ -387,8 +388,23 @@ const char* authPayloadJSONString(const IDAM_PLUGIN_INTERFACE* plugin_interface)
         return nullptr;
     }
 
-    auto json = nlohmann::json{*payload};
-    result_buf = json.dump();
+    // Build an object, not `nlohmann::json{*payload}` (brace-init makes a one-element
+    // array). Array and object claims are stored JSON-serialised, so parse those back
+    // rather than nesting them as strings. Scalars stay strings: the stored form cannot
+    // tell the string "123" from the number 123.
+    nlohmann::json json = nlohmann::json::object();
+    for (const auto& [key, value] : *payload) {
+        if (!value.empty() && (value.front() == '[' || value.front() == '{')) {
+            try {
+                json[key] = nlohmann::json::parse(value);
+                continue;
+            } catch (const std::exception&) {
+                // not JSON after all: fall through and keep it as a string
+            }
+        }
+        json[key] = value;
+    }
+    result_buf = json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     return result_buf.c_str();
 }

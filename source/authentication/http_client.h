@@ -1,6 +1,6 @@
 #pragma once
 
-// The one outbound HTTP GET in UDA.
+// UDA's outbound HTTP requests (GET, and POST with a JSON body).
 //
 // Deliberately a standalone translation unit: the OIDC server code and the help plugin
 // both need it, but they are linked into different libraries, and the UDA client library
@@ -8,13 +8,12 @@
 // only one place where UDA's HTTP timeout, redirect and error policy is defined.
 
 #include <string>
-#include <nlohmann/json_fwd.hpp>
 
 namespace uda {
 namespace authentication {
 
 // Options for http_get. The defaults are the OIDC discovery/JWKS policy.
-struct HttpGetOptions {
+struct HttpOptions {
     long connect_timeout_ms = 10000;
     long total_timeout_ms   = 30000;
     long max_redirects      = 3;
@@ -24,14 +23,22 @@ struct HttpGetOptions {
     bool require_https      = true;
 };
 
-// Fails on HTTP 4xx/5xx, follows redirects up to the configured limit.
+// Fails on HTTP 4xx/5xx, follows redirects up to the configured limit (GET only).
 // Throws AuthError(InvalidConfig) for a rejected scheme and AuthError(JwksFetchFailed)
 // for a network or HTTP failure.
-std::string http_get(const std::string& url, const HttpGetOptions& opts = {});
-std::string http_put(
-    const std::string& url,
-    const nlohmann::json& payload,
-    const HttpGetOptions& opts = {});
+// The same policy applies to both: scheme check, HTTPS-only redirects when HTTPS is
+// required, timeouts, and query strings redacted from error messages.
+std::string http_get(const std::string& url, const HttpOptions& opts = {});
+
+// POSTs `json_body` (already serialised) with Content-Type: application/json.
+// Never follows a redirect, whatever max_redirects says: the body would be re-sent to
+// the redirect target. A 3xx response is reported as a failure.
+std::string http_post_json(const std::string& url, const std::string& json_body,
+                           const HttpOptions& opts = {});
+
+// `url` with its query string replaced by "?<redacted>", for logs and error messages: a
+// query can carry claim values or other data that should not end up in server logs.
+std::string redact_url(const std::string& url);
 
 } // namespace authentication
 } // namespace uda

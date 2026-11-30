@@ -17,7 +17,7 @@
 //   3  usage or internal error
 
 #include <authentication/auth_error.h>
-#include <authentication/oauth_authentication.h>
+#include <authentication/jwt_validation.h>
 #include <authentication/oidc_config.h>
 
 #include <cstdlib>
@@ -39,17 +39,17 @@ const char* code_name(uda::authentication::AuthErrorCode c)
 {
     using uda::authentication::AuthErrorCode;
     switch (c) {
-        case AuthErrorCode::MissingToken:        return "MISSING_TOKEN";
-        case AuthErrorCode::InvalidConfig:       return "INVALID_CONFIG";
+        case AuthErrorCode::TokenMissing:        return "TOKEN_MISSING";
+        case AuthErrorCode::ConfigInvalid:       return "CONFIG_INVALID";
         case AuthErrorCode::DiscoveryFailed:     return "DISCOVERY_FAILED";
-        case AuthErrorCode::JwksFetchFailed:     return "JWKS_FETCH";
-        case AuthErrorCode::InvalidToken:        return "INVALID_TOKEN";
+        case AuthErrorCode::JwksFetchFailed:     return "JWKS_FETCH_FAILED";
+        case AuthErrorCode::TokenInvalid:        return "TOKEN_INVALID";
         case AuthErrorCode::TokenExpired:        return "TOKEN_EXPIRED";
         case AuthErrorCode::TokenBadIssuer:      return "TOKEN_BAD_ISSUER";
         case AuthErrorCode::TokenBadAudience:    return "TOKEN_BAD_AUDIENCE";
-        case AuthErrorCode::ClaimPolicyFailed:   return "CLAIM_POLICY";
-        case AuthErrorCode::TlsConfigError:      return "TLS_CONFIG";
-        case AuthErrorCode::TlsHandshakeFailed:  return "TLS_HANDSHAKE";
+        case AuthErrorCode::ClaimPolicyFailed:   return "CLAIM_POLICY_FAILED";
+        case AuthErrorCode::TlsConfigInvalid:    return "TLS_CONFIG_INVALID";
+        case AuthErrorCode::TlsHandshakeFailed:  return "TLS_HANDSHAKE_FAILED";
         case AuthErrorCode::TlsHostnameMismatch: return "TLS_HOSTNAME_MISMATCH";
     }
     return "UNKNOWN";
