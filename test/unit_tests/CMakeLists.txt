@@ -9,3 +9,4 @@ FetchContent_Declare(
 FetchContent_MakeAvailable( Catch2 )
 add_subdirectory( common )
 add_subdirectory( clientserver )
+add_subdirectory( plugins )
