@@ -125,9 +125,8 @@ void initUdaServerSSL()
         UDA_LOG(UDA_LOG_DEBUG, "Prior SSL initialisation\n");
         return;
     }
-    SSL_library_init();
-    SSL_load_error_strings();
-    OpenSSL_add_ssl_algorithms();
+    // OpenSSL >= 1.1.0 initialises itself; this only loads the error strings for diagnostics.
+    OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 #ifdef _WIN32
     _putenv_s("UDA_SSL_INITIALISED", "1");
 #else
@@ -399,7 +398,7 @@ static RefusalRecord tls_refusal_record(RefusalReason reason,
 
     // Capture the offending certificate when there is one. This is what makes a
     // "client cert expired" line actionable — it names which certificate expired.
-    X509* peer = (ssl != nullptr) ? SSL_get_peer_certificate(ssl) : nullptr;
+    X509* peer = (ssl != nullptr) ? uda_get_peer_certificate(ssl) : nullptr;
     rec.tls          = extract_cert_fields(peer, ssl);
     rec.tls.tls_mode = tlsModeStr(getServerTlsMode());
     if (peer != nullptr) {
@@ -483,7 +482,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
     AUTH_LOG(UDA_LOG_INFO, "Auth: TLS handshake succeeded (version=%s cipher=%s)\n",
              SSL_get_version(g_state.ssl.get()), SSL_get_cipher(g_state.ssl.get()));
 
-    X509* peer = SSL_get_peer_certificate(g_state.ssl.get());
+    X509* peer = uda_get_peer_certificate(g_state.ssl.get());
 
     if (peer != nullptr) {
         if (policy == PeerCertPolicy::Required &&

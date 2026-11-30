@@ -71,9 +71,8 @@ static void init_ssl_library()
         UDA_LOG(UDA_LOG_DEBUG, "Prior SSL initialisation\n");
         return;
     }
-    SSL_library_init();
-    SSL_load_error_strings();
-    OpenSSL_add_ssl_algorithms();
+    // OpenSSL >= 1.1.0 initialises itself; this only loads the error strings for diagnostics.
+    OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 #ifdef _WIN32
     if (getenv("UDA_SSL_INITIALISED") == nullptr) {
         _putenv_s("UDA_SSL_INITIALISED", "1");
@@ -231,8 +230,8 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert issuer: %s\n",
              X509_NAME_oneline(X509_get_issuer_name(client_cert), work, sizeof(work)));
 
-    const ASN1_TIME* before = X509_get_notBefore(client_cert);
-    const ASN1_TIME* after  = X509_get_notAfter(client_cert);
+    const ASN1_TIME* before = X509_get0_notBefore(client_cert);
+    const ASN1_TIME* after  = X509_get0_notAfter(client_cert);
     time_t now = time(nullptr);
 
     const std::string before_str = to_string(before);
@@ -240,14 +239,33 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert validity: %s to %s\n",
              before_str.c_str(), after_str.c_str());
 
-    if (X509_cmp_time(before, &now) >= 0) {
+    // ASN1_TIME_cmp_time_t (OpenSSL >= 1.1.1) replaces X509_cmp_time, which is deprecated in
+    // OpenSSL 4.0. It returns -1 (earlier), 0 (equal), 1 (later) or -2 (unparsable). A cert
+    // whose validity starts exactly now is accepted; an unparsable date is rejected.
+    const int not_before_cmp = ASN1_TIME_cmp_time_t(before, now);
+    if (not_before_cmp == -2) {
+        X509_free(client_cert);
+        AUTH_LOG(UDA_LOG_ERROR,
+            "Auth: client cert notBefore is unparsable (notBefore=%s)\n", before_str.c_str());
+        throw AuthError(AuthErrorCode::TlsConfigError,
+            "Client TLS certificate notBefore date could not be parsed (notBefore=" + before_str + ")");
+    }
+    if (not_before_cmp > 0) {
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert is not yet valid (notBefore=%s)\n", before_str.c_str());
         throw AuthError(AuthErrorCode::TlsConfigError,
             "Client TLS certificate validity date is in the future (notBefore=" + before_str + ")");
     }
-    if (X509_cmp_time(after, &now) <= 0) {
+    const int not_after_cmp = ASN1_TIME_cmp_time_t(after, now);
+    if (not_after_cmp == -2) {
+        X509_free(client_cert);
+        AUTH_LOG(UDA_LOG_ERROR,
+            "Auth: client cert notAfter is unparsable (notAfter=%s)\n", after_str.c_str());
+        throw AuthError(AuthErrorCode::TlsConfigError,
+            "Client TLS certificate notAfter date could not be parsed (notAfter=" + after_str + ")");
+    }
+    if (not_after_cmp <= 0) {
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert has expired (notAfter=%s)\n", after_str.c_str());
@@ -389,7 +407,7 @@ static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
     AUTH_LOG(UDA_LOG_INFO, "Auth: TLS connect succeeded (version=%s cipher=%s host='%s')\n",
              SSL_get_version(g_state.ssl.get()), SSL_get_cipher(g_state.ssl.get()), server_hostname.c_str());
 
-    X509* peer = SSL_get_peer_certificate(g_state.ssl.get());
+    X509* peer = uda_get_peer_certificate(g_state.ssl.get());
 
     if (peer != nullptr) {
         if ((rc = SSL_get_verify_result(g_state.ssl.get())) != X509_V_OK) {
@@ -408,8 +426,8 @@ static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
 
         // Date verification is performed by OpenSSL during SSL_connect() above.
         // Log dates for diagnostics only.
-        const ASN1_TIME* before = X509_get_notBefore(peer);
-        const ASN1_TIME* after  = X509_get_notAfter(peer);
+        const ASN1_TIME* before = X509_get0_notBefore(peer);
+        const ASN1_TIME* after  = X509_get0_notAfter(peer);
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: server cert validity: %s to %s\n",
                  to_string(before).c_str(), to_string(after).c_str());
 

@@ -6,7 +6,8 @@ find_package( fmt REQUIRED )
 
 if( ENABLE_OIDC_AUTH )
   find_package( CURL REQUIRED )
-  set( HELP_AUTHZ_LINK_LIBS CURL::libcurl )
+  # http_get.cpp parses JSON responses; nlohmann may be a FetchContent target with no system include path.
+  set( HELP_AUTHZ_LINK_LIBS CURL::libcurl nlohmann_json::nlohmann_json )
   # HELP::authorise() calls out over HTTP. It compiles the shared http_get translation
   # unit directly rather than linking the server auth objects, because plugins link the
   # UDA client library, which is deliberately free of any libcurl dependency.
@@ -20,13 +21,8 @@ endif()
 
 if( WIN32 OR MINGW )
   find_package( XDR REQUIRED )
-  include_directories( ${XDR_INCLUDE_DIR} )
 else()
   find_package( TIRPC QUIET )
-  if( TIRPC_FOUND )
-    include_directories( ${TIRPC_INCLUDE_DIR} )
-    add_definitions(-D__TIRPC__)   
-  endif()
 endif()
 
 include( plugins )
@@ -38,10 +34,8 @@ uda_plugin(
   EXAMPLE "HELP::services()"
   LIBNAME help_plugin
   SOURCES help_plugin.cpp ${HELP_AUTHZ_SOURCES}
-  EXTRA_INCLUDE_DIRS
-    ${LIBXML2_INCLUDE_DIR}
   EXTRA_LINK_LIBS
-    ${LIBXML2_LIBRARIES}
+    LibXml2::LibXml2
     fmt::fmt
     ${HELP_AUTHZ_LINK_LIBS}
 )

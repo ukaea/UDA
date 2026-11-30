@@ -1,3 +1,5 @@
+# Keep .git: the version comes from `git describe`.
+
 # Build and install trees. These must never enter a build context: a CMakeCache.txt
 # carrying host paths makes an in-container configure fail outright, and they are large.
 build/
@@ -5,9 +7,9 @@ build-*/
 install/
 install-*/
 _deps/
+**/build
 .cache/
 
-.git/
 .github/
 .claude/
 

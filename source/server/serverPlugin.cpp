@@ -132,7 +132,7 @@ int udaServerRedirectStdStreams(bool reset, bool cleanup)
 
     if (cleanup) {
         if (plugin_redirect_fh == nullptr) {
-            return 0;
+            return 0; // No plugin ran, so no redirect file was opened
         }
 
         UDA_LOG(UDA_LOG_DEBUG, "Closing redirect file\n");
