@@ -1,5 +1,6 @@
 #include "server.hpp"
 
+#include <climits>
 #include <string>
 #include <unistd.h>
 #include <fmt/format.h>
@@ -701,15 +702,16 @@ int uda::Server::handle_request()
     return err;
 }
 
-unsigned int count_data_block_list_size(std::vector<DataBlock>& data_blocks, ClientBlock* client_block)
+unsigned int count_data_block_list_size(std::vector<DataBlock>& data_blocks, ClientBlock* client_block,
+                                        LogMallocList* log_malloc_list, UserDefinedTypeList* user_defined_type_list)
 {
-    unsigned int total = 0;
+    unsigned long long total = 0;
     for (auto& data_block : data_blocks) {
-        unsigned int count = countDataBlockSize(&data_block, client_block);
+        unsigned int count = countDataBlockSize2(&data_block, client_block, log_malloc_list, user_defined_type_list);
         data_block.totalDataBlockSize = count;
         total += count;
     }
-    return total;
+    return total > UINT_MAX ? UINT_MAX : (unsigned int)total;
 }
 
 void print_data_blocks(const std::vector<DataBlock>& data_blocks)
@@ -743,7 +745,8 @@ int uda::Server::report_to_client()
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
 
-    total_datablock_size_ = count_data_block_list_size(data_blocks_, &client_block_);
+    total_datablock_size_ = count_data_block_list_size(data_blocks_, &client_block_, log_malloc_list_,
+                                                       user_defined_type_list_);
 
     printServerBlock(server_block_);
 
@@ -769,9 +772,7 @@ int uda::Server::report_to_client()
     }
 
     if (client_block_.get_meta) {
-        total_datablock_size_ +=
-                sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
-                sizeof(SIGNAL_DESC);
+        // Meta data sizes are already included by count_data_block_list_size
 
         err = protocol_.send_meta_data(metadata_block_, log_malloc_list_, user_defined_type_list_);
         if (err != 0) {

@@ -194,7 +194,8 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
 
-    *total_datablock_size = countDataBlockListSize(data_block_list, client_block);
+    *total_datablock_size = countDataBlockListSize2(data_block_list, client_block, log_malloc_list,
+                                                    user_defined_type_list);
 
     printServerBlock(*server_block);
 
@@ -234,9 +235,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     }
 
     if (client_block->get_meta) {
-        *total_datablock_size +=
-                sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
-                sizeof(SIGNAL_DESC);
+        // Meta data sizes are already included by countDataBlockListSize2
 
         //----------------------------------------------------------------------------
         // Send the Data System Structure
