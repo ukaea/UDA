@@ -2,7 +2,7 @@
 
 #include "udaClientSSL.h"
 #include "auth_error.h"
-#include "tlsMode.h"
+#include "tls_mode.h"
 #include "tls_policy.h"
 
 #include <cstdio>
@@ -14,12 +14,18 @@
 #include <openssl/x509v3.h>
 #include <string>
 
+#ifdef _WIN32
+#  include <ws2tcpip.h>
+#else
+#  include <arpa/inet.h>
+#endif
+
 #include <client/updateSelectParms.h>
 #include <clientserver/errorLog.h>
 #include <logging/logging.h>
 #include <client/udaClientHostList.h>
 
-#include "authLog.h"
+#include "auth_log.h"
 #include "utils.h"
 
 static ClientSslState g_state;
@@ -34,7 +40,7 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host);
 static void load_ca_certificates(SSL_CTX* ctx, const std::string& path);
 static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host);
 static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host);
-static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy);
+static void connect_tls_connection(SSL_CTX* ctx);
 
 void putClientHost(const HostData* host)
 {
@@ -167,10 +173,10 @@ static SslCtxPtr create_client_context()
     const SSL_METHOD* method = TLS_client_method();
     SslCtxPtr ctx(SSL_CTX_new(method));
     if (!ctx) {
-        throw AuthError(AuthErrorCode::TlsConfigError, "Unable to create SSL context");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unable to create SSL context");
     }
     if (SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION) != 1) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Unable to set the minimum TLS protocol version to 1.2");
     }
     SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
@@ -189,11 +195,11 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     const char* key  = first_env_or_host({"UDA_CLIENT_TLS_KEY",  "UDA_CLIENT_SSL_KEY"},  host_key);
 
     if (!cert) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "No client TLS certificate; set UDA_CLIENT_TLS_CERT or UDA_CLIENT_SSL_CERT");
     }
     if (!key) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "No client TLS key; set UDA_CLIENT_TLS_KEY or UDA_CLIENT_SSL_KEY");
     }
 
@@ -201,13 +207,13 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     UDA_LOG(UDA_LOG_DEBUG, "Client SSL key: %s\n", key);
 
     if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) <= 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError, "Failed to load client certificate");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Failed to load client certificate");
     }
     if (SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) <= 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError, "Failed to load client private key");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Failed to load client private key");
     }
     if (SSL_CTX_check_private_key(ctx) == 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Client private key does not match the certificate public key");
     }
 
@@ -215,13 +221,13 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     // This provides a clear early failure before the server rejects the cert at handshake time.
     FILE* fd = fopen(cert, "r");
     if (!fd) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             std::string("Unable to open client certificate to check validity: ") + cert);
     }
     X509* client_cert = PEM_read_X509(fd, nullptr, nullptr, nullptr);
     fclose(fd);
     if (!client_cert) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             std::string("Unable to parse client certificate: ") + cert);
     }
 
@@ -247,7 +253,7 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert is not yet valid (notBefore=%s)\n", before_str.c_str());
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Client TLS certificate validity date is in the future (notBefore=" + before_str + ")");
     }
     rc = ASN1_TIME_cmp_time_t(after, now);
@@ -255,7 +261,7 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
         X509_free(client_cert);
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: client cert has expired (notAfter=%s)\n", after_str.c_str());
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Client TLS certificate has expired (notAfter=" + after_str + ")");
     }
     X509_free(client_cert);
@@ -264,12 +270,12 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
 static void load_ca_certificates(SSL_CTX* ctx, const std::string& path)
 {
     if (path.empty()) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
-            "No CA certificate path; set UDA_CLIENT_CA_TLS_CERT or UDA_CLIENT_CA_SSL_CERT");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "No CA certificate path; set UDA_CLIENT_TLS_CA_CERT");
     }
     UDA_LOG(UDA_LOG_DEBUG, "CA SSL certificates: %s\n", path.c_str());
     if (SSL_CTX_load_verify_locations(ctx, path.c_str(), nullptr) < 1) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Failed to load CA certificates from: " + path);
     }
 }
@@ -279,7 +285,7 @@ static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
@@ -292,7 +298,7 @@ static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca);
     load_client_certificate(ctx, host);
@@ -301,10 +307,26 @@ static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
     UDA_LOG(UDA_LOG_DEBUG, "Mutual TLS context configured\n");
 }
 
-static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
+
+// "[::1]" -> "::1"; anything else unchanged.
+static std::string strip_ipv6_brackets(const std::string& host)
 {
-    AUTH_LOG(UDA_LOG_DEBUG, "Initiating TLS connect (peer cert policy: %s)\n",
-             policy == PeerCertPolicy::Required ? "required" : "not-required");
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        return host.substr(1, host.size() - 2);
+    }
+    return host;
+}
+
+static bool is_ip_literal(const std::string& host)
+{
+    const std::string h = strip_ipv6_brackets(host);
+    unsigned char buf[sizeof(struct in6_addr)];
+    return inet_pton(AF_INET, h.c_str(), buf) == 1 || inet_pton(AF_INET6, h.c_str(), buf) == 1;
+}
+
+static void connect_tls_connection(SSL_CTX* ctx)
+{
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: initiating TLS connect (mode=%s)\n", tlsModeStr(g_state.tls_mode));
 
     g_state.ssl.reset(SSL_new(ctx));
     if (g_state.ssl == nullptr) {
@@ -318,14 +340,26 @@ static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
         g_state.host != nullptr ? g_state.host->host_name : "");
 
     if (!server_hostname.empty()) {
-        SSL_set_tlsext_host_name(g_state.ssl.get(), server_hostname.c_str());
+        // An IP literal is not a valid SNI name (RFC 6066 §3), and it must be matched
+        // against the certificate's IP SANs, not its DNS names.
+        const bool is_ip = is_ip_literal(server_hostname);
+        if (!is_ip) {
+            SSL_set_tlsext_host_name(g_state.ssl.get(), server_hostname.c_str());
+        }
 
         if (clientTlsVerifyHostname()) {
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: TLS hostname verification enabled for '%s'\n",
-                     server_hostname.c_str());
-            SSL_set_hostflags(g_state.ssl.get(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-            if (SSL_set1_host(g_state.ssl.get(), server_hostname.c_str()) != 1) {
-                throw AuthError(AuthErrorCode::TlsConfigError,
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: TLS %s verification enabled for '%s'\n",
+                     is_ip ? "IP address" : "hostname", server_hostname.c_str());
+            int ok;
+            if (is_ip) {
+                ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(g_state.ssl.get()),
+                                                   strip_ipv6_brackets(server_hostname).c_str());
+            } else {
+                SSL_set_hostflags(g_state.ssl.get(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                ok = SSL_set1_host(g_state.ssl.get(), server_hostname.c_str());
+            }
+            if (ok != 1) {
+                throw AuthError(AuthErrorCode::TlsConfigInvalid,
                     "Failed to configure TLS hostname verification for '" + server_hostname + "'");
             }
         } else {
@@ -419,11 +453,12 @@ static void connect_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
 
         X509_free(peer);
     } else {
-        if (policy == PeerCertPolicy::Required) {
-            throw AuthError(AuthErrorCode::TlsHandshakeFailed,
-                "Server certificate not presented for verification");
-        }
-        AUTH_LOG(UDA_LOG_DEBUG, "Auth: no server cert presented; not required in this TLS mode\n");
+        // The server always authenticates itself, in server-only and mutual mode alike;
+        // the TLS mode only decides whether the *client* presents a certificate. A server
+        // with no certificate (an anonymous cipher suite) is unauthenticated, and the
+        // bearer token would go to whoever answered.
+        throw AuthError(AuthErrorCode::TlsHandshakeFailed,
+            "Server certificate not presented for verification");
     }
 
     g_state.ssl_ok = true;
@@ -440,7 +475,7 @@ int initUdaClientSSL()
 
     try {
         if (!isValidTlsModeEnv("UDA_CLIENT_TLS_MODE")) {
-            throw AuthError(AuthErrorCode::TlsConfigError, tlsModeErrorMessage("UDA_CLIENT_TLS_MODE"));
+            throw AuthError(AuthErrorCode::TlsConfigInvalid, tlsModeErrorMessage("UDA_CLIENT_TLS_MODE"));
         }
 
         TlsMode mode = getClientTlsMode();
@@ -452,13 +487,13 @@ int initUdaClientSSL()
             g_state.host != nullptr && g_state.host->isSSL);
 
         g_state.tls_mode = mode;
-        AUTH_LOG(UDA_LOG_INFO, "Client TLS mode: %s\n", tlsModeStr(mode));
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Client TLS mode: %s\n", tlsModeStr(mode));
         g_state.ssl_disabled = mode == TlsMode::Off;
         if (g_state.ssl_disabled) {
             return 0;
         }
 
-        AUTH_LOG(UDA_LOG_INFO, "Client TLS enabled\n");
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Client TLS enabled\n");
         init_ssl_library();
 
         g_state.ctx = create_client_context();
@@ -474,7 +509,7 @@ int initUdaClientSSL()
                 return 0;
         }
 
-        throw AuthError(AuthErrorCode::TlsConfigError, "Unsupported client TLS mode");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unsupported client TLS mode");
 
     } catch (const AuthError& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS init failed [%d]: %s\n",
@@ -490,10 +525,8 @@ int startUdaClientSSL()
         return 0;
     }
 
-    const PeerCertPolicy policy = uda::authentication::peer_cert_policy(g_state.tls_mode);
-
     try {
-        connect_tls_connection(g_state.ctx.get(), policy);
+        connect_tls_connection(g_state.ctx.get());
         return 0;
     } catch (const AuthError& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS connect failed [%d]: %s\n",
@@ -655,7 +688,11 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
                 return -1;
         }
 
-    } while (SSL_pending(getUdaClientSSL()) && !blocked);
+    // Return after one successful SSL_read, even if it filled less than `count`: XDR
+    // asks again for the rest. Looping on SSL_pending() here re-read into the start of
+    // `buf`, overwriting bytes already read, whenever a TLS record outlasted one call.
+    // WANT_READ (nothing decrypted yet) is the only reason to retry.
+    } while (blocked);
 
     return rc;
 }

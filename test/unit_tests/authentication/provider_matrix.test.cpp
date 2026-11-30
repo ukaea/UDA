@@ -360,7 +360,7 @@ TEST_CASE("reject: RS256 token when only RS512 is permitted", "[provider_matrix]
     JwksCache cache(300);
     require_auth_error(
         [&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json), cache); },
-        AuthErrorCode::InvalidToken);
+        AuthErrorCode::TokenInvalid);
 }
 
 // ============================================================================

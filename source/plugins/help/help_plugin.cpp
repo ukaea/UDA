@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <nlohmann/json.hpp>
 
 #ifdef __GNUC__
@@ -12,10 +13,6 @@
 #  include <winsock2.h>
 #endif
 
-#ifdef OIDCAUTHENTICATION
-#  include <curl/curl.h>
-#endif
-
 #include <clientserver/initStructs.h>
 #include <structures/struct.h>
 #include <structures/accessors.h>
@@ -23,8 +20,7 @@
 #include <logging/logging.h>
 #include <plugins/udaPlugin.h>
 #include <clientserver/stringUtils.h>
-#include <authentication/http_get.h>
-#include <common/uda_env_options.hpp>
+#include <authentication/http_client.h>
 #include <version.h>
 #include <fmt/format.h>
 
@@ -86,15 +82,15 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         }
     }
     int err {0};
-    if (STR_IEQUALS(request->function, "help")) {
+    if (STR_IEQUALS(request->function, "help") || request->function[0] == '\0') {
         const char* help = "\nHelp\tList of HELP plugin functions:\n\n"
                            "services()\t\tReturns a list of available services with descriptions\n"
                            "ping()\t\t\tReturn the Local Server Time in seconds and microseconds\n"
                            "servertime()\t\tReturn the Local Server Time in seconds and microseconds\n"
-                           "servermetadata()\tReturn server compilation flags and runtime configuration\n"
+                           "servermetadata()\tReturn the server's compiled-in capabilities and version\n"
 #ifdef OIDCAUTHENTICATION
-                           "authorise()\t\tTest token claim against an external authorisation service\n"
-                           "\t\t\t  Env: UDA_HELP_AUTHZ_URL, UDA_HELP_AUTHZ_CLAIM, UDA_HELP_AUTHZ_EXPECT\n"
+                           "authorise()\t\tAsk an AuthZEN policy decision point whether the token bearer may read\n"
+                           "\t\t\t  Env: UDA_HELP_AUTHZ_URL (PDP base URL), UDA_HELP_AUTHZ_CLAIM (subject claim, default email)\n"
 #endif
                            "\n";
         err = setReturnDataString(data_block, help, "Help help = description of this plugin");
@@ -361,119 +357,140 @@ static int do_services(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
 #ifdef OIDCAUTHENTICATION
 
-// Test whether the token bearer is authorised by an external HTTP service.
+// Test whether the token bearer is authorised by an external policy decision point (PDP),
+// using the OpenID AuthZEN Access Evaluation API.
 //
 // Configuration (all via environment variables):
-//   UDA_HELP_AUTHZ_URL   — base URL of the authorisation service, required.
-//   UDA_HELP_AUTHZ_CLAIM — JWT claim whose value is sent as the ?value= parameter
+//   UDA_HELP_AUTHZ_URL   — base URL of the PDP, required.
+//   UDA_HELP_AUTHZ_PATH  — endpoint path, default "/access/v1" (the IMAS AuthZEN
+//                          reference server). Spec-conformant PDPs use
+//                          "/access/v1/evaluation".
+//   UDA_HELP_AUTHZ_CLAIM — JWT claim whose value is the AuthZEN subject id
 //                          (dot-path notation supported, e.g. "realm_access.roles[0]").
-//                          Defaults to "preferred_username".
-//   UDA_HELP_AUTHZ_EXPECT — expected response body string for an authorised result.
-//                           Defaults to "True".
+//                          Defaults to "email", which the reference server expects.
 //
-// The service is called as:
-//   GET {UDA_HELP_AUTHZ_URL}?claim={claim_name}&value={url-encoded claim value}
+// The request is:
+//   POST {UDA_HELP_AUTHZ_URL}{UDA_HELP_AUTHZ_PATH}
+//   { "subject":  { "type": "user", "id": <claim value> },
+//     "resource": { "type": "IDS", "id": "summary" },
+//     "action":   { "name": "can_read" },
+//     "context":  { "claims": { ...the verified token's claims... } } }
+//
+// and the PDP answers { "decision": true | false }. Anything else — no token, a missing
+// subject claim, an unreachable PDP, a malformed reply — is treated as unauthorised.
 //
 // Returns "authorised" or "unauthorised" as a string data block.
 static int do_authorisation_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     DATA_BLOCK* data_block = plugin_interface->data_block;
-
-    const char* base_url = getenv("UDA_HELP_AUTHZ_URL");
-    if (!base_url || !base_url[0]) {
-        return setReturnDataString(data_block, "unauthorised: UDA_HELP_AUTHZ_URL not set",
+    const auto unauthorised = [&](const char* why) {
+        return setReturnDataString(data_block, (std::string("unauthorised: ") + why).c_str(),
                                    "HELP authorisation check");
-    }
-
-    // const char* claim_name = getenv("UDA_HELP_AUTHZ_CLAIM");
-    // if (!claim_name || !claim_name[0]) {
-    //     claim_name = "preferred_username";
-    // }
-
-    const char* expected = getenv("UDA_HELP_AUTHZ_EXPECT");
-    if (!expected || !expected[0]) {
-        expected = "True";
-    }
-
-    // authPayloadPath supports dot-path notation (e.g. "realm_access.roles[0]")
-    // and falls back to a flat key lookup for simple claim names.
-    // const char* claim_value = authPayloadPath(claim_name, plugin_interface);
-    // if (!claim_value || !claim_value[0]) {
-    //     return setReturnDataString(data_block, "unauthorised: claim not found in token",
-    //                                "HELP authorisation check");
-    // }
-
-    // URL-encode the claim name and value so they are safe as query parameters.
-    // curl_easy_escape requires a handle but does not perform any network operation.
-    CURL* tmp = curl_easy_init();
-    if (!tmp) {
-        return setReturnDataString(data_block, "unauthorised: curl init failed",
-                                   "HELP authorisation check");
-    }
-    // char* escaped_name  = curl_easy_escape(tmp, claim_name,  0);
-    // char* escaped_value = curl_easy_escape(tmp, claim_value, 0);
-    // const std::string auth_url = std::string{base_url}
-    //                             + "?claim=" + (escaped_name  ? escaped_name  : claim_name)
-    //                             + "&value=" + (escaped_value ? escaped_value : claim_value);
-    // curl_free(escaped_name);
-    // curl_free(escaped_value);
-
-
-    // Endpoint for AuthZEN Access Evaluation
-    const std::string auth_url = std::string{base_url} + "/access/v1";
-
-    const char* email = authPayloadPath("email", plugin_interface);
-    char* escaped_email  = curl_easy_escape(tmp, email,  0);
-    const auto* claims_json_string = authPayloadJSONString(plugin_interface);
-    auto claims_json = nlohmann::json::parse(claims_json_string);
-
-    nlohmann::json authzen_access_request = {
-        { "subject", { {  "type", "user" }, { "id", escaped_email } } },
-        { "resource", { { "type", "IDS" }, { "id", "summary" } } },
-        { "action", { "name", "can_read" } },
-        { "content", { "claims", claims_json } },
     };
 
-    curl_free(escaped_email);
-    curl_easy_cleanup(tmp);
+    const char* base_env = getenv("UDA_HELP_AUTHZ_URL");
+    if (!base_env || !base_env[0]) {
+        return unauthorised("UDA_HELP_AUTHZ_URL not set");
+    }
+    std::string base_url{base_env};
+    while (!base_url.empty() && base_url.back() == '/') {
+        base_url.pop_back();
+    }
+    // /access/v1 is what the IMAS AuthZEN reference server serves. A PDP that follows the
+    // AuthZEN 1.0 spec path exactly needs UDA_HELP_AUTHZ_PATH=/access/v1/evaluation.
+    const char* path_env = getenv("UDA_HELP_AUTHZ_PATH");
+    std::string path = (path_env && path_env[0]) ? path_env : "/access/v1";
+    if (path.front() != '/') {
+        path.insert(0, 1, '/');
+    }
+    const std::string auth_url = base_url + path;
 
-    // The authorisation service is a local, deployment-private endpoint, so it is
-    // reached with short timeouts and without the HTTPS requirement that applies to
-    // OIDC discovery. Everything else — redirect policy, HTTP error handling — is
-    // shared with the OIDC fetch path.
-    uda::authentication::HttpGetOptions opts;
+    const char* subject_claim = getenv("UDA_HELP_AUTHZ_CLAIM");
+    if (!subject_claim || !subject_claim[0]) {
+        subject_claim = "email";
+    }
+
+    // A connection without a verified token has an empty claim set ("{}"), or no claim
+    // set at all. Copy both results straight away: the helpers share result buffers that
+    // the next call overwrites.
+    const char* claims_ptr = authPayloadJSONString(plugin_interface);
+    if (!claims_ptr || std::string_view{claims_ptr} == "{}") {
+        return unauthorised("no verified token");
+    }
+    const std::string claims{claims_ptr};
+
+    const char* subject_ptr = authPayloadPath(subject_claim, plugin_interface);
+    if (!subject_ptr || !subject_ptr[0]) {
+        return unauthorised("subject claim not found in token");
+    }
+    const std::string subject_id{subject_ptr};
+
+    std::string body;
+    try {
+        const nlohmann::json request = {
+            {"subject",  {{"type", "user"}, {"id", subject_id}}},
+            {"resource", {{"type", "IDS"},  {"id", "summary"}}},
+            {"action",   {{"name", "can_read"}}},
+            {"context",  {{"claims", nlohmann::json::parse(claims)}}},
+        };
+        body = request.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    } catch (const std::exception& e) {
+        UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: could not build the access request: %s\n", e.what());
+        return unauthorised("could not build the access request");
+    }
+
+    // The PDP is a local, deployment-private endpoint, so it is reached with short
+    // timeouts and without the HTTPS requirement that applies to OIDC discovery.
+    // Everything else — HTTP error handling, never following a redirect with the claims
+    // in the body — is shared with the OIDC fetch path.
+    uda::authentication::HttpOptions opts;
     opts.connect_timeout_ms = 2000;
     opts.total_timeout_ms   = 5000;
     opts.require_https      = false;
 
     std::string response;
     try {
-        response = uda::authentication::http_put(auth_url, authzen_access_request, opts);
+        response = uda::authentication::http_post_json(auth_url, body, opts);
     } catch (const std::exception& e) {
         UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: authorisation service error: %s\n", e.what());
-        return setReturnDataString(data_block, "unauthorised: authorisation service error",
-                                   "HELP authorisation check");
+        return unauthorised("authorisation service error");
     }
 
-    return setReturnDataString(data_block,
-                               response == expected ? "authorised" : "unauthorised",
+    // Only an explicit boolean true is a permit (AuthZEN: "decision" is REQUIRED, boolean).
+    bool decision = false;
+    try {
+        const auto reply = nlohmann::json::parse(response);
+        decision = reply.is_object() && reply.contains("decision")
+                && reply["decision"].is_boolean() && reply["decision"].get<bool>();
+    } catch (const std::exception&) {
+        UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: authorisation service returned a non-JSON reply\n");
+        return unauthorised("malformed authorisation service reply");
+    }
+
+    return setReturnDataString(data_block, decision ? "authorised" : "unauthorised",
                                "HELP authorisation check");
 }
 
 #endif // OIDCAUTHENTICATION
 
+// What the server was built with, and its version. Deliberately nothing about how it is
+// configured at run time (TLS mode, issuer, claim policy): a refused client already gets a
+// specific error code, the server log has the detail, and reporting the security posture
+// to any caller tells an attacker, for instance, that a server accepts any valid token.
 static int do_server_metadata(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    using namespace uda::common::env_config;
-
     std::string meta;
 
-    // --- Compile-time capabilities ---
-
 #ifdef SSLAUTHENTICATION
-    meta += "ssl_authentication=1\n";
+    meta += "tls_support=1\n";
 #else
-    meta += "ssl_authentication=0\n";
+    meta += "tls_support=0\n";
+#endif
+
+#ifdef OIDCAUTHENTICATION
+    meta += "oidc_support=1\n";
+#else
+    meta += "oidc_support=0\n";
 #endif
 
 #ifdef CAPNP_ENABLED
@@ -488,69 +505,14 @@ static int do_server_metadata(IDAM_PLUGIN_INTERFACE* plugin_interface)
     meta += "fat_client=0\n";
 #endif
 
-#ifdef SECURITYENABLED
-    meta += "security_enabled=1\n";
-#else
-    meta += "security_enabled=0\n";
-#endif
-
 #ifdef EXTERNAL_USER
     meta += "external_user_forced=1\n";
 #else
     meta += "external_user_forced=0\n";
 #endif
 
-    // --- Build info ---
-
     meta += fmt::format("server_version={}\n", UDA_BUILD_VERSION);
-    meta += fmt::format("build_date={}\n", __DATE__);
+    meta += fmt::format("plugin_interface_version={}\n", UDA_PLUGIN_INTERFACE_VERSION);
 
-    // --- Runtime: TLS ---
-    // Report effective TLS mode. UDA_SERVER_SSL_AUTHENTICATE is the legacy boolean fallback
-    // that implies mutual TLS when no explicit mode is set.
-
-    const char* tls_mode_env = getenv("UDA_SERVER_TLS_MODE");
-    if (tls_mode_env != nullptr && tls_mode_env[0] != '\0') {
-        meta += fmt::format("tls_mode={}\n", tls_mode_env);
-    } else if (evaluate_bool_param("UDA_SERVER_SSL_AUTHENTICATE", false)) {
-        meta += "tls_mode=mutual\n";
-    } else {
-        meta += "tls_mode=off\n";
-    }
-
-    // --- Runtime: authentication ---
-
-    const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION");
-    meta += fmt::format("authentication={}\n", auth_env != nullptr ? auth_env : "none");
-
-    // Report whether an issuer and a claim policy are configured, without exposing the
-    // issuer URL, client id or policy itself.
-    //
-    // NB: this deliberately covers the current UDA_SERVER_OIDC_* variables as well as the
-    // legacy UDA_SERVER_KEYCLOAK_* ones. Checking only the legacy names reported "not
-    // configured" on a correctly configured new-style server, which is exactly backwards
-    // for the question this endpoint exists to answer.
-    const bool issuer_configured = getenv("UDA_SERVER_OIDC_ISSUER") != nullptr
-                                || getenv("UDA_SERVER_OIDC_JWKS_URI") != nullptr
-                                || getenv("UDA_SERVER_KEYCLOAK_REALM") != nullptr;
-
-    const char* policy = getenv("UDA_SERVER_OIDC_POLICY");
-    const bool policy_disabled = policy != nullptr && std::string(policy) == "none";
-    const bool policy_configured = !policy_disabled
-                                && (getenv("UDA_SERVER_OIDC_AUDIENCE") != nullptr
-                                 || getenv("UDA_SERVER_OIDC_REQUIRED_CLAIMS") != nullptr
-                                 || getenv("UDA_SERVER_KEYCLOAK_CLIENT_ID") != nullptr);
-
-    const bool legacy_config = getenv("UDA_SERVER_KEYCLOAK_REALM") != nullptr
-                            && getenv("UDA_SERVER_OIDC_ISSUER") == nullptr;
-
-    meta += fmt::format("oidc_issuer_configured={}\n", issuer_configured ? 1 : 0);
-    meta += fmt::format("oidc_claim_policy_configured={}\n", policy_configured ? 1 : 0);
-    meta += fmt::format("oidc_policy_none={}\n", policy_disabled ? 1 : 0);
-    meta += fmt::format("oidc_legacy_keycloak_config={}\n", legacy_config ? 1 : 0);
-    // Retained under its old name for anything already parsing this output.
-    meta += fmt::format("keycloak_configured={}\n", legacy_config ? 1 : 0);
-
-    return setReturnDataString(plugin_interface->data_block, meta.c_str(),
-                               "Server compilation flags and runtime configuration");
+    return setReturnDataString(plugin_interface->data_block, meta.c_str(), "Server compilation flags");
 }

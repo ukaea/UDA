@@ -139,7 +139,9 @@ bool claim_contains_element(const std::string& value, const std::string& needle)
         } catch (...) {
         }
     }
-    return value.find(needle) != std::string::npos;
+    // A string claim matches on whole whitespace-delimited tokens, never on substrings:
+    // "contains:admin" must not accept "nonadmin" or "/admin-requests".
+    return claim_contains_word(value, needle);
 }
 
 bool claim_contains_word(const std::string& value, const std::string& word)

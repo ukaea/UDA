@@ -829,6 +829,23 @@ void uda::Server::handshake_client()
         return;
     }
 
+    // server2 has no bearer-token gate. If the operator asked for token authentication,
+    // refuse rather than silently serving every client unauthenticated. The error goes
+    // back in the server block so the client sees why.
+    bool auth_refused = false;
+    if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
+        const std::string msg = fmt::format(
+            "Authentication requested by UDA_SERVER_AUTHENTICATION={} but this server (server2) "
+            "does not support token authentication. Use the standard UDA server, or unset "
+            "UDA_SERVER_AUTHENTICATION.", auth_env);
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
+        UDA_ADD_ERROR(999, msg.c_str());
+        concatUdaError(&server_block_.idamerrorstack);
+        server_block_.error = 999;
+        snprintf(server_block_.msg, sizeof(server_block_.msg), "%s", msg.c_str());
+        auth_refused = true;
+    }
+
     // Flush (mark as at EOF) the input socket buffer (not all client state data may have been read - version dependent)
 
     // Protocol Version: Lower of the client and server version numbers
@@ -850,6 +867,11 @@ void uda::Server::handshake_client()
     err = protocol_.flush();
     if (err != 0) {
         throw server::ProtocolError{"Failed to flush protocol"};
+    }
+
+    if (auth_refused) {
+        server_closedown_ = true;
+        return;
     }
 
     // If the protocol version is legacy (<=6), then divert full control to a legacy server

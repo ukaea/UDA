@@ -15,15 +15,15 @@ set( AUTH_TEST_LOGGING_OBJECTS $<TARGET_OBJECTS:logging-client-objects> )
 # code under test is the code that ships. refusal_log.cpp is included because
 # handshake_auth.cpp records refusals and the tests assert on what it writes.
 add_library( authentication-test-objects OBJECT
-    ${CMAKE_SOURCE_DIR}/source/authentication/oauth_authentication.cpp
+    ${CMAKE_SOURCE_DIR}/source/authentication/jwt_validation.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/oidc_config.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/claim_policy.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/claim_access.cpp
-    ${CMAKE_SOURCE_DIR}/source/authentication/authLog.cpp
+    ${CMAKE_SOURCE_DIR}/source/authentication/auth_log.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/jwks_cache.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/refusal_log.cpp
     ${CMAKE_SOURCE_DIR}/source/authentication/auth_session.cpp
-    ${CMAKE_SOURCE_DIR}/source/authentication/http_get.cpp
+    ${CMAKE_SOURCE_DIR}/source/authentication/http_client.cpp
 )
 target_compile_definitions( authentication-test-objects PRIVATE -DOIDCAUTHENTICATION )
 target_include_directories( authentication-test-objects PRIVATE

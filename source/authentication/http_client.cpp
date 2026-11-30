@@ -1,0 +1,149 @@
+#include "http_client.h"
+#include "auth_error.h"
+
+#include <cstdlib>
+#include <mutex>
+#include <string>
+
+#include <curl/curl.h>
+
+#include <common/uda_env_options.hpp>
+
+namespace uda {
+namespace authentication {
+
+namespace {
+
+// cURL global init — once per process, never cleaned up (safe for a library).
+void ensure_curl_initialized()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+}
+
+size_t write_callback(void* contents, size_t size, size_t count, std::string* output)
+{
+    const size_t total = size * count;
+    output->append(static_cast<char*>(contents), total);
+    return total;
+}
+
+} // anonymous namespace
+
+std::string redact_url(const std::string& url)
+{
+    const auto q = url.find('?');
+    return q == std::string::npos ? url : url.substr(0, q) + "?<redacted>";
+}
+
+namespace {
+
+// Enforce the scheme policy for a request. Returns true when the transfer must be
+// restricted to HTTPS, including on redirects.
+bool enforce_scheme(const std::string& url, const HttpOptions& opts)
+{
+    if (!opts.require_https) {
+        return false;
+    }
+    // Parsed as a boolean, so an explicit UDA_SERVER_OIDC_ALLOW_HTTP=0 keeps HTTPS enforced.
+    const bool allow_http =
+        uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_ALLOW_HTTP", false);
+    if (allow_http) {
+        return false;
+    }
+    const bool is_https = url.size() >= 8 && url.compare(0, 8, "https://") == 0;
+    if (!is_https) {
+        throw AuthError(AuthErrorCode::ConfigInvalid,
+            "OIDC fetch rejected non-HTTPS URL '" + redact_url(url) + "' — "
+            "set UDA_SERVER_OIDC_ALLOW_HTTP=1 to override (testing only)");
+    }
+    return true;
+}
+
+// The one place UDA's HTTP timeout, redirect, protocol and error policy is applied.
+// `body` null means GET; otherwise the body is POSTed as JSON.
+std::string perform_request(const std::string& url, const std::string* body,
+                            const HttpOptions& opts)
+{
+    const bool https_only = enforce_scheme(url, opts);
+    const char* method    = body ? "POST" : "GET";
+
+    ensure_curl_initialized();
+    CURL* handle = curl_easy_init();
+    if (!handle) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed, "curl_easy_init() failed");
+    }
+
+    std::string response;
+    char errbuf[CURL_ERROR_SIZE] = {};
+    curl_slist* headers = nullptr;
+
+    curl_easy_setopt(handle, CURLOPT_URL,               url.c_str());
+    curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION,     write_callback);
+    curl_easy_setopt(handle, CURLOPT_WRITEDATA,         &response);
+    curl_easy_setopt(handle, CURLOPT_ERRORBUFFER,       errbuf);
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, opts.connect_timeout_ms);
+    curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS,        opts.total_timeout_ms);
+    curl_easy_setopt(handle, CURLOPT_FAILONERROR,       1L);
+    // A POST is never redirected: its body (for the help plugin, every claim in the
+    // caller's token) would be re-sent to wherever the Location header points.
+    const bool follow = body == nullptr && opts.max_redirects > 0;
+    curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION,    follow ? 1L : 0L);
+    curl_easy_setopt(handle, CURLOPT_MAXREDIRS,         follow ? opts.max_redirects : 0L);
+    if (https_only) {
+        // The scheme check covers only the first URL; stop redirects from downgrading
+        // the transfer to plain HTTP (or any other protocol).
+#if LIBCURL_VERSION_NUM >= 0x075500
+        curl_easy_setopt(handle, CURLOPT_PROTOCOLS_STR,       "https");
+        curl_easy_setopt(handle, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+        curl_easy_setopt(handle, CURLOPT_PROTOCOLS,       static_cast<long>(CURLPROTO_HTTPS));
+        curl_easy_setopt(handle, CURLOPT_REDIR_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+#endif
+    }
+    if (body) {
+        headers = curl_slist_append(headers, "Content-Type: application/json");
+        headers = curl_slist_append(headers, "Accept: application/json");
+        curl_easy_setopt(handle, CURLOPT_HTTPHEADER,    headers);
+        curl_easy_setopt(handle, CURLOPT_POSTFIELDS,    body->c_str());
+        curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE, static_cast<long>(body->size()));
+    }
+
+    const CURLcode rc = curl_easy_perform(handle);
+
+    long http_code = 0;
+    curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &http_code);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(handle);
+
+    if (rc != CURLE_OK) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed,
+            std::string("HTTP ") + method + " '" + redact_url(url) + "' failed: " +
+            (errbuf[0] ? errbuf : curl_easy_strerror(rc)) +
+            (http_code > 0 ? " (HTTP " + std::to_string(http_code) + ")" : ""));
+    }
+    // CURLOPT_FAILONERROR only fails 4xx/5xx; an unfollowed redirect would otherwise come
+    // back as a "successful" empty or HTML body.
+    if (http_code >= 300 && http_code < 400) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed,
+            std::string("HTTP ") + method + " '" + redact_url(url) + "' returned a redirect (HTTP "
+            + std::to_string(http_code) + ")" + (body ? "; redirects are not followed for POST" : ""));
+    }
+    return response;
+}
+
+} // anonymous namespace
+
+std::string http_get(const std::string& url, const HttpOptions& opts)
+{
+    return perform_request(url, nullptr, opts);
+}
+
+std::string http_post_json(const std::string& url, const std::string& json_body,
+                           const HttpOptions& opts)
+{
+    return perform_request(url, &json_body, opts);
+}
+
+} // namespace authentication
+} // namespace uda

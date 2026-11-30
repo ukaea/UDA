@@ -60,7 +60,12 @@ link_directories( ${CMAKE_BINARY_DIR}/source/wrappers/c++ )
 
 file( GLOB HELPER_FILES "test_helpers.*" )
 
-set( LIBRARIES curl )
+# libcurl is needed only when the (fat) tests link the OIDC server code.
+set( LIBRARIES )
+if( ENABLE_OIDC_AUTH )
+  find_package( CURL REQUIRED )
+  set( LIBRARIES CURL::libcurl )
+endif()
 set( EXE_FLAG )
 if( WIN32 OR MINGW )
   set( EXE_FLAG WIN32 )

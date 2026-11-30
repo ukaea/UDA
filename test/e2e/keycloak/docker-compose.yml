@@ -35,6 +35,5 @@ services:
       - ./authz_server.py:/srv/authz_server.py:ro
     environment:
       AUTHZ_HOST: 0.0.0.0
-      AUTHZ_ALLOWED_CLAIM: preferred_username
-      AUTHZ_ALLOWED_VALUE: alice
+      AUTHZ_ALLOWED_SUBJECT: alice@example.com
     command: ["python3", "/srv/authz_server.py"]

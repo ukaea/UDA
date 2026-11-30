@@ -1,8 +1,8 @@
-#include "oauth_authentication.h"
+#include "jwt_validation.h"
 #include "claim_policy.h"
 #include "jwks_cache.h"
-#include "http_get.h"
-#include "authLog.h"
+#include "http_client.h"
+#include "auth_log.h"
 
 #include <chrono>
 #include <mutex>
@@ -42,6 +42,19 @@ std::string fetch_jwks_cached(const std::string& uri,
     // Fetch outside the lock — network I/O must not hold the mutex
     const std::string result = fetcher(uri);
 
+    // Validate before caching: a proxy error page served with HTTP 200, say, would
+    // otherwise be reused for the whole TTL and reported as a token fault each time.
+    bool valid = false;
+    try {
+        const auto doc = json::parse(result);
+        valid = doc.is_object() && doc.contains("keys") && doc["keys"].is_array();
+    } catch (const std::exception&) {
+    }
+    if (!valid) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed,
+            "JWKS from '" + redact_url(uri) + "' is not a JSON key set (no \"keys\" array)");
+    }
+
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.entries[uri] = {result, std::chrono::steady_clock::now()};
@@ -61,13 +74,13 @@ std::string curl_http_fetch(const std::string& url)
 }
 
 // -------------------------------------------------------------------------
-// OidcCTX — resolves JWKS URI and verifies tokens
+// TokenVerifier — resolves JWKS URI and verifies tokens
 
 namespace detail {
 
-class OidcCTX {
+class TokenVerifier {
 public:
-    OidcCTX(const OidcConfig& cfg, const HttpFetcher& fetcher, JwksCache& cache)
+    TokenVerifier(const OidcConfig& cfg, const HttpFetcher& fetcher, JwksCache& cache)
         : cfg_(cfg), fetcher_(fetcher), cache_(cache)
     {
         if (!cfg_.jwks_uri.empty()) {
@@ -77,7 +90,7 @@ public:
         }
 
         if (cfg_.issuer.empty()) {
-            throw AuthError(AuthErrorCode::InvalidConfig,
+            throw AuthError(AuthErrorCode::ConfigInvalid,
                 "OIDC issuer is not configured; set UDA_SERVER_OIDC_ISSUER "
                 "(or legacy UDA_SERVER_KEYCLOAK_REALM)");
         }
@@ -101,26 +114,46 @@ public:
         json discovery;
         try {
             discovery = json::parse(fetcher_(discovery_url));
-        } catch (const AuthError&) {
+        } catch (const AuthError& e) {
+            // The shared HTTP layer reports every transport failure as JwksFetchFailed;
+            // here the request that failed was the discovery document.
+            if (e.code == AuthErrorCode::JwksFetchFailed) {
+                throw AuthError(AuthErrorCode::DiscoveryFailed,
+                    std::string("OIDC discovery failed: ") + e.what());
+            }
             throw;
         } catch (const std::exception& e) {
             throw AuthError(AuthErrorCode::DiscoveryFailed,
                 std::string("OIDC discovery failed: ") + e.what());
         }
 
+        // Check the shape before reading fields: nlohmann throws type_error for a
+        // non-object document or a non-string field, and that would escape the AuthError
+        // family as a generic 999 instead of a discovery failure.
+        if (!discovery.is_object()) {
+            throw AuthError(AuthErrorCode::DiscoveryFailed,
+                "OIDC discovery document from '" + redact_url(discovery_url) + "' is not a JSON object");
+        }
         if (cfg_.verify_issuer && discovery.contains("issuer")) {
-            const std::string disc_issuer = discovery["issuer"];
+            if (!discovery["issuer"].is_string()) {
+                throw AuthError(AuthErrorCode::DiscoveryFailed,
+                    "OIDC discovery document 'issuer' field is not a string");
+            }
+            const std::string disc_issuer = discovery["issuer"].get<std::string>();
             if (disc_issuer != cfg_.issuer) {
-                throw AuthError(AuthErrorCode::InvalidConfig,
+                throw AuthError(AuthErrorCode::ConfigInvalid,
                     "OIDC discovery issuer mismatch: configured '" + cfg_.issuer +
                     "' but discovery returned '" + disc_issuer + "'");
             }
         }
 
-        jwks_uri_ = discovery.value("jwks_uri", "");
+        const auto jwks_it = discovery.find("jwks_uri");
+        if (jwks_it != discovery.end() && jwks_it->is_string()) {
+            jwks_uri_ = jwks_it->get<std::string>();
+        }
         if (jwks_uri_.empty()) {
             throw AuthError(AuthErrorCode::DiscoveryFailed,
-                "OIDC discovery document missing jwks_uri field");
+                "OIDC discovery document has no string jwks_uri field");
         }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: resolved JWKS URI: %s\n", jwks_uri_.c_str());
 
@@ -143,19 +176,24 @@ public:
             try {
                 return jwt::decode(token);
             } catch (const std::exception& e) {
-                throw AuthError(AuthErrorCode::InvalidToken,
+                throw AuthError(AuthErrorCode::TokenInvalid,
                     std::string("Token is not a well-formed JWT: ") + e.what());
             }
         }();
 
-        // Without a key id there is nothing to look up in the JWKS, and no amount of
-        // refreshing will help. Fail here rather than letting the missing-claim exception
-        // masquerade as a key-rotation signal below.
-        if (!decoded.has_key_id()) {
-            throw AuthError(AuthErrorCode::InvalidToken,
-                "Token header has no 'kid'; cannot select a signing key from the issuer's JWKS");
+        // Without a key id the only usable key is a JWKS's sole key (some providers omit
+        // kid when they publish just one). verify_with_jwks handles that case; refreshing
+        // cannot help it, so a kid-less token never takes the rotation retry below.
+        const bool has_kid = decoded.has_key_id();
+        std::string kid;
+        if (has_kid) {
+            // get_key_id() throws std::bad_cast for a non-string kid; that is a token fault.
+            try {
+                kid = decoded.get_key_id();
+            } catch (const std::exception&) {
+                throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'kid' is not a string");
+            }
         }
-        const std::string kid = decoded.get_key_id();
 
         std::string jwks_json;
         try {
@@ -169,23 +207,44 @@ public:
 
         try {
             return verify_with_jwks(decoded, jwks_json);
+        } catch (const AuthError&) {
+            throw;
         } catch (const jwt::error::claim_not_present_exception&) {
+            if (!has_kid) {
+                throw AuthError(AuthErrorCode::TokenInvalid,
+                    "Token header has no 'kid'; cannot select a signing key from the issuer's JWKS");
+            }
             // The key id is absent from the cached key set — the issuer has most likely
             // rotated its signing keys. Refresh once and retry.
             AUTH_LOG(UDA_LOG_DEBUG,
                 "Auth: key id not found in cached JWKS, refreshing (possible key rotation)\n");
+        } catch (const std::exception& e) {
+            // The key set parsed, but its key material could not be used (bad modulus,
+            // unconvertible x5c, ...). That is an issuer-side fault, not the client's.
+            throw AuthError(AuthErrorCode::JwksFetchFailed,
+                std::string("Issuer JWKS key material is unusable: ") + e.what());
+        }
+
+        std::string fresh;
+        try {
+            fresh = fetch_jwks_cached(jwks_uri_, fetcher_, cache_, true);
+        } catch (const AuthError&) {
+            throw;
+        } catch (const std::exception& e) {
+            throw AuthError(AuthErrorCode::JwksFetchFailed,
+                std::string("JWKS refresh failed: ") + e.what());
         }
 
         try {
-            const std::string fresh = fetch_jwks_cached(jwks_uri_, fetcher_, cache_, true);
             return verify_with_jwks(decoded, fresh);
         } catch (const AuthError&) {
             throw;
         } catch (const jwt::error::claim_not_present_exception&) {
-            throw AuthError(AuthErrorCode::InvalidToken,
+            throw AuthError(AuthErrorCode::TokenInvalid,
                 "Token key id '" + kid + "' is not present in the issuer's JWKS");
         } catch (const std::exception& e) {
-            throw AuthError(AuthErrorCode::InvalidToken, e.what());
+            throw AuthError(AuthErrorCode::JwksFetchFailed,
+                std::string("Issuer JWKS key material is unusable: ") + e.what());
         }
     }
 
@@ -209,13 +268,18 @@ private:
         if (ec == token_verification_error::claim_value_missmatch ||
             ec == token_verification_error::missing_claim) {
             if (cfg_.verify_issuer && !cfg_.issuer.empty()) {
-                const bool issuer_ok = decoded.has_issuer() && decoded.get_issuer() == cfg_.issuer;
+                // get_issuer() throws std::bad_cast for a non-string iss: also a bad issuer.
+                bool issuer_ok = false;
+                try {
+                    issuer_ok = decoded.has_issuer() && decoded.get_issuer() == cfg_.issuer;
+                } catch (const std::exception&) {
+                }
                 if (!issuer_ok) {
                     return AuthErrorCode::TokenBadIssuer;
                 }
             }
         }
-        return AuthErrorCode::InvalidToken;
+        return AuthErrorCode::TokenInvalid;
     }
 
     // Verify decoded token against a given JWKS JSON string.
@@ -227,9 +291,21 @@ private:
         const std::string& jwks_json) const
     {
         // get_jwk throws claim_not_present_exception when the key id is absent; that is
-        // the rotation signal verify_token retries on.
-        const auto jwk = jwt::parse_jwks(jwks_json).get_jwk(decoded.get_key_id());
-        AUTH_LOG(UDA_LOG_DEBUG, "Auth: JWK key found (kid=%s)\n", decoded.get_key_id().c_str());
+        // the rotation signal verify_token retries on. A token without a kid can only use
+        // the key set's sole key; anything else throws the same exception.
+        // verify_token has already rejected a non-string kid.
+        const std::string kid_label = decoded.has_key_id() ? decoded.get_key_id() : "<none>";
+        const auto jwk = [&] {
+            if (decoded.has_key_id()) {
+                return jwt::parse_jwks(jwks_json).get_jwk(decoded.get_key_id());
+            }
+            const auto keys = json::parse(jwks_json).at("keys");
+            if (keys.size() != 1) {
+                throw jwt::error::claim_not_present_exception();
+            }
+            return jwt::parse_jwk(keys[0].dump());
+        }();
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: JWK key found (kid=%s)\n", kid_label.c_str());
 
         std::string pub_key_pem;
         if (jwk.has_x5c()) {
@@ -248,8 +324,8 @@ private:
             const auto y     = jwk.get_jwk_claim("y").as_string();
             pub_key_pem = jwt::helper::create_public_key_from_ec_components(curve, x, y);
         } else {
-            throw AuthError(AuthErrorCode::InvalidToken,
-                "JWKS entry for kid '" + decoded.get_key_id() +
+            throw AuthError(AuthErrorCode::TokenInvalid,
+                "JWKS entry for kid '" + kid_label +
                 "' has no usable key material (expected x5c, RSA n/e, or EC x/y)");
         }
 
@@ -260,24 +336,43 @@ private:
         // jwt-cpp always validates exp and nbf when present — this is correct behaviour
         // and there is no supported way to disable it.
 
-        bool any_alg = false;
+        // An algorithm whose constructor rejects this key (e.g. RS256 given an EC key) is
+        // skipped rather than aborting verification, so a mixed RS/ES allow-list works.
+        bool any_supported = false;
+        bool any_alg       = false;
+        std::string key_errors;
+        const auto allow = [&](const std::string& alg, auto make) {
+            any_supported = true;
+            try {
+                verifier.allow_algorithm(make());
+                any_alg = true;
+            } catch (const std::exception& e) {
+                AUTH_LOG(UDA_LOG_DEBUG, "Auth: %s cannot use this key: %s\n", alg.c_str(), e.what());
+                key_errors += (key_errors.empty() ? "" : "; ") + alg + ": " + e.what();
+            }
+        };
         for (const auto& alg : cfg_.allowed_algs) {
-            if      (alg == "RS256") { verifier.allow_algorithm(jwt::algorithm::rs256(pub_key_pem, "", "", "")); any_alg = true; }
-            else if (alg == "RS384") { verifier.allow_algorithm(jwt::algorithm::rs384(pub_key_pem, "", "", "")); any_alg = true; }
-            else if (alg == "RS512") { verifier.allow_algorithm(jwt::algorithm::rs512(pub_key_pem, "", "", "")); any_alg = true; }
-            else if (alg == "ES256") { verifier.allow_algorithm(jwt::algorithm::es256(pub_key_pem, "", "", "")); any_alg = true; }
-            else if (alg == "ES384") { verifier.allow_algorithm(jwt::algorithm::es384(pub_key_pem, "", "", "")); any_alg = true; }
-            else if (alg == "ES512") { verifier.allow_algorithm(jwt::algorithm::es512(pub_key_pem, "", "", "")); any_alg = true; }
+            if      (alg == "RS256") { allow(alg, [&] { return jwt::algorithm::rs256(pub_key_pem, "", "", ""); }); }
+            else if (alg == "RS384") { allow(alg, [&] { return jwt::algorithm::rs384(pub_key_pem, "", "", ""); }); }
+            else if (alg == "RS512") { allow(alg, [&] { return jwt::algorithm::rs512(pub_key_pem, "", "", ""); }); }
+            else if (alg == "ES256") { allow(alg, [&] { return jwt::algorithm::es256(pub_key_pem, "", "", ""); }); }
+            else if (alg == "ES384") { allow(alg, [&] { return jwt::algorithm::es384(pub_key_pem, "", "", ""); }); }
+            else if (alg == "ES512") { allow(alg, [&] { return jwt::algorithm::es512(pub_key_pem, "", "", ""); }); }
             else {
                 AUTH_LOG(UDA_LOG_WARN,
                     "Auth: unsupported algorithm '%s' in UDA_SERVER_OIDC_ALLOWED_ALGS "
                     "(supported: RS256, RS384, RS512, ES256, ES384, ES512)\n", alg.c_str());
             }
         }
-        if (!any_alg) {
-            throw AuthError(AuthErrorCode::InvalidConfig,
+        if (!any_supported) {
+            throw AuthError(AuthErrorCode::ConfigInvalid,
                 "No supported algorithms configured in UDA_SERVER_OIDC_ALLOWED_ALGS; "
                 "supported: RS256, RS384, RS512, ES256, ES384, ES512");
+        }
+        if (!any_alg) {
+            throw AuthError(AuthErrorCode::TokenInvalid,
+                "JWKS key for kid '" + kid_label +
+                "' is not usable with any allowed algorithm (" + key_errors + ")");
         }
 
         if (cfg_.verify_issuer && !cfg_.issuer.empty()) {
@@ -327,12 +422,12 @@ static PayloadType authenticate_impl(const std::string& token,
                                      JwksCache& cache)
 {
     if (token.empty()) {
-        throw AuthError(AuthErrorCode::MissingToken,
+        throw AuthError(AuthErrorCode::TokenMissing,
             "Authentication is enabled but no bearer token was provided");
     }
 
     if (cfg.issuer.empty() && cfg.jwks_uri.empty()) {
-        throw AuthError(AuthErrorCode::InvalidConfig,
+        throw AuthError(AuthErrorCode::ConfigInvalid,
             "OIDC authentication is enabled but no issuer is configured; "
             "set UDA_SERVER_OIDC_ISSUER or UDA_SERVER_KEYCLOAK_REALM");
     }
@@ -346,16 +441,14 @@ static PayloadType authenticate_impl(const std::string& token,
     // Require a meaningful claim policy: audience, legacy azp (Keycloak client_id), or
     // required_claims. Without at least one, any valid token from the issuer is accepted.
     // Set UDA_SERVER_OIDC_POLICY=none to explicitly opt out (logs a warning).
-    const bool has_audience        = !cfg.audience.empty();
-    const bool has_legacy_azp      = cfg.legacy_keycloak_config && !cfg.client_id.empty();
-    const bool has_required_claims = !cfg.required_claims.empty();
-
-    if (!has_audience && !has_legacy_azp && !has_required_claims) {
+    if (!cfg.has_claim_policy()) {
         const char* policy_env = std::getenv("UDA_SERVER_OIDC_POLICY");
         const bool none_policy = (policy_env != nullptr && std::string(policy_env) == "none");
         if (!none_policy) {
-            throw AuthError(AuthErrorCode::InvalidConfig,
-                "OIDC configuration has no claim policy (audience/required_claims/client_id). "
+            throw AuthError(AuthErrorCode::ConfigInvalid,
+                "OIDC configuration has no claim policy: set UDA_SERVER_OIDC_AUDIENCE (with "
+                "audience verification on) or UDA_SERVER_OIDC_REQUIRED_CLAIMS. "
+                "UDA_SERVER_OIDC_CLIENT_ID alone is not a policy. "
                 "Set UDA_SERVER_OIDC_POLICY=none to explicitly allow any valid token.");
         }
         AUTH_LOG(UDA_LOG_WARN,
@@ -369,10 +462,11 @@ static PayloadType authenticate_impl(const std::string& token,
         cfg.issuer.c_str(), cfg.client_id.c_str(), cfg.audience.c_str(),
         cfg.verify_issuer, cfg.verify_audience, cfg.clock_skew_seconds);
 
-    const detail::OidcCTX ctx(cfg, fetcher, cache);
+    const detail::TokenVerifier ctx(cfg, fetcher, cache);
     PayloadType payload = ctx.verify_token(token);
 
     // Legacy Keycloak azp == client_id check when no explicit required_claims is set
+    const bool has_legacy_azp = cfg.legacy_keycloak_config && !cfg.client_id.empty();
     if (has_legacy_azp && cfg.required_claims.empty()) {
         AUTH_LOG(UDA_LOG_DEBUG,
             "Auth: applying legacy claim policy: azp must equal client_id '%s'\n",
@@ -389,7 +483,7 @@ static PayloadType authenticate_impl(const std::string& token,
         try {
             policy = ClaimPolicy::parse(cfg.required_claims);
         } catch (const std::exception& e) {
-            throw AuthError(AuthErrorCode::InvalidConfig,
+            throw AuthError(AuthErrorCode::ConfigInvalid,
                 std::string("Malformed UDA_SERVER_OIDC_REQUIRED_CLAIMS: ") + e.what());
         }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: applying required_claims policy\n");

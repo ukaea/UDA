@@ -8,7 +8,7 @@
 #include <clientserver/errorLog.h>
 
 #include "getServerEnvironment.h"
-#include <authentication/authLog.h>
+#include <authentication/auth_log.h>
 #include <authentication/refusal_log.h>
 
 int startup()

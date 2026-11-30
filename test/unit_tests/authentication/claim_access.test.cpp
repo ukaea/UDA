@@ -15,7 +15,7 @@ using uda::authentication::split_claim_path;
 
 namespace {
 
-// A payload shaped the way oauth_authentication.cpp stores one: string claims raw,
+// A payload shaped the way jwt_validation.cpp stores one: string claims raw,
 // everything else JSON-serialised.
 ClaimMap sample_payload()
 {

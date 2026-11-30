@@ -6,10 +6,13 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
 #include <nlohmann/json.hpp>
+
+#include <logging/logging.h>
 
 #ifndef _WIN32
 #  include <arpa/inet.h>
@@ -51,6 +54,29 @@ void open_refusal_log(const char* logdir)
     // Always O_APPEND: this is an audit trail, and the server forks per connection.
     // Opening it for truncation would let each new connection erase its predecessors.
     g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+    // Capture the reason now: anything called below (UDA_LOG included) may overwrite errno.
+    std::string reason = g_fd < 0 ? strerror(errno) : "";
+
+    // The server only creates the log directory when access logging is on, but this
+    // audit log is meant to be written whatever UDA_LOG says. Create the directory
+    // ourselves rather than silently recording nothing.
+    if (g_fd < 0 && errno == ENOENT) {
+        std::error_code ec;
+        std::filesystem::create_directories(logdir, ec);
+        if (ec) {
+            reason = "cannot create directory: " + ec.message();
+        } else {
+            g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+            if (g_fd < 0) {
+                reason = strerror(errno);
+            }
+        }
+    }
+    if (g_fd < 0) {
+        UDA_LOG(UDA_LOG_ERROR,
+            "Cannot open %s (%s); refused connections will not be recorded\n",
+            path.c_str(), reason.c_str());
+    }
 }
 
 void close_refusal_log()
@@ -120,11 +146,13 @@ const char* reason_code_str(RefusalReason r) noexcept
         case RefusalReason::TlsHandshakeFailed:       return "TLS_HANDSHAKE_FAILED";
         case RefusalReason::OidcTokenMissing:         return "OIDC_TOKEN_MISSING";
         case RefusalReason::OidcTokenExpired:         return "OIDC_TOKEN_EXPIRED";
-        case RefusalReason::OidcTokenInvalidSignature:return "OIDC_TOKEN_INVALID_SIGNATURE";
+        case RefusalReason::OidcTokenInvalid:return "OIDC_TOKEN_INVALID";
         case RefusalReason::OidcTokenBadIssuer:       return "OIDC_TOKEN_BAD_ISSUER";
         case RefusalReason::OidcTokenBadAudience:     return "OIDC_TOKEN_BAD_AUDIENCE";
         case RefusalReason::OidcClaimPolicyFailed:    return "OIDC_CLAIM_POLICY_FAILED";
         case RefusalReason::OidcConfigInvalid:        return "OIDC_CONFIG_INVALID";
+        case RefusalReason::OidcDiscoveryFailed:      return "OIDC_DISCOVERY_FAILED";
+        case RefusalReason::OidcJwksFetchFailed:      return "OIDC_JWKS_FETCH_FAILED";
         case RefusalReason::ClientProtocolTooOld:     return "CLIENT_PROTOCOL_TOO_OLD";
         case RefusalReason::ClientBlockMalformed:     return "CLIENT_BLOCK_MALFORMED";
     }
@@ -226,21 +254,29 @@ std::string format_refusal_record(const RefusalRecord& rec)
     // Protocol / client block detail
     put(j, "decode_error", rec.decode_error);
 
-    return j.dump();
+    // Several fields carry client-controlled bytes (username, messages, cert subjects)
+    // that need not be valid UTF-8. Replace bad sequences rather than letting dump()
+    // throw: the record must still be written, and the server must not die over it.
+    return j.dump(-1, ' ', false, ordered_json::error_handler_t::replace);
 }
 
 // ---------------------------------------------------------------------------
 // Record writer
 
-void record_refused_request(const RefusalRecord& rec)
+void record_refused_request(const RefusalRecord& rec) noexcept
 {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (g_fd < 0) {
         return;
     }
 
-    std::string line = format_refusal_record(rec);
-    line += '\n';
+    std::string line;
+    try {
+        line = format_refusal_record(rec);
+        line += '\n';
+    } catch (...) {
+        return; // the audit log must never take the server down
+    }
 
     // One write, newline included — see the note on g_fd.
     const char* p    = line.c_str();

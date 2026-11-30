@@ -3,9 +3,10 @@
 #include "udaServerSSL.h"
 #include "auth_error.h"
 #include "server/createXDRStream.h"
-#include "tlsMode.h"
+#include "tls_mode.h"
 #include "tls_policy.h"
 
+#include <ctime>
 #include <fcntl.h>
 #include <initializer_list>
 #include <memory>
@@ -21,7 +22,7 @@
 #include <logging/logging.h>
 #include <server/writer.h>
 
-#include "authLog.h"
+#include "auth_log.h"
 #include "refusal_log.h"
 #include "utils.h"
 
@@ -71,7 +72,6 @@ static void configure_server_tls_server_only(SSL_CTX* ctx);
 static void configure_server_tls_mutual(SSL_CTX* ctx);
 static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy);
 static X509_CRL* loadUdaServerSSLCrl(const char* crlist);
-static int addUdaServerSSLCrlsStore(X509_STORE* st, STACK_OF(X509_CRL) * crls);
 
 void putUdaServerSSLSocket(int socket) { g_state.ssl_socket = socket; }
 
@@ -164,10 +164,10 @@ static SslCtxPtr create_server_context()
     const SSL_METHOD* method = TLS_server_method();
     SslCtxPtr ctx(SSL_CTX_new(method));
     if (!ctx) {
-        throw AuthError(AuthErrorCode::TlsConfigError, "Unable to create SSL context");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unable to create SSL context");
     }
     if (SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION) != 1) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Unable to set the minimum TLS protocol version to 1.2");
     }
     SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
@@ -182,57 +182,57 @@ static void load_server_certificate(SSL_CTX* ctx)
     const char* key  = first_env({"UDA_SERVER_TLS_KEY",  "UDA_SERVER_SSL_KEY"});
 
     if (!cert) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "No server TLS certificate; set UDA_SERVER_TLS_CERT or UDA_SERVER_SSL_CERT");
     }
     if (!key) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "No server TLS key; set UDA_SERVER_TLS_KEY or UDA_SERVER_SSL_KEY");
     }
 
-    AUTH_LOG(UDA_LOG_DEBUG, "Server cert: %s\n", cert);
-    AUTH_LOG(UDA_LOG_DEBUG, "Server key:  %s\n", key);
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: Server cert: %s\n", cert);
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: Server key:  %s\n", key);
 
     if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) <= 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             std::string("Failed to load server certificate: ") + cert);
     }
     if (SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) <= 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             std::string("Failed to load server private key: ") + key);
     }
     if (SSL_CTX_check_private_key(ctx) == 0) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Server private key does not match the certificate public key");
     }
-    AUTH_LOG(UDA_LOG_DEBUG, "Server cert and key loaded and verified\n");
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: Server cert and key loaded and verified\n");
 }
 
 static void load_ca_certificates(SSL_CTX* ctx, const std::string& path)
 {
     if (path.empty()) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
-            "No CA certificate path; set UDA_SERVER_CA_TLS_CERT or UDA_SERVER_CA_SSL_CERT");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "No CA certificate path; set UDA_SERVER_TLS_CA_CERT");
     }
     if (SSL_CTX_load_verify_locations(ctx, path.c_str(), nullptr) < 1) {
-        throw AuthError(AuthErrorCode::TlsConfigError,
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
             "Failed to load CA certificates from: " + path);
     }
 }
 
 static void configure_server_tls_server_only(SSL_CTX* ctx)
 {
-    AUTH_LOG(UDA_LOG_INFO, "Configuring server TLS: server-only (client cert not required)\n");
+    AUTH_LOG(UDA_LOG_INFO, "Auth: Configuring server TLS: server-only (client cert not required)\n");
     load_server_certificate(ctx);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
     SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
-    AUTH_LOG(UDA_LOG_INFO, "Server-only TLS context configured\n");
+    AUTH_LOG(UDA_LOG_INFO, "Auth: Server-only TLS context configured\n");
 }
 
 static void configure_server_tls_mutual(SSL_CTX* ctx)
 {
-    const char* ca     = first_env({"UDA_SERVER_CA_TLS_CERT", "UDA_SERVER_TLS_CA_CERT", "UDA_SERVER_CA_SSL_CERT"});
-    const char* crlist = first_env({"UDA_SERVER_CA_TLS_CRL",  "UDA_SERVER_TLS_CA_CRL",  "UDA_SERVER_CA_SSL_CRL"});
+    const char* ca     = first_env({"UDA_SERVER_TLS_CA_CERT", "UDA_SERVER_CA_TLS_CERT", "UDA_SERVER_CA_SSL_CERT"});
+    const char* crlist = first_env({"UDA_SERVER_TLS_CA_CRL",  "UDA_SERVER_CA_TLS_CRL",  "UDA_SERVER_CA_SSL_CRL"});
 
     load_server_certificate(ctx);
     load_ca_certificates(ctx, ca == nullptr ? "" : ca);
@@ -245,71 +245,60 @@ static void configure_server_tls_mutual(SSL_CTX* ctx)
         std::unique_ptr<X509_VERIFY_PARAM, decltype(&X509_VERIFY_PARAM_free)>
             params(X509_VERIFY_PARAM_new(), X509_VERIFY_PARAM_free);
         if (!params) {
-            throw AuthError(AuthErrorCode::TlsConfigError,
+            throw AuthError(AuthErrorCode::TlsConfigInvalid,
                 "Unable to allocate certificate verification parameters");
         }
-        // CRL_CHECK_ALL, not CRL_CHECK: the latter only consults the CRL for the leaf
-        // certificate, so a revoked intermediate would still verify.
-        X509_VERIFY_PARAM_set_flags(params.get(),
-                                    X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
+        // CRL_CHECK consults the CRL of the CA that issued the client (leaf) certificate
+        // only, as UDA always has. Checking every CA in the chain (CRL_CHECK_ALL) would
+        // refuse every client of a deployment that ships only its issuing CA's CRL.
+        X509_VERIFY_PARAM_set_flags(params.get(), X509_V_FLAG_CRL_CHECK);
         SSL_CTX_set1_param(ctx, params.get());
 
         X509_CRL* crl = loadUdaServerSSLCrl(crlist);
         if (!crl) {
-            throw AuthError(AuthErrorCode::TlsConfigError, "Failed to load CRL");
+            throw AuthError(AuthErrorCode::TlsConfigInvalid,
+                std::string("Failed to load a CRL from '") + crlist + "'");
         }
+        // Freed on every path out of this block; the store takes its own reference.
+        std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> crl_owner(crl, X509_CRL_free);
 
         // An expired CRL fails every client verification with an error that looks like a
         // client problem, so say so plainly at load time instead.
+        // ASN1_TIME_cmp_time_t: -1/0/1 if earlier/equal/later than now, -2 on error
+        // (X509_cmp_current_time is deprecated in OpenSSL 4.0).
         const ASN1_TIME* next_update = X509_CRL_get0_nextUpdate(crl);
-        if (next_update != nullptr && X509_cmp_current_time(next_update) < 0) {
-            X509_CRL_free(crl);
-            throw AuthError(AuthErrorCode::TlsConfigError,
-                std::string("CRL '") + crlist + "' has expired (nextUpdate is in the past); "
-                "every client certificate will fail verification until it is refreshed");
+        if (next_update != nullptr) {
+            const int rc = ASN1_TIME_cmp_time_t(next_update, std::time(nullptr));
+            if (rc == -2) {
+                throw AuthError(AuthErrorCode::TlsConfigInvalid,
+                    std::string("CRL '") + crlist + "' has an unreadable nextUpdate time");
+            }
+            if (rc <= 0) {
+                throw AuthError(AuthErrorCode::TlsConfigInvalid,
+                    std::string("CRL '") + crlist + "' has expired (nextUpdate is in the past); "
+                    "every client certificate will fail verification until it is refreshed");
+            }
         }
-
-        // sk_X509_CRL_free is a macro, so it needs wrapping to be a deleter.
-        const auto crl_stack_free = [](STACK_OF(X509_CRL)* s) { if (s) sk_X509_CRL_free(s); };
-        std::unique_ptr<STACK_OF(X509_CRL), decltype(crl_stack_free)>
-            crls(sk_X509_CRL_new_null(), crl_stack_free);
-        if (!crls || !sk_X509_CRL_push(crls.get(), crl)) {
-            X509_CRL_free(crl);
-            throw AuthError(AuthErrorCode::TlsConfigError,
-                "Failed to add CRL to certificate store");
-        }
-        // The stack owns `crl` from here; the store takes its own references.
 
         X509_STORE* st = SSL_CTX_get_cert_store(ctx);
-        addUdaServerSSLCrlsStore(st, crls.get());
+        if (X509_STORE_add_crl(st, crl) != 1) {
+            throw AuthError(AuthErrorCode::TlsConfigInvalid, "Failed to add CRL to certificate store");
+        }
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: CRL loaded from %s\n", crlist);
         SSL_CTX_set1_verify_cert_store(ctx, st);
     }
 
-    AUTH_LOG(UDA_LOG_INFO, "Mutual TLS context configured\n");
+    AUTH_LOG(UDA_LOG_INFO, "Auth: Mutual TLS context configured\n");
 }
 
+// Read the first PEM CRL in `crlist`; nullptr if the file cannot be opened or parsed.
 static X509_CRL* loadUdaServerSSLCrl(const char* crlist)
 {
-    BIO* in = BIO_new(BIO_s_file());
-    if (in == nullptr) {
+    std::unique_ptr<BIO, decltype(&BIO_free)> in(BIO_new(BIO_s_file()), BIO_free);
+    if (!in || BIO_read_filename(in.get(), crlist) <= 0) {
         return nullptr;
     }
-    if (BIO_read_filename(in, crlist) <= 0) {
-        BIO_free(in);
-        return nullptr;
-    }
-    X509_CRL* crl = PEM_read_bio_X509_CRL(in, nullptr, nullptr, nullptr);
-    BIO_free(in);
-    UDA_LOG(UDA_LOG_DEBUG, "CRL loaded\n");
-    return crl;
-}
-
-static int addUdaServerSSLCrlsStore(X509_STORE* st, STACK_OF(X509_CRL) * crls)
-{
-    for (int i = 0; i < sk_X509_CRL_num(crls); i++) {
-        X509_STORE_add_crl(st, sk_X509_CRL_value(crls, i));
-    }
-    return 1;
+    return PEM_read_bio_X509_CRL(in.get(), nullptr, nullptr, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,7 +411,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
 {
     int rc;
 
-    AUTH_LOG(UDA_LOG_DEBUG, "Initiating TLS accept (peer cert policy: %s)\n",
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: Initiating TLS accept (peer cert policy: %s)\n",
              policy == PeerCertPolicy::Required ? "required" : "not-required");
 
     g_state.ssl.reset(SSL_new(ctx));
@@ -497,8 +486,14 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
         }
 
         char work[X509_STRING_SIZE];
-        AUTH_LOG(UDA_LOG_INFO, "Auth: client cert verified — subject: %s\n",
-                 X509_NAME_oneline(X509_get_subject_name(peer), work, sizeof(work)));
+        // In server-only mode the peer certificate is not checked, so do not claim it was.
+        X509_NAME_oneline(X509_get_subject_name(peer), work, sizeof(work));
+        if (policy == PeerCertPolicy::Required) {
+            AUTH_LOG(UDA_LOG_INFO, "Auth: client cert verified — subject: %s\n", work);
+        } else {
+            AUTH_LOG(UDA_LOG_INFO,
+                     "Auth: client cert presented (not verified in server-only mode) — subject: %s\n", work);
+        }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert issuer: %s\n",
                  X509_NAME_oneline(X509_get_issuer_name(peer), work, sizeof(work)));
 
@@ -529,17 +524,17 @@ int startUdaServerSSL()
 
     try {
         if (!isValidTlsModeEnv("UDA_SERVER_TLS_MODE")) {
-            throw AuthError(AuthErrorCode::TlsConfigError, tlsModeErrorMessage("UDA_SERVER_TLS_MODE"));
+            throw AuthError(AuthErrorCode::TlsConfigInvalid, tlsModeErrorMessage("UDA_SERVER_TLS_MODE"));
         }
 
         const TlsMode mode = getServerTlsMode();
-        AUTH_LOG(UDA_LOG_INFO, "Server TLS mode: %s\n", tlsModeStr(mode));
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Server TLS mode: %s\n", tlsModeStr(mode));
         g_state.ssl_disabled = mode == TlsMode::Off;
         if (g_state.ssl_disabled) {
             return 0;
         }
 
-        AUTH_LOG(UDA_LOG_INFO, "Server TLS enabled\n");
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Server TLS enabled\n");
         initUdaServerSSL();
 
         g_state.ctx = create_server_context();
@@ -559,7 +554,7 @@ int startUdaServerSSL()
                 return 0;
         }
 
-        throw AuthError(AuthErrorCode::TlsConfigError, "Unsupported server TLS mode");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unsupported server TLS mode");
 
     } catch (const AuthError& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS start failed [%d]: %s\n",
@@ -567,7 +562,7 @@ int startUdaServerSSL()
         UDA_ADD_ERROR(authErrorToUdaCode(e.code), e.what());
         // Config errors are logged here; handshake errors were already logged inside
         // accept_tls_connection before they were thrown.
-        if (e.code == AuthErrorCode::TlsConfigError) {
+        if (e.code == AuthErrorCode::TlsConfigInvalid) {
             record_refused_request(tls_refusal_record(
                 RefusalReason::TlsServerCertConfigError, e.what(),
                 e.code, RefusalStage::TlsConfig));
@@ -742,7 +737,11 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
                 return -1;
         }
 
-    } while (SSL_pending(g_state.ssl.get()) && !blocked);
+    // Return after one successful SSL_read, even if it filled less than `count`: XDR
+    // asks again for the rest. Looping on SSL_pending() here re-read into the start of
+    // `buf`, overwriting bytes already read, whenever a TLS record outlasted one call.
+    // WANT_READ (nothing decrypted yet) is the only reason to retry.
+    } while (blocked);
 
     return rc;
 }

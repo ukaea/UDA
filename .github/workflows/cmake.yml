@@ -287,6 +287,9 @@ jobs:
             sleep 5
           done
           cd "$GITHUB_WORKSPACE"
+          # The earlier `sudo cmake --install` left a root-owned install_manifest.txt
+          # in build/, which a second (unprivileged) install cannot overwrite.
+          sudo rm -f build/install_manifest.txt
           cmake --install build --prefix "$GITHUB_WORKSPACE/e2e-install"
           UDA_INSTALL="$GITHUB_WORKSPACE/e2e-install" \
           UDA_TOKEN_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_token_check" \

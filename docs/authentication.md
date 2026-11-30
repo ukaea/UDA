@@ -17,11 +17,13 @@ UDA supports three transport security modes:
 | `mutual` | Mutual TLS. The server and client both present certificates. This is the legacy X.509 authentication behaviour. | Yes |
 
 TLS 1.2 is the minimum protocol version on both the client and the server; TLS 1.0, TLS
-1.1 and the SSL versions cannot be negotiated. When a CRL is configured the whole chain is
-checked, not just the leaf certificate, and an expired CRL is reported at startup rather
-than surfacing as a blanket client-certificate failure.
+1.1 and the SSL versions cannot be negotiated. When a CRL is configured, the client
+certificate is checked against the CRL of the CA that issued it (intermediate CAs are not
+checked for revocation). The CRL file must therefore be the issuing CA's; only the first
+CRL in the file is read. An expired CRL is reported at startup rather than surfacing as a
+blanket client-certificate failure.
 
-Server-only TLS is the recommended mode when using OAuth/JWT authentication because it protects the token in transit without requiring every client to have an X.509 client certificate. Mutual TLS remains available for deployments that use certificate-based client identity.
+Server-only TLS is the recommended mode when using bearer-token (OIDC) authentication because it protects the token in transit without requiring every client to have an X.509 client certificate. Mutual TLS remains available for deployments that use certificate-based client identity.
 
 ## Contents
 {:.no_toc}
@@ -56,13 +58,14 @@ The preferred variable names use `TLS`. Existing `SSL` names remain valid fallba
 | --- | --- | --- |
 | Server certificate | `UDA_SERVER_TLS_CERT` | `UDA_SERVER_SSL_CERT` |
 | Server private key | `UDA_SERVER_TLS_KEY` | `UDA_SERVER_SSL_KEY` |
-| Server CA for client cert verification | `UDA_SERVER_CA_TLS_CERT` | `UDA_SERVER_CA_SSL_CERT` |
-| Server CRL for client cert verification | `UDA_SERVER_CA_TLS_CRL` | `UDA_SERVER_CA_SSL_CRL` |
+| Server CA for client cert verification | `UDA_SERVER_TLS_CA_CERT` | `UDA_SERVER_CA_SSL_CERT` |
+| Server CRL for client cert verification | `UDA_SERVER_TLS_CA_CRL` | `UDA_SERVER_CA_SSL_CRL` |
 | Client certificate | `UDA_CLIENT_TLS_CERT` | `UDA_CLIENT_SSL_CERT` |
 | Client private key | `UDA_CLIENT_TLS_KEY` | `UDA_CLIENT_SSL_KEY` |
-| Client CA for server cert verification | `UDA_CLIENT_CA_TLS_CERT` | `UDA_CLIENT_CA_SSL_CERT` |
+| Client CA for server cert verification | `UDA_CLIENT_TLS_CA_CERT` | `UDA_CLIENT_CA_SSL_CERT` |
 
-`UDA_SERVER_TLS_CA_CERT`, `UDA_SERVER_TLS_CA_CRL`, and `UDA_CLIENT_TLS_CA_CERT` are also accepted aliases.
+The same variables with `CA` and `TLS` swapped (`UDA_SERVER_CA_TLS_CERT`,
+`UDA_SERVER_CA_TLS_CRL`, `UDA_CLIENT_CA_TLS_CERT`) are also accepted.
 
 ## Plain TCP
 
@@ -73,7 +76,7 @@ export UDA_SERVER_TLS_MODE=off
 export UDA_CLIENT_TLS_MODE=off
 ```
 
-Use this only on trusted local networks or for testing. OAuth tokens must not be sent over plain TCP.
+Use this only on trusted local networks or for testing. Bearer tokens must not be sent over plain TCP.
 
 ## Server-only TLS
 
@@ -91,10 +94,10 @@ Client setup:
 
 ```sh
 export UDA_CLIENT_TLS_MODE=server
-export UDA_CLIENT_CA_TLS_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
+export UDA_CLIENT_TLS_CA_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
 ```
 
-This is the usual setup for OAuth/JWT because the JWT is protected by TLS and the client identity comes from the OAuth token rather than an X.509 certificate.
+This is the usual setup for bearer tokens: TLS protects the token in transit, and the client identity comes from the token rather than an X.509 certificate.
 
 ## Mutual TLS
 
@@ -106,8 +109,8 @@ Server setup:
 export UDA_SERVER_TLS_MODE=mutual
 export UDA_SERVER_TLS_CERT="${UDA_ROOT}/etc/.uda/certs/<server_address>.cert.pem"
 export UDA_SERVER_TLS_KEY="${UDA_ROOT}/etc/.uda/keys/<server_address>.key.pem"
-export UDA_SERVER_CA_TLS_CERT="${UDA_ROOT}/etc/.uda/certs/client-ca.cert.pem"
-export UDA_SERVER_CA_TLS_CRL="${UDA_ROOT}/etc/.uda/crl/client-ca.crl.pem"
+export UDA_SERVER_TLS_CA_CERT="${UDA_ROOT}/etc/.uda/certs/client-ca.cert.pem"
+export UDA_SERVER_TLS_CA_CRL="${UDA_ROOT}/etc/.uda/crl/client-ca.crl.pem"
 ```
 
 Client setup:
@@ -116,7 +119,7 @@ Client setup:
 export UDA_CLIENT_TLS_MODE=mutual
 export UDA_CLIENT_TLS_CERT="${SSL_HOME}/certs/<username>.cert.pem"
 export UDA_CLIENT_TLS_KEY="${SSL_HOME}/keys/<username>.key.pem"
-export UDA_CLIENT_CA_TLS_CERT="${SSL_HOME}/certs/server-ca.cert.pem"
+export UDA_CLIENT_TLS_CA_CERT="${SSL_HOME}/certs/server-ca.cert.pem"
 ```
 
 Equivalent legacy setup:
@@ -136,7 +139,12 @@ export UDA_CLIENT_CA_SSL_CERT="${SSL_HOME}/certs/server-ca.cert.pem"
 ## OIDC / JWT authentication
 
 OIDC bearer-token authentication is enabled separately from TLS. TLS protects the
-connection; OIDC authenticates the request using a JWT the client supplies.
+connection; the bearer token authenticates the request.
+
+UDA acts as an OAuth 2.0 resource server. It validates JWT access tokens issued by an
+OpenID Connect provider (Keycloak, Entra ID and similar), and finds the provider's signing
+keys through OIDC discovery. It does not run a login flow, use ID tokens, or obtain tokens
+itself. The client supplies an access token it obtained elsewhere.
 
 The server verifies the token signature against the issuer's JWKS, checks the issuer,
 audience and lifetime, applies the configured claim policy, and makes the verified claims
@@ -148,7 +156,7 @@ endpoint per request.
 Build with `-DENABLE_AUTH=ON` (or `-DENABLE_OIDC_AUTH=ON`), then on the server:
 
 ```sh
-export UDA_SERVER_AUTHENTICATION=OIDC     # OIDC or OAUTH; both select this path
+export UDA_SERVER_AUTHENTICATION=OIDC
 export UDA_SERVER_OIDC_ISSUER="https://<idp-host>/realms/<realm>"
 export UDA_SERVER_OIDC_AUDIENCE="uda"
 ```
@@ -166,7 +174,7 @@ provide it in `UDA_AUTH_TOKEN`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `UDA_SERVER_AUTHENTICATION` | unset | `OIDC` or `OAUTH` enables bearer-token authentication |
+| `UDA_SERVER_AUTHENTICATION` | unset | `OIDC` enables bearer-token authentication |
 | `UDA_SERVER_OIDC_ISSUER` | — | Issuer URL. Discovery is fetched from `<issuer>/.well-known/openid-configuration` |
 | `UDA_SERVER_OIDC_JWKS_URI` | — | Explicit JWKS endpoint. Set this to skip discovery entirely |
 | `UDA_SERVER_OIDC_AUDIENCE` | — | Required `aud` value. Setting it enables audience verification |
@@ -214,9 +222,9 @@ production.
 | --- | --- |
 | `exists` | the claim is present, with any value |
 | `equals` | exact string match |
-| `contains` | element of a JSON array claim, or substring of a string claim |
+| `contains` | element of a JSON array claim, or whitespace-delimited token of a string claim (never a substring) |
 | `contains_word` | whitespace-delimited token — the right op for `scope` |
-| `contains_any` | any of a comma-separated list of values |
+| `contains_any` | any of a comma-separated list of values (spaces around each value are ignored) |
 
 Claim paths navigate nested claims and index arrays:
 
@@ -226,7 +234,13 @@ realm_access.roles                     nested object
 realm_access.roles[0]                  array element
 resource_access.uda-client.roles[1]    deeper nesting
 wlcg\.groups                           a claim name containing a literal dot
+https://example\.com/roles             a URL-namespaced claim (colons are allowed in the path)
 ```
+
+Only a claim name beginning `http:`, `https:` or `urn:` may contain colons. For any other
+name the op must come straight after it, so a mistyped op is reported rather than read as
+part of the name. Spaces around a rule, its path and its op are ignored; the value is used
+exactly as written.
 
 Example:
 
@@ -251,7 +265,7 @@ export UDA_SERVER_OIDC_REQUIRED_CLAIMS="scope:contains_word:uda.read"
 
 # Client
 export UDA_CLIENT_TLS_MODE=server
-export UDA_CLIENT_CA_TLS_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
+export UDA_CLIENT_TLS_CA_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
 export UDA_AUTH_TOKEN="<access-token>"
 ```
 
@@ -268,20 +282,25 @@ failure happens before the UDA protocol is established and therefore cannot: the
 sees a local TLS error, and the server's specific reason is recorded server-side in
 `refused_requests.log`.
 
+The macro is `UDA_AUTH_ERR_<name>` (700–708) or `UDA_TLS_ERR_<name>` (710–712). For the
+700-range codes, the server's audit log records the same name with an `OIDC_` prefix
+(`UDA_AUTH_ERR_TOKEN_EXPIRED` is `OIDC_TOKEN_EXPIRED`). The one exception is 700 for a
+pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
+
 | Code | Name | Meaning and action |
 | --- | --- | --- |
-| 700 | `MISSING_TOKEN` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
-| 701 | `INVALID_CONFIG` | Server OIDC configuration is wrong or has no claim policy |
+| 700 | `TOKEN_MISSING` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
+| 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy |
 | 702 | `DISCOVERY_FAILED` | The issuer's discovery document could not be fetched or parsed |
-| 703 | `JWKS_FETCH` | The issuer's signing keys could not be fetched |
-| 704 | `INVALID_TOKEN` | Signature invalid, malformed token, or unknown key id |
-| 705 | `CLAIM_POLICY` | The token is valid but does not satisfy the claim policy |
+| 703 | `JWKS_FETCH_FAILED` | The issuer's signing keys could not be fetched |
+| 704 | `TOKEN_INVALID` | Signature invalid, malformed token, or unknown key id |
+| 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
 | 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer |
 | 708 | `TOKEN_BAD_AUDIENCE` | `aud` does not contain the configured audience |
-| 710 | `TLS_CONFIG` | Server TLS configuration error — certificate, key, or CRL |
-| 711 | `TLS_HANDSHAKE` | TLS handshake failed, including client certificate rejection |
-| 712 | `TLS_HOSTNAME_MISMATCH` | The server certificate does not match the connected hostname |
+| 710 | `CONFIG_INVALID` | Server TLS configuration error — certificate, key, or CRL |
+| 711 | `HANDSHAKE_FAILED` | TLS handshake failed, including client certificate rejection |
+| 712 | `HOSTNAME_MISMATCH` | The server certificate does not match the connected hostname |
 
 ## Log files
 
@@ -332,9 +351,10 @@ TLS_CLIENT_CERT_EXPIRED        TLS_CLIENT_CERT_NOT_YET_VALID
 TLS_CLIENT_CERT_UNTRUSTED      TLS_CLIENT_CERT_REVOKED
 TLS_CLIENT_CERT_MISSING        TLS_HANDSHAKE_FAILED
 OIDC_TOKEN_MISSING             OIDC_TOKEN_EXPIRED
-OIDC_TOKEN_INVALID_SIGNATURE   OIDC_TOKEN_BAD_ISSUER
+OIDC_TOKEN_INVALID             OIDC_TOKEN_BAD_ISSUER
 OIDC_TOKEN_BAD_AUDIENCE        OIDC_CLAIM_POLICY_FAILED
-OIDC_CONFIG_INVALID            CLIENT_PROTOCOL_TOO_OLD
+OIDC_CONFIG_INVALID            OIDC_DISCOVERY_FAILED
+OIDC_JWKS_FETCH_FAILED         CLIENT_PROTOCOL_TOO_OLD
 CLIENT_BLOCK_MALFORMED
 ```
 
@@ -358,19 +378,40 @@ String claims are returned as-is; arrays and objects are returned as JSON text. 
 invocation paths that carry no authenticated token, the payload is null and all three
 return nothing rather than reading uninitialised memory.
 
+The payload is carried in an `auth_payload` field added at the end of
+`IDAM_PLUGIN_INTERFACE`, which is why the plugin interface is now version 2
+(`UDA_PLUGIN_INTERFACE_VERSION`). A plugin refuses an interface version above its own
+`THISPLUGIN_MAX_INTERFACE_VERSION`. The HELP, BYTES, UDA and template plugins accept
+version 2. The remaining plugins in this repository are deprecated, still declare 1, and
+refuse to run on this server until they are rebuilt with a higher maximum. Out-of-tree
+plugins need the same: rebuild against these headers and raise the maximum to 2. The claim
+helpers return nothing for a version-1 interface.
+
 UDA authenticates the token and exposes its claims. Authorisation — deciding what a given
 subject may read — remains the responsibility of server and plugin code.
 
 ## Diagnostics
 
-`HELP::servermetadata()` reports what the server was compiled with and its effective
-runtime TLS and authentication configuration. It is the fastest way to tell "the server
-ignores my token" from "the server was not built with authentication support".
+`HELP::servermetadata()` reports what the server was compiled with (`tls_support`,
+`oidc_support`, and so on), its version and its plugin interface version. It is the
+fastest way to tell "the server ignores my token" from "the server was not built with
+authentication support". It deliberately reports nothing about the run-time TLS or token
+configuration; the refusal code a client receives and the server log cover that.
 
 `HELP::authorise()` exercises the claim-to-authorisation-service path against an external
-HTTP endpoint, configured with `UDA_HELP_AUTHZ_URL`, `UDA_HELP_AUTHZ_CLAIM` and
-`UDA_HELP_AUTHZ_EXPECT`. It is a test and demonstration function, not an access control
-mechanism.
+policy decision point (PDP), using the OpenID AuthZEN Access Evaluation request and
+response. It sends `POST {UDA_HELP_AUTHZ_URL}{UDA_HELP_AUTHZ_PATH}` with the token claim
+named by `UDA_HELP_AUTHZ_CLAIM` (default `email`) as `subject.id`, `IDS`/`summary` as the
+resource, `can_read` as the action, and the verified claims under `context.claims`. It
+reports `authorised` only when the reply is `{"decision": true}`.
+
+`UDA_HELP_AUTHZ_PATH` defaults to `/access/v1`, the path served by the
+[IMAS AuthZEN reference server](https://github.com/jholloc/imas_authzen_server). A PDP
+that uses the AuthZEN 1.0 specification path needs
+`UDA_HELP_AUTHZ_PATH=/access/v1/evaluation`. The request is never redirected, because
+its body carries the caller's claims.
+
+It is a test and demonstration function, not an access control mechanism.
 
 ## Session lifetime
 
@@ -432,7 +473,7 @@ The authentication block was introduced with UDA protocol version 11.
 
 ## Current limitations
 
-OAuth token acquisition and refresh are not implemented in UDA. Clients obtain an access
+Token acquisition and refresh are not implemented in UDA. Clients obtain an access
 token externally and provide it via `UDA_AUTH_TOKEN`.
 
 Claim names containing a literal dot must be escaped as `wlcg\.groups` in claim paths.

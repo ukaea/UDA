@@ -52,12 +52,11 @@ case "${UDA_E2E_MODE:-oidc}" in
     export UDA_SERVER_OIDC_ALLOW_HTTP=1
     export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
 
-    # HELP::authorise() asks this service for a decision about a claim from the verified
-    # token. It is a demonstration of the claim-to-authorisation-service path, not an
-    # access control mechanism.
-    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765/authorize}
-    export UDA_HELP_AUTHZ_CLAIM=preferred_username
-    export UDA_HELP_AUTHZ_EXPECT=True
+    # HELP::authorise() asks this AuthZEN PDP for a decision, with a claim from the
+    # verified token as the subject. It is a demonstration of the claim-to-authorisation-
+    # service path, not an access control mechanism.
+    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
+    # subject.id defaults to the token's email claim, as the AuthZEN reference server expects.
     ;;
   *)
     echo "server_env.sh: unknown UDA_E2E_MODE '${UDA_E2E_MODE}'" >&2

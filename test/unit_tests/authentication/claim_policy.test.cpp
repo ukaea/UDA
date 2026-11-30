@@ -107,7 +107,7 @@ TEST_CASE("ClaimPolicy::check equals — claim missing", "[claim_policy]")
 }
 
 // ---------------------------------------------------------------------------
-// check() — contains (array element or substring)
+// check() — contains (array element or whitespace-delimited token)
 
 TEST_CASE("ClaimPolicy::check contains — JSON array with matching element", "[claim_policy]")
 {
@@ -126,12 +126,64 @@ TEST_CASE("ClaimPolicy::check contains — JSON array without element", "[claim_
     REQUIRE_FALSE( p.check(payload, err) );
 }
 
-TEST_CASE("ClaimPolicy::check contains — plain string substring match", "[claim_policy]")
+TEST_CASE("ClaimPolicy::check contains — plain string token match", "[claim_policy]")
 {
     const ClaimPolicy p = ClaimPolicy::parse("scope:contains:read");
     Payload payload{{"scope", "profile read openid"}};
     std::string err;
     REQUIRE( p.check(payload, err) );
+}
+
+TEST_CASE("ClaimPolicy::check contains — plain string substring is not a match", "[claim_policy]")
+{
+    const ClaimPolicy p = ClaimPolicy::parse("group:contains:uda");
+    std::string err;
+    REQUIRE_FALSE( p.check(Payload{{"group", "not-uda-user"}}, err) );
+    REQUIRE_FALSE( p.check(Payload{{"group", "nonuda"}}, err) );
+    REQUIRE( p.check(Payload{{"group", "uda"}}, err) );
+}
+
+TEST_CASE("ClaimPolicy::parse accepts a URL-namespaced claim path", "[claim_policy]")
+{
+    // Dots in the claim name are escaped, as for any claim name containing a literal dot.
+    const ClaimPolicy p = ClaimPolicy::parse(R"(https://example\.com/roles:contains:uda)");
+    std::string err;
+    REQUIRE( p.check(Payload{{"https://example.com/roles", R"(["uda"])"}}, err) );
+    REQUIRE_FALSE( p.check(Payload{{"https://example.com/roles", R"(["other"])"}}, err) );
+}
+
+TEST_CASE("ClaimPolicy::parse still rejects an unknown op", "[claim_policy]")
+{
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:bogus:x"), std::invalid_argument );
+}
+
+TEST_CASE("ClaimPolicy::parse rejects a mistyped op even when a later field names an op", "[claim_policy]")
+{
+    // Read as path "groups:containz" + exists, this would accept any token with that
+    // (non-existent) claim missing... or worse, silently weaken the rule.
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("groups:containz:exists"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("email:equls:equals"), std::invalid_argument );
+}
+
+TEST_CASE("ClaimPolicy::parse accepts a URN-namespaced claim path", "[claim_policy]")
+{
+    const ClaimPolicy p = ClaimPolicy::parse("urn:example:groups:contains:uda");
+    std::string err;
+    REQUIRE( p.check(Payload{{"urn:example:groups", R"(["uda"])"}}, err) );
+}
+
+TEST_CASE("ClaimPolicy::parse keeps colons in a value after a URL path", "[claim_policy]")
+{
+    const ClaimPolicy p = ClaimPolicy::parse(R"(https://example\.com:8443/id:equals:a:b)");
+    std::string err;
+    REQUIRE( p.check(Payload{{"https://example.com:8443/id", "a:b"}}, err) );
+}
+
+TEST_CASE("ClaimPolicy::check contains_any — trims spaces around options", "[claim_policy]")
+{
+    const ClaimPolicy p = ClaimPolicy::parse("roles:contains_any:uda-user, uda-admin");
+    std::string err;
+    REQUIRE( p.check(Payload{{"roles", R"(["uda-admin"])"}}, err) );
 }
 
 // ---------------------------------------------------------------------------
@@ -226,4 +278,11 @@ TEST_CASE("ClaimPolicy::check all rules must pass", "[claim_policy]")
     Payload payload{{"azp", "good-client"}, {"scope", "profile read openid"}};
     std::string err;
     REQUIRE( p.check(payload, err) );
+}
+
+TEST_CASE("ClaimPolicy::parse ignores whitespace around rules, paths and ops", "[claim_policy]")
+{
+    const ClaimPolicy p = ClaimPolicy::parse("azp:equals:uda; scope : contains_word :read ");
+    std::string err;
+    REQUIRE( p.check(Payload{{"azp", "uda"}, {"scope", "openid read"}}, err) );
 }

@@ -51,11 +51,13 @@ enum class RefusalReason {
     // OIDC
     OidcTokenMissing,
     OidcTokenExpired,
-    OidcTokenInvalidSignature,
+    OidcTokenInvalid,
     OidcTokenBadIssuer,
     OidcTokenBadAudience,
     OidcClaimPolicyFailed,
     OidcConfigInvalid,
+    OidcDiscoveryFailed,
+    OidcJwksFetchFailed,
     // Protocol / client block
     ClientProtocolTooOld,
     ClientBlockMalformed,
@@ -127,7 +129,7 @@ PeerInfo get_peer_info(int fd) noexcept;
 // Open <logdir>/refused_requests.log. Always append mode — see the note above.
 void open_refusal_log(const char* logdir);
 void close_refusal_log();
-void record_refused_request(const RefusalRecord& rec);
+void record_refused_request(const RefusalRecord& rec) noexcept;
 
 #else
 
@@ -136,7 +138,7 @@ inline constexpr int INETD_SOCKET_FD = 0;
 inline PeerInfo get_peer_info(int) noexcept { return {}; }
 inline void open_refusal_log(const char*) {}
 inline void close_refusal_log() {}
-inline void record_refused_request(const RefusalRecord&) {}
+inline void record_refused_request(const RefusalRecord&) noexcept {}
 
 #endif
 

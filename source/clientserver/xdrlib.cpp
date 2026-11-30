@@ -74,7 +74,7 @@ bool_t xdr_meta(XDR* xdrs, DATA_BLOCK* str)
 
 // Hard ceiling on bearer-token payload size from the wire.
 // Prevents a malicious peer from forcing huge allocation before authentication is checked.
-static constexpr unsigned int MAX_AUTH_PAYLOAD_LENGTH = 16384;
+static constexpr unsigned int MAX_AUTH_PAYLOAD_LENGTH = UDA_MAX_AUTH_PAYLOAD_LENGTH;
 
 // After the handshake the server has no use for the token: authentication is established
 // once per connection, and the claims from that one verification are what the rest of the

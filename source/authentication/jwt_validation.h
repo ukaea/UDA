@@ -1,7 +1,7 @@
 #pragma once
 
 #include "auth_error.h"
-#include "http_get.h"
+#include "http_client.h"
 #include "jwks_cache.h"
 #include "oidc_config.h"
 

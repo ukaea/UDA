@@ -1,14 +1,15 @@
 #include "handshake_auth.h"
 
 #include <authentication/auth_error.h>
-#include <authentication/authLog.h>
+#include <authentication/auth_log.h>
 #include <authentication/oidc_config.h>
 #include <authentication/refusal_log.h>
-#include <authentication/tlsMode.h>
+#include <authentication/tls_mode.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaErrors.h>
 
 #include <cstdlib>
+#include <common/uda_env_options.hpp>
 
 namespace uda::server {
 
@@ -22,37 +23,38 @@ namespace {
 
 // Map AuthErrorCode to the RefusalReason used in the audit log. The token rejections are
 // kept distinct here because they are what an operator acts on: an expired token means
-// "get a new one", a bad signature means something else entirely.
+// "get a new one", a bad issuer or audience means a misconfigured client. Each reason
+// shares its suffix with the UDA error code the client receives.
 RefusalReason oidc_refusal_reason(AuthErrorCode code) noexcept
 {
     switch (code) {
-        case AuthErrorCode::MissingToken:      return RefusalReason::OidcTokenMissing;
+        case AuthErrorCode::TokenMissing:      return RefusalReason::OidcTokenMissing;
         case AuthErrorCode::TokenExpired:      return RefusalReason::OidcTokenExpired;
         case AuthErrorCode::TokenBadIssuer:    return RefusalReason::OidcTokenBadIssuer;
         case AuthErrorCode::TokenBadAudience:  return RefusalReason::OidcTokenBadAudience;
-        case AuthErrorCode::InvalidToken:      return RefusalReason::OidcTokenInvalidSignature;
+        case AuthErrorCode::TokenInvalid:      return RefusalReason::OidcTokenInvalid;
         case AuthErrorCode::ClaimPolicyFailed: return RefusalReason::OidcClaimPolicyFailed;
-        case AuthErrorCode::DiscoveryFailed:
-        case AuthErrorCode::JwksFetchFailed:
-        case AuthErrorCode::InvalidConfig:     return RefusalReason::OidcConfigInvalid;
-        case AuthErrorCode::TlsConfigError:
+        case AuthErrorCode::DiscoveryFailed:   return RefusalReason::OidcDiscoveryFailed;
+        case AuthErrorCode::JwksFetchFailed:   return RefusalReason::OidcJwksFetchFailed;
+        case AuthErrorCode::ConfigInvalid:     return RefusalReason::OidcConfigInvalid;
+        case AuthErrorCode::TlsConfigInvalid:
         case AuthErrorCode::TlsHandshakeFailed:
         case AuthErrorCode::TlsHostnameMismatch:
             break; // not reachable from the OIDC gate
     }
-    return RefusalReason::OidcTokenInvalidSignature;
+    return RefusalReason::OidcTokenInvalid;
 }
 
 // The short token_error tag that accompanies a refusal record.
 const char* token_error_tag(AuthErrorCode code) noexcept
 {
     switch (code) {
-        case AuthErrorCode::MissingToken:      return "missing";
+        case AuthErrorCode::TokenMissing:      return "missing";
         case AuthErrorCode::TokenExpired:      return "expired";
         case AuthErrorCode::TokenBadIssuer:    return "bad_issuer";
         case AuthErrorCode::TokenBadAudience:  return "bad_audience";
         case AuthErrorCode::ClaimPolicyFailed: return "claim_policy";
-        case AuthErrorCode::InvalidConfig:
+        case AuthErrorCode::ConfigInvalid:
         case AuthErrorCode::DiscoveryFailed:
         case AuthErrorCode::JwksFetchFailed:   return "config";
         default:                               return "invalid";
@@ -106,13 +108,15 @@ AuthGateResult check_oidc_client_auth(
 {
     Gate gate{client_block, nullptr};
 
-    const bool is_oidc = (auth_mode == "OAUTH" || auth_mode == "OIDC");
+    // "OAUTH" is an undocumented alias kept for configurations written before the name
+    // settled on OIDC.
+    const bool is_oidc = (auth_mode == "OIDC" || auth_mode == "OAUTH");
     if (!is_oidc) {
         AUTH_LOG(UDA_LOG_ERROR,
-            "Auth: invalid UDA_SERVER_AUTHENTICATION value '%s'; expected OIDC or OAUTH\n",
+            "Auth: invalid UDA_SERVER_AUTHENTICATION value '%s'; expected OIDC\n",
             auth_mode.c_str());
-        return gate.refuse(RefusalReason::OidcConfigInvalid, UDA_AUTH_ERR_INVALID_CONFIG,
-            "Invalid UDA_SERVER_AUTHENTICATION value '" + auth_mode + "' (expected OIDC or OAUTH)",
+        return gate.refuse(RefusalReason::OidcConfigInvalid, UDA_AUTH_ERR_CONFIG_INVALID,
+            "Invalid UDA_SERVER_AUTHENTICATION value '" + auth_mode + "' (expected OIDC)",
             "config");
     }
 
@@ -122,7 +126,7 @@ AuthGateResult check_oidc_client_auth(
             "Auth: client protocol version %d < %d — cannot carry OIDC bearer token; "
             "client must be upgraded\n",
             client_block->version, OIDC_MIN_CLIENT_PROTOCOL);
-        return gate.refuse(RefusalReason::ClientProtocolTooOld, UDA_AUTH_ERR_MISSING_TOKEN,
+        return gate.refuse(RefusalReason::ClientProtocolTooOld, UDA_AUTH_ERR_TOKEN_MISSING,
             "OIDC authentication requires UDA client protocol version 11 or later; "
             "upgrade the UDA client library",
             "missing", RefusalStage::Protocol);
@@ -132,11 +136,11 @@ AuthGateResult check_oidc_client_auth(
              client_block->authenticationBlock.authentication_type,
              client_block->authenticationBlock.payload_length);
 
-    if (client_block->authenticationBlock.authentication_type != UDA_AUTHENTICATION_OAUTH) {
+    if (client_block->authenticationBlock.authentication_type != UDA_AUTHENTICATION_BEARER) {
         AUTH_LOG(UDA_LOG_ERROR,
-            "Auth: no bearer token from client (authentication_type=%u, expected %u=OAUTH)\n",
-            client_block->authenticationBlock.authentication_type, UDA_AUTHENTICATION_OAUTH);
-        return gate.refuse(RefusalReason::OidcTokenMissing, UDA_AUTH_ERR_MISSING_TOKEN,
+            "Auth: no bearer token from client (authentication_type=%u, expected %u=bearer)\n",
+            client_block->authenticationBlock.authentication_type, UDA_AUTHENTICATION_BEARER);
+        return gate.refuse(RefusalReason::OidcTokenMissing, UDA_AUTH_ERR_TOKEN_MISSING,
             "No bearer token provided; set UDA_AUTH_TOKEN on the client", "missing");
     }
 
@@ -145,10 +149,10 @@ AuthGateResult check_oidc_client_auth(
 
     if (raw_payload == nullptr) {
         AUTH_LOG(UDA_LOG_ERROR,
-            "Auth: OAUTH authentication_type set but payload pointer is null "
+            "Auth: bearer authentication_type set but payload pointer is null "
             "(payload_length=%u) — possible XDR decode failure or internal caller bug\n",
             raw_len);
-        return gate.refuse(RefusalReason::OidcTokenMissing, UDA_AUTH_ERR_MISSING_TOKEN,
+        return gate.refuse(RefusalReason::OidcTokenMissing, UDA_AUTH_ERR_TOKEN_MISSING,
             "Bearer token is missing (null payload)", "missing");
     }
 
@@ -156,8 +160,8 @@ AuthGateResult check_oidc_client_auth(
     for (unsigned int i = 0; i < raw_len; ++i) {
         if (raw_payload[i] == '\0') {
             AUTH_LOG(UDA_LOG_ERROR, "Auth: bearer token contains embedded null byte — rejected\n");
-            return gate.refuse(RefusalReason::OidcTokenInvalidSignature,
-                UDA_AUTH_ERR_INVALID_TOKEN, "Bearer token contains embedded null byte", "invalid");
+            return gate.refuse(RefusalReason::OidcTokenInvalid,
+                UDA_AUTH_ERR_TOKEN_INVALID, "Bearer token contains embedded null byte", "invalid");
         }
     }
 
@@ -167,7 +171,7 @@ AuthGateResult check_oidc_client_auth(
     // The token just arrived in clear text if this connection is not TLS-protected.
     // Accepted (local development against a plain-HTTP IdP is a real workflow) but
     // recorded, because in production it means the deployment is misconfigured.
-    if (getServerTlsMode() == TlsMode::Off && std::getenv("UDA_ALLOW_TOKEN_WITHOUT_TLS") == nullptr) {
+    if (getServerTlsMode() == TlsMode::Off && !uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
         AUTH_LOG(UDA_LOG_WARN,
             "Auth: bearer token received over an unencrypted connection "
             "(UDA_SERVER_TLS_MODE=off) — tokens are exposed on the network path. "
@@ -181,7 +185,7 @@ AuthGateResult check_oidc_client_auth(
         cfg = OidcConfig::from_env();
     } catch (const std::exception& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: OIDC configuration is invalid: %s\n", e.what());
-        return gate.refuse(RefusalReason::OidcConfigInvalid, UDA_AUTH_ERR_INVALID_CONFIG,
+        return gate.refuse(RefusalReason::OidcConfigInvalid, UDA_AUTH_ERR_CONFIG_INVALID,
             std::string("OIDC configuration is invalid: ") + e.what(), "config");
     }
     gate.cfg = &cfg;
@@ -196,7 +200,7 @@ AuthGateResult check_oidc_client_auth(
         return gate.refuse(oidc_refusal_reason(e.code), code, e.what(), token_error_tag(e.code));
     } catch (const std::exception& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: unexpected exception: %s\n", e.what());
-        return gate.refuse(RefusalReason::OidcTokenInvalidSignature, 999, e.what(), "invalid");
+        return gate.refuse(RefusalReason::OidcTokenInvalid, 999, e.what(), "invalid");
     }
 
     return result;

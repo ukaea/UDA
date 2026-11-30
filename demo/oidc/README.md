@@ -60,7 +60,7 @@ to your identity provider does **not** grant them access to UDA.
 | token expired | error **706** | `OIDC_TOKEN_EXPIRED` |
 | token for another audience | error **708** | `OIDC_TOKEN_BAD_AUDIENCE` |
 | token from another issuer | error **707** | `OIDC_TOKEN_BAD_ISSUER` |
-| garbled or tampered token | error **704** | `OIDC_TOKEN_INVALID_SIGNATURE` |
+| garbled or tampered token | error **704** | `OIDC_TOKEN_INVALID` |
 | server misconfigured | error **701** | `OIDC_CONFIG_INVALID` |
 
 The full list is in `docs/authentication.md`.

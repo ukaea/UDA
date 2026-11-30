@@ -28,7 +28,8 @@ namespace authentication {
 //   UDA_SERVER_KEYCLOAK_REALM        -> UDA_SERVER_OIDC_ISSUER
 //   UDA_SERVER_KEYCLOAK_CLIENT_ID    -> UDA_SERVER_OIDC_CLIENT_ID
 //
-// UDA_SERVER_AUTHENTICATION accepts: "OIDC" or "OAUTH" (both trigger OIDC/JWT validation).
+// UDA_SERVER_AUTHENTICATION=OIDC turns on bearer-token validation ("OAUTH" is accepted
+// as an undocumented alias).
 //
 // Note: jwt-cpp always validates exp and nbf when present in the token; there is no
 // supported mechanism to disable these checks. Clock skew tolerance is configurable.
@@ -50,6 +51,17 @@ struct OidcConfig {
     bool legacy_keycloak_config = false;
 
     static OidcConfig from_env();
+
+    // True when tokens are checked against something beyond "validly signed by the
+    // issuer": an audience that is actually verified, the legacy Keycloak client id
+    // (checked as azp), or required claims. The server refuses to run without one unless
+    // UDA_SERVER_OIDC_POLICY=none; HELP::servermetadata reports the same answer.
+    bool has_claim_policy() const
+    {
+        return (verify_audience && !audience.empty())
+            || (legacy_keycloak_config && !client_id.empty())
+            || !required_claims.empty();
+    }
 };
 
 } // namespace authentication

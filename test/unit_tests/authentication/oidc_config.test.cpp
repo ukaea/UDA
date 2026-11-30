@@ -170,3 +170,27 @@ TEST_CASE("OidcConfig::from_env clock_skew_seconds ignores negative values", "[o
     const OidcConfig cfg = OidcConfig::from_env();
     REQUIRE( cfg.clock_skew_seconds == 60 ); // falls back to default on negative
 }
+
+TEST_CASE("OidcConfig::from_env parses verify flags case-insensitively and fails safe", "[oidc_config]")
+{
+    EnvCleaner clean({"UDA_SERVER_OIDC_VERIFY_ISSUER", "UDA_SERVER_OIDC_VERIFY_AUDIENCE",
+                      "UDA_SERVER_OIDC_AUDIENCE"});
+
+    SECTION("upper-case TRUE keeps issuer verification on") {
+        EnvGuard v("UDA_SERVER_OIDC_VERIFY_ISSUER", "TRUE");
+        REQUIRE(OidcConfig::from_env().verify_issuer);
+    }
+    SECTION("an explicit false value turns it off") {
+        EnvGuard v("UDA_SERVER_OIDC_VERIFY_ISSUER", "False");
+        REQUIRE_FALSE(OidcConfig::from_env().verify_issuer);
+    }
+    SECTION("an unrecognised value keeps the secure default") {
+        EnvGuard v("UDA_SERVER_OIDC_VERIFY_ISSUER", "enabled");
+        REQUIRE(OidcConfig::from_env().verify_issuer);
+    }
+    SECTION("Yes keeps audience verification on") {
+        EnvGuard aud("UDA_SERVER_OIDC_AUDIENCE", "uda");
+        EnvGuard v("UDA_SERVER_OIDC_VERIFY_AUDIENCE", "Yes");
+        REQUIRE(OidcConfig::from_env().verify_audience);
+    }
+}

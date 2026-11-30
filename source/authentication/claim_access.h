@@ -18,7 +18,7 @@
 //
 // The first component is looked up directly in the payload map. Any further components
 // navigate into the JSON parsed from that first value — which is how non-string claims
-// are stored (see PayloadType in oauth_authentication.h). A leaf string is returned
+// are stored (see PayloadType in jwt_validation.h). A leaf string is returned
 // unquoted; any other leaf is returned as its JSON serialisation.
 
 #include <optional>
@@ -36,7 +36,8 @@ using ClaimMap = std::unordered_map<std::string, std::string>;
 std::optional<std::string> resolve_claim(const ClaimMap& payload, const std::string& path);
 
 // Element membership: if value is a JSON array, is needle one of its elements?
-// Otherwise, does value contain needle as a substring?
+// Otherwise, is needle one of value's whitespace-delimited tokens? (Never a substring:
+// "admin" does not match "nonadmin".)
 bool claim_contains_element(const std::string& value, const std::string& needle);
 
 // Word membership: is word one of value's whitespace-delimited tokens?

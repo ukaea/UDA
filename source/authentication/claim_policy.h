@@ -32,13 +32,19 @@ struct ClaimRule {
 // Supported ops (case-insensitive):
 //   exists        claim must be present
 //   equals        exact string match
-//   contains      element membership in a JSON array or substring in a string
+//   contains      element of a JSON array, or whitespace-delimited token of a string
+//                 (never a substring)
 //   contains_word whitespace-delimited word match (for claims like scope)
 //   contains_any  any of a comma-separated list of values must be present
 //
 // Path resolution:
 //   "azp"                  top-level claim
 //   "realm_access.roles"   parse map["realm_access"] as JSON, navigate to "roles"
+//   "https://ex\\.com/roles" a URL-namespaced claim: colons allowed, dots escaped
+//
+// Only a path starting with http:, https: or urn: may contain colons; for any other
+// path the op must be the second field. Whitespace around rules, paths and ops is
+// ignored; the value is used exactly as written.
 //
 // Example spec:
 //   "azp:equals:uda-client;scope:contains_word:uda.read;realm_access.roles:contains:uda-user"

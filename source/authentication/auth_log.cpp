@@ -1,7 +1,7 @@
-#include "authLog.h"
+#include "auth_log.h"
 
 // Only compile the auth log implementation when SSLAUTHENTICATION is active and
-// this is not a fat-client build.  In the other cases authLog.h provides no-op
+// this is not a fat-client build.  In the other cases auth_log.h provides no-op
 // macros so call-sites still compile without #ifdef guards.
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
 
@@ -52,7 +52,8 @@ void auth_log_write(LOG_LEVEL level, const char* file, int line, const char* fmt
 #ifndef _WIN32
     struct timeval tv = {};
     gettimeofday(&tv, nullptr);
-    struct tm* tm_info = localtime(&tv.tv_sec);
+    // UTC, to match the "Z" suffix written below.
+    struct tm* tm_info = gmtime(&tv.tv_sec);
     char tbuf[32] = {};
     strftime(tbuf, sizeof(tbuf), "%Y-%m-%dT%H:%M:%S", tm_info);
     fprintf(g_auth_log, "%s.%06dZ [%s] %s:%d >> ", tbuf, (int)tv.tv_usec, level_str, file, line);
