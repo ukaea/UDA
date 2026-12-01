@@ -55,7 +55,7 @@ struct Fixture {
         plugin_list.plugin = plugins;
 
         initRequestData(&request);
-        udaInitHostPluginInterface(parent.get(), &plugins[1]);   // parent negotiated at version 2
+        udaInitHostPluginInterface(parent.get());   // parent given the host's version (2)
         parent->request_data = &request;
         parent->environment = &environment;
         parent->pluginList = &plugin_list;
@@ -117,32 +117,42 @@ TEST_CASE( "udaEnsureErrorRecorded adds a fallback only for an empty failed stac
     REQUIRE( stack->nerrors == 1 );
 }
 
-TEST_CASE( "Host negotiates min(registered, host) interface version", "[plugin_interface]" )
+TEST_CASE( "Interface version negotiation gives min(registered, caller)", "[plugin_interface]" )
 {
-    auto plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
     PLUGIN_DATA plugin = {};
 
-    plugin.interfaceVersion = 1;
-    udaInitHostPluginInterface(plugin_interface.get(), &plugin);
-    REQUIRE( plugin_interface->interfaceVersion == 1 );
-    REQUIRE( plugin_interface->log_function != nullptr );
-    REQUIRE( plugin_interface->error_stack.nerrors == 0 );
-
     plugin.interfaceVersion = 0;        // missing registration column => 1
-    udaSetPluginInterfaceTarget(plugin_interface.get(), &plugin);
-    REQUIRE( plugin_interface->interfaceVersion == 1 );
+    REQUIRE( udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 1 );
 
     plugin.interfaceVersion = 2;
-    udaSetPluginInterfaceTarget(plugin_interface.get(), &plugin);
-    REQUIRE( plugin_interface->interfaceVersion == 2 );
+    REQUIRE( udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 2 );
+    REQUIRE( udaNegotiatePluginInterfaceVersion(&plugin, 1) == 1 );
 
-    plugin.interfaceVersion = 99;
-    udaSetPluginInterfaceTarget(plugin_interface.get(), &plugin);
-    REQUIRE( plugin_interface->interfaceVersion == UDA_PLUGIN_INTERFACE_VERSION );
-    REQUIRE( udaCheckPluginInterfaceVersion(&plugin) == 999 );
+    plugin.interfaceVersion = 99;       // newer than this host
+    REQUIRE( udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 0 );
+}
 
-    plugin.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
-    REQUIRE( udaCheckPluginInterfaceVersion(&plugin) == 0 );
+TEST_CASE( "udaInvokePlugin negotiates the version, calls the plugin and collects its errors", "[plugin_interface]" )
+{
+    Fixture f;
+    closeUdaError();
+
+    REQUIRE( f.parent->interfaceVersion == UDA_PLUGIN_INTERFACE_VERSION );
+    REQUIRE( f.parent->log_function != nullptr );
+
+    REQUIRE( udaInvokePlugin(f.parent.get(), &f.plugins[0]) == 0 );     // OKPLUGIN, registered for version 1
+    REQUIRE( g_seen_version == 1 );
+    REQUIRE( std::string(static_cast<const char*>(f.parent->log_context)) == "OKPLUGIN" );
+
+    REQUIRE( udaInvokePlugin(f.parent.get(), &f.plugins[1]) == 4242 );  // FAILPLUGIN
+    REQUIRE( f.parent->error_stack.nerrors == 0 );                      // moved to the server error stack
+    REQUIRE( udaNumErrors() == 1 );
+    closeUdaError();
+
+    REQUIRE( udaInvokePlugin(f.parent.get(), &f.plugins[3]) == 999 );   // FUTUREPLUGIN: never called
+    REQUIRE( g_calls == 2 );
+    REQUIRE( udaNumErrors() == 1 );
+    closeUdaError();
 }
 
 TEST_CASE( "Nested call: child gets its registered version and an empty stack", "[plugin_interface]" )

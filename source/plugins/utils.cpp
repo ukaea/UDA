@@ -117,7 +117,8 @@ int resolve_downloadable_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const cha
     return 0;
 }
 
-// A throwaway interface for the legacy entry points: it has no host log sink and its records are discarded.
+// A throwaway interface for the legacy entry points: it has no host log sink and its records are discarded. On the
+// heap because the interface holds a whole error stack (tens of kB).
 std::unique_ptr<IDAM_PLUGIN_INTERFACE> legacy_interface()
 {
     auto plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();

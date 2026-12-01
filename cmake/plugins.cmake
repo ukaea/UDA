@@ -35,9 +35,9 @@ function( uda_plugin )
   if( NOT PLUGIN_VERSION )
     set( PLUGIN_VERSION "0.0.0" )
   endif()
-  # Maximum plugin interface version the plugin binary supports. This is written into the generated registration
-  # config and must match the plugin's own THISPLUGIN_MAX_INTERFACE_VERSION, so configs and binaries are deployed
-  # together. Version 2 adds host-owned logging.
+  # Maximum plugin interface version the plugin binary supports (version 2 adds host-owned logging). It is written
+  # into the generated registration config and given to the plugin's code as UDA_PLUGIN_REGISTERED_INTERFACE_VERSION,
+  # so the two cannot disagree.
   if( NOT PLUGIN_INTERFACE_VERSION )
     set( PLUGIN_INTERFACE_VERSION 1 )
   endif()
@@ -73,7 +73,8 @@ function( uda_plugin )
   target_include_directories( ${PLUGIN_LIBNAME} PRIVATE ${CMAKE_SOURCE_DIR}/source )
   target_include_directories( ${PLUGIN_LIBNAME} SYSTEM PRIVATE /opt/local/include ${PLUGIN_EXTRA_INCLUDE_DIRS} )
 
-  target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE SERVERBUILD ${PLUGIN_EXTRA_DEFINITIONS} )
+  target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE SERVERBUILD
+    UDA_PLUGIN_REGISTERED_INTERFACE_VERSION=${PLUGIN_INTERFACE_VERSION} ${PLUGIN_EXTRA_DEFINITIONS} )
   if( CMAKE_SIZEOF_VOID_P EQUAL 8 )
     target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE A64 )
   endif()
@@ -98,6 +99,13 @@ function( uda_plugin )
   endif()
   filter_lib_list( "${PLUGIN_EXTRA_LINK_LIBS}" FILTERED_LINK_LIBS debug optimized )
   target_link_libraries( ${PLUGIN_LIBNAME} PRIVATE ${LIBRARIES} ${FILTERED_LINK_LIBS} )
+
+  # Recorded for the plugin_link_guard test (test/CMakeLists.txt)
+  if( PLUGIN_LINK_CLIENT )
+    set_property( GLOBAL APPEND PROPERTY UDA_CLIENT_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
+  else()
+    set_property( GLOBAL APPEND PROPERTY UDA_STATELESS_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
+  endif()
 
   install(
     TARGETS ${PLUGIN_LIBNAME}

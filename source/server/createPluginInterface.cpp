@@ -16,7 +16,7 @@
 IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
 {
     auto plugin_interface = (IDAM_PLUGIN_INTERFACE*)calloc(1, sizeof(IDAM_PLUGIN_INTERFACE));
-    udaInitHostPluginInterface(plugin_interface, nullptr);
+    udaInitHostPluginInterface(plugin_interface);
 
     auto environment = getServerEnvironment();
     auto plugin_list = (PLUGINLIST*)calloc(1, sizeof(PLUGINLIST));

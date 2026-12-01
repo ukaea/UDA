@@ -147,34 +147,30 @@ int udaDiagLogEnabled(const UDA_DIAGNOSTICS* diag, int level)
     return diag != nullptr && diag->log_function != nullptr && level >= diag->log_level;
 }
 
-void udaDiagLog(const UDA_DIAGNOSTICS* diag, int level, const char* file, int line, const char* fmt, ...)
+void udaDiagLogV(const UDA_DIAGNOSTICS* diag, int level, const char* file, int line, const char* fmt, va_list args)
 {
-    if (!udaDiagLogEnabled(diag, level)) {
+    if (!udaDiagLogEnabled(diag, level) || fmt == nullptr) {
         return;
     }
 
-    va_list args;
-    va_start(args, fmt);
     va_list args_copy;
     va_copy(args_copy, args);
-    int len = vsnprintf(nullptr, 0, fmt, args_copy);
+    int length = vsnprintf(nullptr, 0, fmt, args_copy);
     va_end(args_copy);
-    if (len < 0) {
-        va_end(args);
+    if (length < 0) {
         return;
     }
-    std::string msg((size_t)len + 1, '\0');
+    std::string msg((size_t)length + 1, '\0');
     vsnprintf(&msg[0], msg.size(), fmt, args);
-    va_end(args);
-    msg.resize((size_t)len);
-
-    if (file != nullptr) {
-        // Report the file name only, as UDA_LOG does
-        const char* slash = strrchr(file, '/');
-        const char* backslash = strrchr(file, '\\');
-        const char* base = slash > backslash ? slash : backslash;
-        file = base != nullptr ? base + 1 : file;
-    }
+    msg.resize((size_t)length);
 
     diag->log_function(diag->log_context, level, file, line, msg.c_str());
+}
+
+void udaDiagLog(const UDA_DIAGNOSTICS* diag, int level, const char* file, int line, const char* fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    udaDiagLogV(diag, level, file, line, fmt, args);
+    va_end(args);
 }

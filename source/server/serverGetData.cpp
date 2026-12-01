@@ -1074,7 +1074,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
-        udaInitHostPluginInterface(&idam_plugin_interface, nullptr);
+        udaInitHostPluginInterface(&idam_plugin_interface);
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;
@@ -1123,12 +1123,6 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
 
-                // Reject incompatible registrations before invoking any plugin code
-                if (int version_err = udaCheckPluginInterfaceVersion(&pluginlist->plugin[id])) {
-                    return version_err;
-                }
-                udaSetPluginInterfaceTarget(&idam_plugin_interface, &pluginlist->plugin[id]);
-
 #ifndef FATCLIENT
                 // Redirect Output to temporary file if no file handles passed
                 bool reset = false;
@@ -1139,8 +1133,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 #endif
 
                 // Call the plugin
-                int err = pluginlist->plugin[id].idamPlugin(&idam_plugin_interface);
-                udaCollectPluginErrors(&idam_plugin_interface);
+                int err = udaInvokePlugin(&idam_plugin_interface, &pluginlist->plugin[id]);
 
 #ifndef FATCLIENT
                 // Reset Redirected Output

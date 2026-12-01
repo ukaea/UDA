@@ -1238,8 +1238,8 @@ void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
     }
 }
 
-// An empty or '*' value means the bound is not given. Throws std::invalid_argument or std::out_of_range otherwise
-// if the value is not a whole integer.
+// An empty or '*' value means the bound is not given. Otherwise throws std::invalid_argument or std::out_of_range
+// if the value is not a whole integer; parse_element() reports the error with the whole subset element.
 OPTIONAL_LONG parse_integer(const std::string& token)
 {
     std::string value = boost::trim_copy(token);
@@ -1249,7 +1249,7 @@ OPTIONAL_LONG parse_integer(const std::string& token)
     size_t idx;
     long num = std::stol(value, &idx, 10);
     if (idx != value.size()) {
-        throw std::invalid_argument("Invalid integer in subset operation: " + value);
+        throw std::invalid_argument("not a whole integer");
     }
     return { .init = true, .value = num };
 }

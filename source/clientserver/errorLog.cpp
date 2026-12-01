@@ -1,14 +1,11 @@
 #include "errorLog.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include <logging/logging.h>
 #include <clientserver/stringUtils.h>
-
-#ifndef _WIN32
-#  include <sys/time.h>
-#endif
 
 static std::vector<UDA_ERROR> udaerrorstack;
 
@@ -131,6 +128,23 @@ void closeUdaError()
     initUdaErrorStack();
 }
 
+void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err)
+{
+    concatUdaError(&server_block->idamerrorstack);
+    closeUdaError();
+
+    if (udaEnsureErrorRecorded(&server_block->idamerrorstack, request_err, __func__)) {
+        UDA_LOG(UDA_LOG_WARN, "Request failed with error %d but no error was recorded: adding fallback error\n",
+                request_err);
+    }
+
+    if (server_block->idamerrorstack.nerrors > 0) {
+        const UDA_ERROR* root_cause = &server_block->idamerrorstack.idamerror[0];
+        server_block->error = root_cause->code;
+        strcpy(server_block->msg, root_cause->msg);
+    }
+}
+
 // Diagnostics context forwarding to this library's own error stack and logger
 
 namespace {
@@ -143,19 +157,7 @@ int global_error_sink(void*, int type, const char* location, int code, const cha
 
 void global_log_sink(void*, int level, const char* file, int line, const char* message)
 {
-    // Same layout as UDA_LOG
-#ifndef _WIN32
-    struct timeval tv = {};
-    gettimeofday(&tv, nullptr);
-    struct tm tm_now = {};
-    localtime_r(&tv.tv_sec, &tm_now);
-    char timestamp[30];
-    strftime(timestamp, sizeof(timestamp), "%Y:%m:%dT%H:%M:%S", &tm_now);
-    udaLog((LOG_LEVEL)level, "%s.%dZ, %s:%d >> %s", timestamp, (int)tv.tv_usec, file != nullptr ? file : "", line,
-           message);
-#else
-    udaLog((LOG_LEVEL)level, "%s:%d >> %s", file != nullptr ? file : "", line, message);
-#endif
+    udaLogLine((LOG_LEVEL)level, file, line, "%s", message);
 }
 
 } // namespace

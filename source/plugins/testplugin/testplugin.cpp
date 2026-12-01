@@ -17,9 +17,6 @@
 *
 *---------------------------------------------------------------------------------------------------------------*/
 
-// Route the legacy RAISE_PLUGIN_ERROR / FIND_REQUIRED_* macros through the plugin interface in scope
-#define UDA_PLUGIN_INTERFACE_VAR plugin_interface
-
 #include "testplugin.h"
 
 #include <cstdlib>
@@ -180,7 +177,7 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         request = plugin_interface->request_data;
         housekeeping = plugin_interface->housekeeping;
     } else {
-        RAISE_PLUGIN_ERROR("Plugin Interface Version is Not Known: Unable to execute the request!");
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Plugin Interface Version is Not Known: Unable to execute the request!");
     }
 
     UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Interface exchanged on entry\n");
@@ -215,7 +212,7 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     if (!STR_IEQUALS(request->function, "test50")
         && plugin_interface->userdefinedtypelist == nullptr) {
-        RAISE_PLUGIN_ERROR("Unable to define Data Structures - nullptr list!");
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unable to define Data Structures - nullptr list!");
     }
 
     UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "entering init_structure_definitions\n");
@@ -3807,7 +3804,7 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
     const PLUGINLIST* pluginList = plugin_interface->pluginList;
 
     if (pluginList == nullptr) {
-        RAISE_PLUGIN_ERROR("No plugins available for this data request");
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "No plugins available for this data request");
     }
 
     // Test specifics
@@ -3815,8 +3812,8 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
     const char* signal = nullptr;
     const char* source = nullptr;
 
-    FIND_REQUIRED_STRING_VALUE(request->nameValueList, signal);
-    FIND_REQUIRED_STRING_VALUE(request->nameValueList, source);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, signal, String);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, source, String);
 
     if (signal != nullptr || source != nullptr) {            // Identify the plugin to test
 
@@ -3834,13 +3831,11 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
         for (int i = 0; i < pluginList->count; i++) {
             if (next_request.request == pluginList->plugin[i].request) {
-                if (pluginList->plugin[i].idamPlugin != nullptr) {
-                    // Never offer the child a newer interface than it is registered for
-                    unsigned short registered = pluginList->plugin[i].interfaceVersion > 0
-                                                ? pluginList->plugin[i].interfaceVersion : 1;
-                    if (registered < next_plugin_interface.interfaceVersion) {
-                        next_plugin_interface.interfaceVersion = registered;
-                    }
+                // Never offer the child a newer interface than it is registered for, or than this plugin was given
+                unsigned short version = udaNegotiatePluginInterfaceVersion(&pluginList->plugin[i],
+                                                                            plugin_interface->interfaceVersion);
+                if (pluginList->plugin[i].idamPlugin != nullptr && version != 0) {
+                    next_plugin_interface.interfaceVersion = version;
                     err = pluginList->plugin[i].idamPlugin(&next_plugin_interface); // Call the data reader
                     udaAppendErrorStack(&plugin_interface->error_stack, &next_plugin_interface.error_stack);
                 } else {
@@ -3869,7 +3864,7 @@ static int do_errortest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     REQUEST_DATA* request = plugin_interface->request_data;
 
-    FIND_REQUIRED_INT_VALUE(request->nameValueList, test);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, test, Int);
 
     switch (test) {
         case 1:

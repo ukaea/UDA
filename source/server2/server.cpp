@@ -727,25 +727,11 @@ void print_data_blocks(const std::vector<DataBlock>& data_blocks)
 int uda::Server::report_to_client(int request_err)
 {
     //----------------------------------------------------------------------------
-    // Gather Server Error State
+    // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
 
-    // Update Server State with Error Stack
-    concatUdaError(&server_block_.idamerrorstack);
-    closeUdaError();
+    udaMoveErrorsToServerBlock(&server_block_, request_err);
 
     int err = 0;
-
-    // A failed request must always carry an error record: the header and the decision to skip the data payload
-    // below are both driven from this single error state
-    if (udaEnsureErrorRecorded(&server_block_.idamerrorstack, request_err, __func__)) {
-        UDA_LOG(UDA_LOG_WARN, "Request failed with error %d but no error was recorded: adding fallback error\n",
-                request_err);
-    }
-
-    if (server_block_.idamerrorstack.nerrors > 0) {
-        server_block_.error = server_block_.idamerrorstack.idamerror[0].code;
-        strcpy(server_block_.msg, server_block_.idamerrorstack.idamerror[0].msg);
-    }
 
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?

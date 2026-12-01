@@ -5,32 +5,28 @@
 #include <string.h>
 #include <clientserver/export.h>
 
+#ifndef _WIN32
+// Not needed here: kept because existing code relies on these arriving through this header
+#  include <libgen.h>
+#  include <time.h>
+#  include <sys/time.h>
+#  include <stdint.h>
+#endif
+
 #if defined(UDA_COMMON_BUILD)
 // Code built for the plugin support library has no logger of its own. Shared code that should log takes a UDA_DIAGNOSTICS context
 // (UDA_DIAG_LOG in clientserver/udaDiagnostics.h); any remaining UDA_LOG trace compiles to nothing, while its
 // arguments still count as used.
 static inline void udaLogDiscard(int level, const char* fmt, ...) { (void)level; (void)fmt; }
 #  define UDA_LOG(LEVEL, FMT, ...) do { if (0) { udaLogDiscard(LEVEL, FMT, ##__VA_ARGS__); } } while (0)
-#elif defined(_WIN32)
-#  define FILENAME (strrchr(__FILE__, '\\') ? strrchr(__FILE__, '\\') + 1 : __FILE__)
-#  define UDA_LOG(LEVEL, FMT, ...) udaLog(LEVEL, "%s:%d >> " FMT, FILENAME, __LINE__, ##__VA_ARGS__)
 #else
-#  include <libgen.h>
-#  include <time.h>
-#  include <sys/time.h>
-#  include <stdint.h>
-#  define UIX_DEFINETIME \
-        struct timeval uix_tmnow = {}; \
-        struct tm* uix_tm = NULL;        \
-        char uix_buf[30];\
-        gettimeofday(&uix_tmnow, NULL); \
-        uix_tm = localtime(&uix_tmnow.tv_sec); \
-        strftime(uix_buf, 30, "%Y:%m:%dT%H:%M:%S", uix_tm);
-#  define uix_printtime() { \
-            UIX_DEFINETIME \
-            printf("%s.%06dZ, ", uix_buf,(int32_t)uix_tmnow.tv_usec); \
-        }
-#  define UDA_LOG(LEVEL, FMT, ...) do{ if (LEVEL >= udaGetLogLevel()) {UIX_DEFINETIME udaLog(LEVEL, "%s.%dZ, %s:%d >> " FMT, uix_buf, (int32_t)uix_tmnow.tv_usec, basename((char *)__FILE__), __LINE__, ##__VA_ARGS__); }} while(0)
+// The level is checked before the message is formatted
+#  define UDA_LOG(LEVEL, FMT, ...) \
+    do { \
+        if ((LEVEL) >= udaGetLogLevel()) { \
+            udaLogLine(LEVEL, __FILE__, __LINE__, FMT, ##__VA_ARGS__); \
+        } \
+    } while (0)
 #endif
 
 #ifdef __cplusplus
@@ -56,6 +52,13 @@ LIBRARY_API void udaCloseLogging();
 LIBRARY_API void udaSetLogFile(LOG_LEVEL mode, FILE* file);
 LIBRARY_API void udaLogWithFunc(LOG_LEVEL mode, logFunc func);
 LIBRARY_API void udaLog(LOG_LEVEL mode, const char* fmt, ...);
+
+/**
+ * Write a log message in the standard layout, "<local time>, <file>:<line> >> <message>", with file reduced to its
+ * base name. UDA_LOG and the client and server diagnostics and plugin log sinks all write through this, so every log
+ * line has the same layout.
+ */
+LIBRARY_API void udaLogLine(LOG_LEVEL mode, const char* file, int line, const char* fmt, ...);
 #endif // UDA_COMMON_BUILD
 
 #ifdef __cplusplus

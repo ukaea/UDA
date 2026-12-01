@@ -335,12 +335,6 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "Creating plugin interface\n");
 
-    // Check the Interface Compliance
-
-    if ((err = udaCheckPluginInterfaceVersion(&plugin.get())) != 0) {
-        return err;
-    }
-
     USERDEFINEDTYPELIST userdefinedtypelist;
     initUserDefinedTypeList(&userdefinedtypelist);
 
@@ -348,7 +342,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    udaInitHostPluginInterface(&plugin_interface, &plugin.get());
+    udaInitHostPluginInterface(&plugin_interface);
     plugin_interface.pluginVersion = 0;
     plugin_interface.data_block = &data_block;
     plugin_interface.client_block = client_block;
@@ -373,8 +367,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "entering the provenance plugin\n");
 
-    err = plugin->idamPlugin(&plugin_interface);
-    udaCollectPluginErrors(&plugin_interface);
+    err = udaInvokePlugin(&plugin_interface, &plugin.get());
 
     UDA_LOG(UDA_LOG_DEBUG, "returned from the provenance plugin\n");
 
@@ -480,12 +473,6 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     int err, reset, rc;
     IdamPluginInterface idam_plugin_interface = {};
 
-    // Check the Interface Compliance
-
-    if ((err = udaCheckPluginInterfaceVersion(&plugin)) != 0) {
-        return err;
-    }
-
     DataBlock data_block = {};
     initDataBlock(&data_block);
     data_block.signal_rec = &metadata.signal_rec;
@@ -497,7 +484,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    udaInitHostPluginInterface(&idam_plugin_interface, &plugin);
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;
@@ -520,8 +507,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
 
     // Call the plugin (Error handling is managed within)
 
-    err = plugin.idamPlugin(&idam_plugin_interface);
-    udaCollectPluginErrors(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin);
 
     // Reset Redirected Output
 

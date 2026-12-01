@@ -1,6 +1,3 @@
-// Route the legacy RAISE_PLUGIN_ERROR / FIND_REQUIRED_* macros through the plugin interface in scope
-#define UDA_PLUGIN_INTERFACE_VAR idam_plugin_interface
-
 #include "help_plugin.h"
 
 #include <cstdlib>
@@ -39,7 +36,7 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* idam_plugin_interface)
     REQUEST_DATA* request;
 
     if (idam_plugin_interface->interfaceVersion > THISPLUGIN_MAX_INTERFACE_VERSION) {
-        RAISE_PLUGIN_ERROR("Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
+        UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface, "Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
     }
 
     idam_plugin_interface->pluginVersion = THISPLUGIN_VERSION;
@@ -95,7 +92,7 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* idam_plugin_interface)
     } else if (STR_IEQUALS(request->function, "services")) {
         return do_services(idam_plugin_interface);
     } else {
-        RAISE_PLUGIN_ERROR("Unknown function requested!");
+        UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface, "Unknown function requested!");
     }
 
     return err;

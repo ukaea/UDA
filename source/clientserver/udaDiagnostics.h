@@ -12,6 +12,8 @@
 //     interface's error stack and logs through the host's logging callback.
 //   - A NULL context, or a NULL sink inside one, discards that output.
 
+#include <stdarg.h>
+
 #include <clientserver/udaStructs.h>
 #include "export.h"
 
@@ -57,8 +59,9 @@ LIBRARY_API int udaEnsureErrorRecorded(UDA_ERROR_STACK* error_stack, int code, c
 //--------------------------------------------------------
 // Diagnostics contexts
 
-// Log sink: receives one formatted message. `level` is a LOG_LEVEL value. The message pointer and context are only
-// valid for the duration of the call.
+// Log sink: receives one formatted message (of any length). `level` is a LOG_LEVEL value and `file` is the source
+// file as given by __FILE__ (the sink decides how to show it). The message pointer and context are only valid for the
+// duration of the call.
 typedef void (*UDA_LOG_SINK_FUNCTION)(void* context, int level, const char* file, int line, const char* message);
 
 // Error sink: records one error. Returns 0 if recorded, nonzero if it was dropped (e.g. the stack is full).
@@ -97,6 +100,8 @@ LIBRARY_API void udaDiagLog(const UDA_DIAGNOSTICS* diag, int level, const char* 
     __attribute__((format(printf, 5, 6)))
 #endif
     ;
+LIBRARY_API void udaDiagLogV(const UDA_DIAGNOSTICS* diag, int level, const char* file, int line, const char* fmt,
+                             va_list args);
 
 #ifdef __cplusplus
 }
@@ -112,10 +117,11 @@ LIBRARY_API void udaDiagLog(const UDA_DIAGNOSTICS* diag, int level, const char* 
 
 #define UDA_DIAG_ADD_ERROR(DIAG, CODE, MSG) udaDiagAddError(DIAG, UDA_CODE_ERROR_TYPE, __func__, CODE, MSG)
 #define UDA_DIAG_ADD_SYS_ERROR(DIAG, MSG) udaDiagAddError(DIAG, UDA_SYSTEM_ERROR_TYPE, __func__, errno, MSG)
+// Record an error and return CODE from the current function
 #define UDA_DIAG_THROW_ERROR(DIAG, CODE, MSG) \
-    { \
+    do { \
         udaDiagAddError(DIAG, UDA_CODE_ERROR_TYPE, __func__, CODE, MSG); \
         return CODE; \
-    }
+    } while (0)
 
 #endif // UDA_CLIENTSERVER_UDADIAGNOSTICS_H

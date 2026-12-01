@@ -112,7 +112,7 @@ extern int UDAPlugin(IDAM_PLUGIN_INTERFACE* idam_plugin_interface)
     } else if (STR_IEQUALS(request->function, "get")) {
         err = do_get(idam_plugin_interface, oldServerHost, &oldPort);
     } else {
-        UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999, "Unknown function requested!");
+        UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface, "Unknown function requested!");
     }
 
     //--------------------------------------------------------------------------------------
@@ -379,7 +379,7 @@ Notes: there are three pathways depending on the request pattern
                         *oldPort = newPort;
                     }
                 } else {
-                    UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999,
+                    UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface,
                                     "The Server Port must be an Integer Number passed using the formats 'server:port' or 'server port'");
                 }
             } else {
@@ -389,7 +389,7 @@ Notes: there are three pathways depending on the request pattern
                 }
             }
         } else {
-            UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999, "No Server has been specified!");
+            UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface, "No Server has been specified!");
         }
 
         UDA_PLUGIN_LOG(idam_plugin_interface, UDA_LOG_DEBUG, "Idam Server Host for Idam Plugin %s\n", data_source->server);
@@ -416,7 +416,7 @@ Notes: there are three pathways depending on the request pattern
                 p[0] = '\0';                            // Break the String (work)
                 strcpy(source, p + 1);                // Extract the Source URL Argument
             } else {
-                UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999,
+                UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface,
                                 "The Remote Server Data Source specified does not comply with the naming model: serverHost:port/sourceURL");
             }
         } else {
@@ -425,7 +425,7 @@ Notes: there are three pathways depending on the request pattern
                 p[0] = '\0';                            // Break the String (work)
                 strcpy(source, p + 1);                // Extract the Source URL Argument
             } else {
-                UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999,
+                UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface,
                                 "The Remote Server Data Source specified does not comply with the naming model: serverHost:port/sourceURL");
             }
         }
@@ -455,7 +455,7 @@ Notes: there are three pathways depending on the request pattern
                     *oldPort = newPort;
                 }
             } else {
-                UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999,
+                UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface,
                                 "The Server Port must be an Integer Number passed using the format 'server:port'  or 'server port'");
             }
         } else {
@@ -513,7 +513,7 @@ Notes: there are three pathways depending on the request pattern
             UDA_PLUGIN_LOG(idam_plugin_interface, UDA_LOG_DEBUG, "idamAPIPlugin; Source: %s\n", request->source);
             handle = idamGetAPI(signal, request->source);
         } else {
-            UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999, "A data object (signal) has not been specified!");
+            UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface, "A data object (signal) has not been specified!");
         }
     } else if (pathway == 4) {
 
@@ -553,7 +553,7 @@ Notes: there are three pathways depending on the request pattern
                     *oldPort = newPort;
                 }
             } else {
-                UDA_PLUGIN_RAISE_ERROR_CODE(idam_plugin_interface, 999,
+                UDA_PLUGIN_RAISE_ERROR(idam_plugin_interface,
                                 "The Server Port must be an Integer Number passed using the format 'server:port'  or 'server port'");
             }
         } else {

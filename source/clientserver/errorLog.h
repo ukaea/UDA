@@ -32,6 +32,13 @@ LIBRARY_API void freeIdamErrorStack(UDA_ERROR_STACK* errorstack);
 LIBRARY_API void closeUdaError(void);
 
 /**
+ * Move this library's error stack onto server_block->idamerrorstack, then set the server block's error code and
+ * message from its first record (the root cause). A failed request (request_err != 0) that recorded no error gets
+ * a fallback record carrying request_err, so the response header and the error records always agree.
+ */
+LIBRARY_API void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err);
+
+/**
  * A diagnostics context that forwards to this library's own error stack (addIdamError()) and logger (udaLog()).
  * Used by the client and server when calling shared helpers that take a UDA_DIAGNOSTICS.
  */

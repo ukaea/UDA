@@ -18,6 +18,34 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
 
+## Plugin interface changes (next release)
+
+These change how plugins are built and how they report errors and log. See [Creating a UDA plugin](creating_plugins.md)
+for the current rules.
+
+- **Linking.** Plugins built with `uda_plugin()` link only `libuda_plugins`, which no longer contains the client or
+  server error stack and logger. A plugin that uses the UDA client API must add `LINK_CLIENT`. With pkg-config,
+  `uda-plugins` no longer adds `-luda_server`; a plugin that uses the client API adds `uda-client`.
+- **Error reporting.** Plugins record errors on their `IDAM_PLUGIN_INTERFACE` (`UDA_PLUGIN_RAISE_ERROR`,
+  `UDA_PLUGIN_ADD_ERROR`, `UDA_PLUGIN_FIND_REQUIRED_VALUE`, ...). The older `RAISE_PLUGIN_ERROR` / `FIND_REQUIRED_*`
+  macros still compile but, unless `UDA_PLUGIN_INTERFACE_VAR` is defined, their errors may not reach the server: the
+  client then sees only the return code with a generic message.
+- **Shared helpers.** Helpers that can fail or log have new `uda...(const UDA_DIAGNOSTICS*, ...)` forms (for example
+  `udaMakeRequestData()`, `udaServerSubsetData()`, `udaPrintDataBlock()`); plugins pass
+  `udaPluginDiagnostics(plugin_interface)`. The older forms report through the client or server library.
+- **Interface version 2** adds host logging (`log_function`, `log_context`, `log_level`). The registration
+  configuration's interface-version column now matters: the server gives each plugin the lower of that version and
+  its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
+- **Downloadable files.** The legacy `check_allowed_path()` and `open_downloadable_file()` still work but no longer
+  report why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the
+  plugin interface.
+- **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
+- **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
+  request with an error instead of being misread.
+- **BYTES plugin.** Some error messages and codes have changed; failures now carry the underlying system error.
+- **Log layout.** Plugin log lines now use the same layout as the server's own (time, file and line), and the
+  microseconds field is zero padded.
+
 ## The legacy api headers
 
 Where old functions names are deprecated the old syntax may still be available in a header file mapping the old syntax to the new. This will allow codes to continue to build against newer UDA library versions until they are ready to update. 

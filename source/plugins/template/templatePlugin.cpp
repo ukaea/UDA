@@ -18,9 +18,6 @@
 *        future reference.
 *
 *---------------------------------------------------------------------------------------------------------------*/
-// Route the legacy RAISE_PLUGIN_ERROR / FIND_REQUIRED_* macros through the plugin interface in scope
-#define UDA_PLUGIN_INTERFACE_VAR plugin_interface
-
 #include "templatePlugin.h"
 
 #ifdef __GNUC__
@@ -210,11 +207,11 @@ int TemplatePlugin::function(IDAM_PLUGIN_INTERFACE* plugin_interface)
     NameValueList& nvl = plugin_interface->request_data->nameValueList;
 
     const char* required = nullptr;
-    FIND_REQUIRED_STRING_VALUE(nvl, required);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, nvl, required, String);
 
     double* array = nullptr;
     size_t narray = 0;
-    FIND_REQUIRED_DOUBLE_ARRAY(nvl, array);
+    UDA_PLUGIN_FIND_REQUIRED_ARRAY(plugin_interface, nvl, array, Double);
 
     int optional = -1;
     bool optional_found = FIND_INT_VALUE(nvl, optional);

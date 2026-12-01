@@ -439,21 +439,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             //----------------------------------------------------------------------------
             // Send Server Error State
 
-            concatUdaError(&server_block.idamerrorstack); // Update Server State with Error Stack
-            closeUdaError();
-
-            // A failed request must always carry an error record so the header reports the failure
-            if (udaEnsureErrorRecorded(&server_block.idamerrorstack, trap1_err, __func__)) {
-                UDA_LOG(UDA_LOG_WARN, "Request failed with error %d but no error was recorded: adding fallback error\n",
-                        trap1_err);
-            }
+            udaMoveErrorsToServerBlock(&server_block, trap1_err);
 
             printServerBlock(server_block);
-
-            if (server_block.idamerrorstack.nerrors > 0) {
-                server_block.error = server_block.idamerrorstack.idamerror[0].code;
-                strcpy(server_block.msg, server_block.idamerrorstack.idamerror[0].msg);
-            }
 
             protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
 

@@ -145,9 +145,7 @@ fatServer(CLIENT_BLOCK client_block, SERVER_BLOCK* server_block, REQUEST_BLOCK* 
                            &actions_desc, &actions_sig);
     if (err != 0) {
         // Make sure the failure is reported to the client with its detail, or with a fallback record if none
-        concatUdaError(&server_block->idamerrorstack);
-        closeUdaError();
-        udaEnsureErrorRecorded(&server_block->idamerrorstack, err, __func__);
+        udaMoveErrorsToServerBlock(server_block, err);
         return err;
     }
 

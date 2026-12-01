@@ -73,7 +73,8 @@ LIBRARY_API int udaPluginAddErrorF(IDAM_PLUGIN_INTERFACE* plugin_interface, int 
 // Logging through the plugin interface
 //
 // With interface version >= 2 and a host log_function, diagnostics go to the host's configured sinks (never to the
-// protocol streams). Under an older host plugin logging is a no-op.
+// protocol streams), where they are written in the same layout as the host's own log lines. Under an older host
+// plugin logging is a no-op.
 
 LIBRARY_API bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level);
 LIBRARY_API void udaPluginLog(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level, const char* file, int line,
@@ -152,15 +153,10 @@ LIBRARY_API unsigned int bitEncodeSemanticVersionNumber(const char* version);
 #define CONCAT(X, Y) CONCAT_(X, Y)
 #define UNIQUE_VAR(NAME) __func__##NAME##__
 
-#ifdef _WIN32
-#  define UDA_PLUGIN_FILENAME (strrchr(__FILE__, '\\') ? strrchr(__FILE__, '\\') + 1 : __FILE__)
-#else
-#  define UDA_PLUGIN_FILENAME (strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
-#endif
-
+// Log through the host (see udaPluginLog()). The level is checked before the message is formatted.
 #define UDA_PLUGIN_LOG(PLUGIN_INTERFACE, LEVEL, FMT, ...) \
 do { if (udaPluginLogEnabled(PLUGIN_INTERFACE, LEVEL)) { \
-    udaPluginLog(PLUGIN_INTERFACE, LEVEL, UDA_PLUGIN_FILENAME, __LINE__, FMT, ##__VA_ARGS__); \
+    udaPluginLog(PLUGIN_INTERFACE, LEVEL, __FILE__, __LINE__, FMT, ##__VA_ARGS__); \
 } } while (0)
 
 #define UDA_PLUGIN_ADD_ERROR(PLUGIN_INTERFACE, CODE, MSG) \
@@ -184,31 +180,50 @@ do { char uda_plugin_fmsg_[STRING_LENGTH]; \
     snprintf(uda_plugin_fmsg_, STRING_LENGTH, FMT, __VA_ARGS__); \
     UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, uda_plugin_fmsg_); } while (0)
 
-//--------------------------------------------------------------------------------------------------------------------
-// Legacy error macros
+// Look up a required argument, raising an error from the current function if it is not given. TYPE names the
+// lookup function: String, Int, LongInt, UnsignedLong, Short, Char or Float for find<TYPE>Value(), and Int, Float or
+// Double for find<TYPE>Array(), which also sets n<VARIABLE> to the array length. For example:
 //
-// By default these record into library-global error state, which may not be the instance the server reads (e.g. on
-// macOS or Windows where each library has its own copy); the server then reports a fallback error carrying only the
-// return code. Defining UDA_PLUGIN_INTERFACE_VAR (the name of the IDAM_PLUGIN_INTERFACE* in scope) before including
-// this header routes them, and the FIND_REQUIRED_* macros, through that interface instead.
+//     const char* path = nullptr;
+//     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, path, String);
+#define UDA_PLUGIN_FIND_REQUIRED_VALUE(PLUGIN_INTERFACE, NAME_VALUE_LIST, VARIABLE, TYPE) \
+do { if (!find##TYPE##Value(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))) { \
+    UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, "Required argument '" QUOTE(VARIABLE) "' not given"); \
+} } while (0)
+
+#define UDA_PLUGIN_FIND_REQUIRED_ARRAY(PLUGIN_INTERFACE, NAME_VALUE_LIST, VARIABLE, TYPE) \
+do { if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(VARIABLE))) { \
+    UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, "Required argument '" QUOTE(VARIABLE) "' not given"); \
+} } while (0)
+
+//--------------------------------------------------------------------------------------------------------------------
+// Legacy error macros, kept for existing plugins: new code should use the UDA_PLUGIN_* macros above.
+//
+// These don't name the plugin interface, so by default they record into library-global error state, which may not
+// be the instance the server reads (e.g. on macOS or Windows where each library has its own copy); the server then
+// reports a fallback error carrying only the return code. As a migration aid, defining UDA_PLUGIN_INTERFACE_VAR (the
+// name of the IDAM_PLUGIN_INTERFACE* in scope) before including this header routes them, and the FIND_REQUIRED_*
+// macros, through that interface instead.
+//
+// Each is a plain { } block, as it always has been, so existing uses with or without a trailing semicolon compile.
 
 #ifdef UDA_PLUGIN_INTERFACE_VAR
 
-#define RAISE_PLUGIN_ERROR_AND_EXIT(MSG, plugin_interface_ptr) UDA_PLUGIN_RAISE_ERROR(plugin_interface_ptr, MSG)
-#define RAISE_PLUGIN_ERROR(MSG) UDA_PLUGIN_RAISE_ERROR(UDA_PLUGIN_INTERFACE_VAR, MSG)
+#define RAISE_PLUGIN_ERROR_AND_EXIT(MSG, plugin_interface_ptr) { UDA_PLUGIN_RAISE_ERROR(plugin_interface_ptr, MSG); }
+#define RAISE_PLUGIN_ERROR(MSG) { UDA_PLUGIN_RAISE_ERROR(UDA_PLUGIN_INTERFACE_VAR, MSG); }
 #define RAISE_PLUGIN_ERROR_F(MSG, FMT, ...) \
-do { UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
+{ UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
     udaPluginAddError(UDA_PLUGIN_INTERFACE_VAR, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-    return 999; } while (0)
+    return 999; }
 #define RAISE_PLUGIN_ERROR_AND_EXIT_F(plugin_interface_ptr, MSG, FMT, ...) \
-do { UDA_PLUGIN_LOG(plugin_interface_ptr, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
+{ UDA_PLUGIN_LOG(plugin_interface_ptr, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
     udaPluginAddError(plugin_interface_ptr, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-    return 999; } while (0)
+    return 999; }
 #define RAISE_PLUGIN_ERROR_EX(MSG, CODE) \
-UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, "%s", MSG); \
-udaPluginAddError(UDA_PLUGIN_INTERFACE_VAR, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-CODE; \
-return 999;
+{ UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, "%s", MSG); \
+    udaPluginAddError(UDA_PLUGIN_INTERFACE_VAR, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
+    CODE; \
+    return 999; }
 
 #else
 
@@ -239,11 +254,11 @@ concatUdaError(&plugin_interface_ptr->error_stack); \
 return UNIQUE_VAR(err); }
 
 #define RAISE_PLUGIN_ERROR_EX(MSG, CODE) \
-int UNIQUE_VAR(err) = 999; \
+{ int UNIQUE_VAR(err) = 999; \
 UDA_LOG(UDA_LOG_ERROR, "%s", MSG); \
 addIdamError(UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), MSG); \
 CODE; \
-return UNIQUE_VAR(err);
+return UNIQUE_VAR(err); }
 
 #endif // UDA_PLUGIN_INTERFACE_VAR
 

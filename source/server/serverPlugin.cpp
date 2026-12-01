@@ -49,17 +49,19 @@ void resetPlugins(const PLUGINLIST* plugin_list)
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
+    // On the heap: the interface holds a whole error stack (tens of kB)
     auto idam_plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
     for (int i = 0; i < plugin_list->count; i++) {
         const PLUGIN_DATA* plugin = &plugin_list->plugin[i];
-        if (plugin->pluginHandle != nullptr && plugin->idamPlugin != nullptr
-                && plugin->interfaceVersion <= UDA_PLUGIN_INTERFACE_VERSION) {
-            udaInitHostPluginInterface(idam_plugin_interface.get(), plugin);
+        // Only plugins that are loaded and that udaInvokePlugin() will accept, so a reset records no errors
+        bool callable = plugin->pluginHandle != nullptr && plugin->idamPlugin != nullptr
+                        && udaNegotiatePluginInterfaceVersion(plugin, UDA_PLUGIN_INTERFACE_VERSION) != 0;
+        if (callable) {
+            udaInitHostPluginInterface(idam_plugin_interface.get());
             idam_plugin_interface->housekeeping = 1;            // Force a full reset
             idam_plugin_interface->request_data = &request_block;
             idam_plugin_interface->pluginList = plugin_list;
-            plugin->idamPlugin(idam_plugin_interface.get());    // Call the housekeeping method
-            udaCollectPluginErrors(idam_plugin_interface.get());
+            udaInvokePlugin(idam_plugin_interface.get(), plugin);   // Call the housekeeping method
         }
     }
 }
@@ -412,19 +414,13 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "Creating plugin interface\n");
 
-    // Check the Interface Compliance
-
-    if ((err = udaCheckPluginInterfaceVersion(&plugin_list->plugin[plugin_id])) != 0) {
-        return err;
-    }
-
     USERDEFINEDTYPELIST userdefinedtypelist;
     initUserDefinedTypeList(&userdefinedtypelist);
 
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    udaInitHostPluginInterface(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = client_block;
@@ -449,8 +445,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "entering the provenance plugin\n");
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
-    udaCollectPluginErrors(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     UDA_LOG(UDA_LOG_DEBUG, "returned from the provenance plugin\n");
 
@@ -554,12 +549,6 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     int err, rc;
     IDAM_PLUGIN_INTERFACE idam_plugin_interface;
 
-    // Check the Interface Compliance
-
-    if ((err = udaCheckPluginInterfaceVersion(&plugin_list->plugin[plugin_id])) != 0) {
-        return err;
-    }
-
     DATA_BLOCK data_block;
     initDataBlock(&data_block);
     data_block.signal_rec = signal_rec;
@@ -570,7 +559,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    udaInitHostPluginInterface(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;
@@ -593,8 +582,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
 
     // Call the plugin (Error handling is managed within)
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
-    udaCollectPluginErrors(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     // Reset Redirected Output
 

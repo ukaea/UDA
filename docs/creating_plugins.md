@@ -66,12 +66,17 @@ int arg1;
 bool found = FIND_INT_VALUE(nvl, arg1);
 ```
 
-If the function argument is required you can use another helper macro which will set an error message
-and return from the function with a non-zero value, if the argument is not found:
+If the function argument is required you can use another helper macro which will record an error on the plugin
+interface and return from the function with a non-zero value, if the argument is not found. The last argument names
+the lookup function (`Int` for `findIntValue()`, `String` for `findStringValue()`, ...):
 
 ```c
 int arg1;
-FIND_REQUIRED_INT_VALUE(nvl, arg1);
+UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, nvl, arg1, Int);
+
+double* values = NULL;
+size_t nvalues = 0;     // set to the array length
+UDA_PLUGIN_FIND_REQUIRED_ARRAY(plugin_interface, nvl, values, Double);
 ```
 
 ## Reporting errors
@@ -96,9 +101,10 @@ Records are kept in insertion order (at most `UDA_MAX_ERRORS`). The first record
 becomes the error code and message the client sees. If a plugin returns non-zero without recording anything, the
 server still reports the failure with the returned code and a generic message.
 
-The older `RAISE_PLUGIN_ERROR` / `FIND_REQUIRED_*` macros do not take the interface. To route them through it,
-define the name of the interface variable before including the UDA headers. The compiler then reports every
-function that uses them without an interface in scope:
+The older `RAISE_PLUGIN_ERROR` / `FIND_REQUIRED_*` macros do not take the interface, so by default the server
+may never see their errors. New code should use the `UDA_PLUGIN_*` macros above. To migrate an existing plugin
+gradually, define the name of the interface variable before including the UDA headers: the older macros then record
+through it, and the compiler reports every function that uses them without an interface in scope:
 
 ```c
 #define UDA_PLUGIN_INTERFACE_VAR plugin_interface
@@ -168,8 +174,9 @@ level, and never to stdout/stderr (which may be the client connection under xine
 UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Reading %s\n", path);
 ```
 
-The level check happens before formatting, so disabled debug logging costs little. Under a host that only
-provides interface version 1 plugin logging is a no-op.
+The level check happens before formatting, so disabled debug logging costs little. The server writes each message
+in the same layout as its own log lines (time, source file and line), prefixed with the plugin's name. Under a host
+that only provides interface version 1 plugin logging is a no-op.
 
 ## Interface versions
 
@@ -180,6 +187,7 @@ plugin is registered for (configuration column 6, see below) and the highest ver
 understands:
 
 ```c
+// THISPLUGIN_MAX_INTERFACE_VERSION is defined in the plugin's header as UDA_PLUGIN_REGISTERED_INTERFACE_VERSION
 if (plugin_interface->interfaceVersion > THISPLUGIN_MAX_INTERFACE_VERSION) {
     UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Plugin Interface Version Unknown to this plugin");
 }
@@ -205,9 +213,11 @@ Where:
 - `TYPE`: the type of the plugin — should be `function` for the plugins defined here.
 - `ENTRY_FUNC`: the name of the plugin entry function.
 - `LIBRARY`: the file name of the compile shared library, including extension.
-- `INTERFACE_VERSION`: the highest plugin interface version the plugin binary supports (1 if empty). It must match
-  the plugin's `THISPLUGIN_MAX_INTERFACE_VERSION`, so deploy configuration files and rebuilt plugins together. When
-  building with the `uda_plugin()` CMake macro, set it with the `INTERFACE_VERSION` argument (default 1).
+- `INTERFACE_VERSION`: the highest plugin interface version the plugin binary supports (1 if empty), so deploy
+  configuration files and rebuilt plugins together. When building with the `uda_plugin()` CMake macro, set it with
+  the `INTERFACE_VERSION` argument (default 1): the same value is written to the configuration file and given to the
+  plugin's code as `UDA_PLUGIN_REGISTERED_INTERFACE_VERSION`, so the two always agree. A plugin built another way
+  must keep its configuration line in step with the version its code checks for.
 - `DESC`: a short description of the plugin which is used by UDA when listing the plugins available. 
 
 Note:

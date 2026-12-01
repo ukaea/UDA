@@ -454,16 +454,16 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             stride = (int)(maybe_stride.init ? maybe_stride.value : 1);
 
             if (stride == 0) {
-                UDA_DIAG_THROW_ERROR(diag, 999, "stride must not be zero")
+                UDA_DIAG_THROW_ERROR(diag, 999, "stride must not be zero");
             }
             if (end > dim->dim_n) {
                 end = dim->dim_n;
             }
             if (start < 0 || start >= dim->dim_n) {
-                UDA_DIAG_THROW_ERROR(diag, 999, "start is outside the dimension")
+                UDA_DIAG_THROW_ERROR(diag, 999, "start is outside the dimension");
             }
             if (start > end) {
-                UDA_DIAG_THROW_ERROR(diag, 999, "start must be before end")
+                UDA_DIAG_THROW_ERROR(diag, 999, "start must be before end");
             }
             reshape = 1;
             // Elements visited by apply_sub_setting's loop over [start, end) in steps of |stride| (rounded up)

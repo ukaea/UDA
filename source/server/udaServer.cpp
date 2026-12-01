@@ -178,25 +178,11 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
                unsigned int* total_datablock_size)
 {
     //----------------------------------------------------------------------------
-    // Gather Server Error State
+    // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
 
-    // Update Server State with Error Stack
-    concatUdaError(&server_block->idamerrorstack);
-    closeUdaError();
+    udaMoveErrorsToServerBlock(server_block, trap1Err);
 
     int err = 0;
-
-    // A failed request must always carry an error record: the header and the decision to skip the data payload
-    // below are both driven from this single error state
-    if (udaEnsureErrorRecorded(&server_block->idamerrorstack, trap1Err, __func__)) {
-        UDA_LOG(UDA_LOG_WARN, "Request failed with error %d but no error was recorded: adding fallback error\n",
-                trap1Err);
-    }
-
-    if (server_block->idamerrorstack.nerrors > 0) {
-        server_block->error = server_block->idamerrorstack.idamerror[0].code;
-        strcpy(server_block->msg, server_block->idamerrorstack.idamerror[0].msg);
-    }
 
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?

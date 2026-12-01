@@ -205,6 +205,10 @@ jobs:
           source /opt/intel/oneapi/setvars.sh
           ctest --test-dir build-intel/test/landlock --output-on-failure --no-tests=error
 
+      - name: Test plugin link guard
+        if: matrix.os != 'windows-latest'
+        run: ctest --test-dir build/test -R plugin_link_guard --output-on-failure --no-tests=error
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error

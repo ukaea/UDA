@@ -1040,7 +1040,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         initDataBlock(data_block);
 
         auto plugin_list = plugins_.as_plugin_list();
-        udaInitHostPluginInterface(&plugin_interface, nullptr);
+        udaInitHostPluginInterface(&plugin_interface);
         plugin_interface.pluginVersion = 0;
         plugin_interface.sqlConnectionType = 0;
         plugin_interface.data_block = data_block;
@@ -1092,12 +1092,6 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_request, metadata_block_.data_source.format);
 
-                // Reject incompatible registrations before invoking any plugin code
-                if (int version_err = udaCheckPluginInterfaceVersion(&maybe_plugin.get())) {
-                    return version_err;
-                }
-                udaSetPluginInterfaceTarget(&plugin_interface, &maybe_plugin.get());
-
 #ifndef FATCLIENT
                 // Redirect Output to temporary file if no file handles passed
                 int reset = 0;
@@ -1108,8 +1102,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
 #endif
 
                 // Call the plugin
-                int err = maybe_plugin.get().idamPlugin(&plugin_interface);
-                udaCollectPluginErrors(&plugin_interface);
+                int err = udaInvokePlugin(&plugin_interface, &maybe_plugin.get());
 
 #ifndef FATCLIENT
                 // Reset Redirected Output

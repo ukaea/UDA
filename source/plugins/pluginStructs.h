@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include <clientserver/udaStructs.h>
+#include <clientserver/udaDiagnostics.h>
 #include <structures/genStructs.h>
 #include <clientserver/export.h>
 
@@ -26,14 +27,6 @@ typedef struct PluginList PLUGINLIST;
 // Highest plugin interface version supported by this host. Version 2 appends the host logging fields below.
 #define UDA_PLUGIN_INTERFACE_VERSION 2
 
-/**
- * Host-owned logging sink (interface version 2).
- *
- * Called synchronously. The message is fully formatted (no trailing newline is required) and, like context, is
- * only valid for the duration of the call: plugins must not retain either pointer. level is a LOG_LEVEL value.
- */
-typedef void (*UDA_PLUGIN_LOG_FUNCTION)(void* context, int level, const char* file, int line, const char* message);
-
 typedef struct IdamPluginInterface {    // Standard Plugin interface
     unsigned short interfaceVersion;    // Interface Version
     unsigned short pluginVersion;       // Plugin Version
@@ -55,8 +48,10 @@ typedef struct IdamPluginInterface {    // Standard Plugin interface
     const PLUGINLIST* pluginList;       // List of data readers, filters, models, and servers
     UDA_ERROR_STACK error_stack;
     // ---- Interface version 2: only read these when interfaceVersion >= 2 ----
-    UDA_PLUGIN_LOG_FUNCTION log_function;   // Host logging sink; NULL => plugin logging is a no-op
-    void* log_context;                      // Host-owned context passed to log_function; valid for this call only
+    // Host logging sink, called synchronously with a fully formatted message (no trailing newline is required).
+    // The message and log_context are only valid for the duration of the call: plugins must not retain them.
+    UDA_LOG_SINK_FUNCTION log_function;     // NULL => plugin logging is a no-op
+    void* log_context;                      // Host-owned context passed to log_function
     int log_level;                          // Host's current minimum LOG_LEVEL, so plugins can skip formatting
 } IDAM_PLUGIN_INTERFACE;
 
@@ -92,6 +87,21 @@ struct PluginList {
     int mcount;             // malloc count allocated
     PLUGIN_DATA* plugin;
 };
+
+/**
+ * The interface version to give a plugin: its registered version, capped at caller_version (the version the caller
+ * itself was given; UDA_PLUGIN_INTERFACE_VERSION for the server). A registered version of 0 means 1.
+ *
+ * @return the negotiated version, or 0 if the plugin needs a newer interface than this host supports
+ */
+static inline unsigned short udaNegotiatePluginInterfaceVersion(const PLUGIN_DATA* plugin, int caller_version)
+{
+    int registered = plugin->interfaceVersion > 0 ? plugin->interfaceVersion : 1;
+    if (registered > UDA_PLUGIN_INTERFACE_VERSION) {
+        return 0;
+    }
+    return (unsigned short)(registered < caller_version ? registered : caller_version);
+}
 
 #ifdef __cplusplus
 }
