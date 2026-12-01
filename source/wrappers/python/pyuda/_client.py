@@ -191,7 +191,7 @@ class Client(with_metaclass(ClientMeta, object)):
 
         Raise returns the usual data objects and raises BatchError on an item failure.
         Collect returns a BatchItem per input, with data and requested metadata or an error.
-        Metadata for multiple results requires a server with per-request batch support.
+        Collect and metadata for multiple results require protocol version 11 or newer.
         """
         if errors not in ("raise", "collect"):
             raise ValueError("errors must be 'raise' or 'collect'")

@@ -40,7 +40,8 @@ typedef struct UdaBatchItem {
 
 // Items follow input order. A zero return indicates a complete reply, including
 // an all-failed collect reply. On error, all item handles are -1 and the optional
-// failure output describes the error. Per-result metadata requires a batch-capable server.
+// failure output describes the error. Collect and per-result batch metadata require
+// protocol version 11 or newer.
 LIBRARY_API int idamGetBatchAPIEx(const char** signals, const char** sources, int count,
                                 UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure);
 LIBRARY_API int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int count,

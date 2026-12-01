@@ -125,7 +125,7 @@ class Result;
 class Signal;
 class Client;
 
-enum class BatchErrorPolicy { Raise, Collect };
+enum class BatchErrorPolicy { Raise, Collect };  // Collect requires protocol version 11 or newer.
 
 struct BatchError {
     size_t index;

@@ -856,9 +856,11 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, bool collect, 
         if (batch) {
             extended_batch = environment->protocol_version >= UDA_BATCH_PROTOCOL_VERSION &&
                              environment->server_version >= UDA_BATCH_PROTOCOL_VERSION;
-            if (!extended_batch && request_block->num_requests > 1) {
+            if (!extended_batch && (collect || request_block->num_requests > 1)) {
                 err = UDA_BATCH_UNSUPPORTED;
-                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server does not support per-request batch results");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
+                             collect ? "Batch collection requires UDA protocol version 11 or newer"
+                                     : "Server does not support per-request batch results");
                 serverside = 1;  // The connection is ready for single requests.
                 break;
             }

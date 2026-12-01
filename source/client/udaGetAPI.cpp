@@ -29,6 +29,7 @@
 
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #ifdef MEMDEBUG
@@ -438,6 +439,9 @@ static void initBatchResults(UDA_BATCH_ITEM* items, int count, UDA_BATCH_ERROR* 
 
 struct BatchHandles {
     explicit BatchHandles(size_t count) : values(count, -1) {}
+    BatchHandles(const BatchHandles&) = delete;
+    BatchHandles& operator=(const BatchHandles&) = delete;
+
     ~BatchHandles()
     {
         for (int handle : values) {
@@ -450,37 +454,6 @@ struct BatchHandles {
 };
 
 #ifndef FATCLIENT
-static void releaseBatchHandles(UDA_BATCH_ITEM* items, int count)
-{
-    for (int i = 0; i < count; ++i) {
-        if (items[i].handle >= 0) {
-            udaFree(items[i].handle);
-            items[i].handle = -1;
-        }
-    }
-}
-
-static int takeBatchResult(int index, int& handle, bool collect, UDA_BATCH_ITEM& item, UDA_BATCH_ERROR* failure)
-{
-    if (handle < 0) {
-        return publishBatchError(batchError(-1, ERROR_CONDITION_UNKNOWN, "Batch result did not contain a handle"), failure);
-    }
-    const int code = getIdamErrorCode(handle);
-    if (code != 0) {
-        auto error = batchError(index, code, getIdamErrorMsg(handle));
-        udaFree(handle);
-        handle = -1;
-        if (!collect) {
-            return publishBatchError(error, failure);
-        }
-        item.error = error;
-    } else {
-        item.handle = handle;
-        handle = -1;
-    }
-    return 0;
-}
-
 static int getBatch(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
                     UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure)
 {
@@ -498,6 +471,7 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
     }
 
     const bool collect = policy == UDA_BATCH_COLLECT;
+    std::vector<UDA_BATCH_ERROR> item_errors;
     std::vector<int> input_indices;
     input_indices.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -520,7 +494,7 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
             if (!collect) {
                 return publishBatchError(error, failure);
             }
-            items[i].error = error;
+            item_errors.push_back(error);
             stack->nerrors = 0;
             continue;
         }
@@ -528,45 +502,52 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
         input_indices.push_back(i);
     }
 
-    if (input_indices.empty()) {
-        return 0;
-    }
     BatchHandles handles(input_indices.size());
     int failed_index = -1;
-    int rc = idamClientBatch(&request_block, handles.values.data(), collect, &failed_index);
-    if (rc == -UDA_BATCH_UNSUPPORTED && failed_index < 0 && !client_flags->get_meta) {
-        // The server has completed the handshake. No batch has been sent.
-        for (size_t i = 0; i < input_indices.size(); ++i) {
-            REQUEST_BLOCK single{1, &request_block.requests[i]};
-            const int index = input_indices[i];
-            rc = idamClientBatch(&single, &handles.values[i], collect, &failed_index);
-            if (rc != 0) {
-                auto error = batchExchangeError(failed_index == 0 ? index : -1, rc);
-                if (!collect || error.index < 0) {
-                    releaseBatchHandles(items, count);
-                    return publishBatchError(error, failure);
-                }
-                items[index].error = error;
-            } else if ((rc = takeBatchResult(index, handles.values[i], collect, items[index], failure)) != 0) {
-                releaseBatchHandles(items, count);
-                return rc;
-            }
-        }
-        getUdaServerErrorStack()->nerrors = 0;
-        return 0;
+    int rc = 0;
+    if (!input_indices.empty()) {
+        rc = idamClientBatch(&request_block, handles.values.data(), collect, &failed_index);
     }
-
-    if (rc != 0) {
+    // An older server can handle strict, data-only batches as individual GETs.
+    const bool use_single_gets = !collect && rc == -UDA_BATCH_UNSUPPORTED &&
+                                 failed_index < 0 && !client_flags->get_meta;
+    if (rc != 0 && !use_single_gets) {
         const int index = failed_index >= 0 ? input_indices[failed_index] : -1;
         return publishBatchError(batchExchangeError(index, rc), failure);
     }
-    for (size_t i = 0; i < handles.values.size(); ++i) {
+
+    for (size_t i = 0; i < input_indices.size(); ++i) {
         const int index = input_indices[i];
-        rc = takeBatchResult(index, handles.values[i], collect, items[index], failure);
-        if (rc != 0) {
-            releaseBatchHandles(items, count);
-            return rc;
+        int& handle = handles.values[i];
+        if (use_single_gets) {
+            REQUEST_BLOCK single{1, &request_block.requests[i]};
+            rc = idamClientBatch(&single, &handle, false, &failed_index);
+            if (rc != 0) {
+                return publishBatchError(batchExchangeError(failed_index == 0 ? index : -1, rc), failure);
+            }
         }
+
+        if (handle < 0) {
+            return publishBatchError(batchError(-1, ERROR_CONDITION_UNKNOWN,
+                                                "Batch result did not contain a handle"), failure);
+        }
+        const int code = getIdamErrorCode(handle);
+        if (code == 0) {
+            continue;
+        }
+        auto error = batchError(index, code, getIdamErrorMsg(handle));
+        if (!collect) {
+            return publishBatchError(error, failure);
+        }
+        item_errors.push_back(error);
+        udaFree(std::exchange(handle, -1));
+    }
+
+    for (const auto& error : item_errors) {
+        items[error.index].error = error;
+    }
+    for (size_t i = 0; i < input_indices.size(); ++i) {
+        items[input_indices[i]].handle = std::exchange(handles.values[i], -1);
     }
     return 0;
 }
@@ -598,7 +579,6 @@ int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int co
     try {
         return getBatch(signals, sources, count, policy, items, failure);
     } catch (const std::bad_alloc&) {
-        releaseBatchHandles(items, count);
         return publishBatchError(batchError(-1, ERROR_ALLOCATING_HEAP, "Unable to allocate batch results"), failure);
     }
 }
