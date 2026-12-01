@@ -446,17 +446,35 @@ TEST_CASE("authenticate requires claim policy or explicit opt-out", "[oidc_verif
             AuthErrorCode::ConfigInvalid);
     }
 
-    SECTION("UDA_SERVER_OIDC_POLICY=none bypasses the check") {
-        EnvGuard policy("UDA_SERVER_OIDC_POLICY", "none");
+    SECTION("policy none bypasses the check") {
         OidcConfig cfg;
+        cfg.policy_none     = true;
         cfg.issuer          = "https://test-issuer.example.com";
         cfg.jwks_uri        = "https://test.example/jwks";
         cfg.allowed_algs    = {"RS256"};
         cfg.verify_issuer   = true;
         cfg.verify_audience = false;
         cfg.clock_skew_seconds = 5;
-        // With POLICY=none, the check is bypassed — token passes (assuming valid sig/exp/iss)
+        // With policy none, the check is bypassed — token passes (assuming valid sig/exp/iss)
         REQUIRE_NOTHROW( authenticate(token, cfg, fetch) );
+    }
+
+    SECTION("UDA_SERVER_OIDC_POLICY=none sets policy none for the environment provider") {
+        EnvGuard policy("UDA_SERVER_OIDC_POLICY", "none");
+        REQUIRE( OidcConfig::from_env().policy_none );
+    }
+
+    SECTION("the environment variable does not apply to a config built any other way") {
+        // A provider from the TOML file says its own policy; the variable is not a
+        // process-wide override that could quietly relax it.
+        EnvGuard policy("UDA_SERVER_OIDC_POLICY", "none");
+        OidcConfig cfg;
+        cfg.issuer          = "https://test-issuer.example.com";
+        cfg.jwks_uri        = "https://test.example/jwks";
+        cfg.verify_audience = false;
+        require_auth_error(
+            [&]{ authenticate(token, cfg, fetch); },
+            AuthErrorCode::ConfigInvalid);
     }
 }
 
@@ -682,9 +700,7 @@ TEST_CASE("authenticate exposes array claim as JSON string, not literal 'array'"
     REQUIRE_NOTHROW( payload = authenticate(token, cfg, fetch) );
 
     REQUIRE( payload.count("roles") == 1 );
-    const std::string roles_val = payload.at("roles");
-    REQUIRE( roles_val != "array" );
-    const auto roles_json = json::parse(roles_val);
+    const auto& roles_json = payload.at("roles");
     REQUIRE( roles_json.is_array() );
     REQUIRE( roles_json.size() == 2 );
 }

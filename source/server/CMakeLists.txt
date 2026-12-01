@@ -74,10 +74,13 @@ add_library( server-objects OBJECT
 )
 target_include_directories( server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_CURRENT_SOURCE_DIR} )
 target_compile_definitions( server-objects PRIVATE SERVERBUILD )
-target_link_libraries( server-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2 )
+# The verified claims are nlohmann::json (authentication/claims.h) in every build: the
+# plugin interface carries them whether or not this server validates tokens.
+target_link_libraries( server-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2
+  nlohmann_json::nlohmann_json )
 if( ENABLE_OIDC_AUTH )
-  # handshake_auth.cpp and udaServer.cpp reach the auth headers, which use both.
-  target_link_libraries( server-objects PRIVATE nlohmann_json::nlohmann_json jwt-cpp::jwt-cpp )
+  # handshake_auth.cpp and udaServer.cpp reach the auth headers, which use jwt-cpp.
+  target_link_libraries( server-objects PRIVATE jwt-cpp::jwt-cpp )
 endif()
 
 add_library( fatserver-objects OBJECT
@@ -87,9 +90,10 @@ add_library( fatserver-objects OBJECT
 )
 target_include_directories( fatserver-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_CURRENT_SOURCE_DIR} )
 target_compile_definitions( fatserver-objects PRIVATE SERVERBUILD )
-target_link_libraries( fatserver-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2 )
+target_link_libraries( fatserver-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2
+  nlohmann_json::nlohmann_json )
 if( ENABLE_OIDC_AUTH )
-  target_link_libraries( fatserver-objects PRIVATE nlohmann_json::nlohmann_json jwt-cpp::jwt-cpp )
+  target_link_libraries( fatserver-objects PRIVATE jwt-cpp::jwt-cpp )
 endif()
 
 target_compile_definitions( fatserver-objects PRIVATE -DFATCLIENT )

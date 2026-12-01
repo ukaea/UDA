@@ -1,21 +1,16 @@
 #pragma once
 
 #include "auth_error.h"
+#include "claims.h"
 #include "http_client.h"
 #include "jwks_cache.h"
 #include "oidc_config.h"
 
 #include <functional>
 #include <string>
-#include <unordered_map>
 
 namespace uda {
 namespace authentication {
-
-// Decoded JWT payload as a flat string map.
-// Nested JSON claims (e.g. realm_access) are preserved as JSON-encoded strings
-// and can be traversed by ClaimPolicy using dot-separated paths.
-using PayloadType = std::unordered_map<std::string, std::string>;
 
 // HTTP GET function: given a URL, returns the response body or throws on failure.
 // The default implementation uses cURL, enforces HTTPS, and sets timeouts.
@@ -41,7 +36,22 @@ PayloadType authenticate(const std::string& token,
                          const HttpFetcher& fetcher,
                          JwksCache& cache);
 
-// Convenience wrapper: reads OidcConfig from environment and uses cURL.
+// Choose the provider that must verify `token`.
+//
+// With one provider there is no choice to make: it is returned without looking at the token,
+// which keeps a single-provider server exactly as strict, or as lenient, as it is configured
+// to be. With several, the token's issuer (`iss`, read before verification) must exactly equal
+// one provider's configured issuer, and that provider is returned. The token is then verified
+// against that provider's keys, audience and claim policy, so an unverified `iss` only ever
+// chooses between issuers the operator already trusts. Nothing is fetched from a URL the
+// token supplies.
+//
+// Throws AuthError(TokenInvalid) for a token that cannot be decoded, and
+// AuthError(TokenBadIssuer) for one with no issuer or an issuer that is not configured.
+const OidcConfig& select_provider(const AuthConfig& config, const std::string& token);
+
+// Convenience wrapper: loads the server's auth configuration (AuthConfig::load), selects the
+// provider for this token, and verifies it with cURL. This is the path the server takes.
 PayloadType authenticate(const std::string& token);
 
 } // namespace authentication

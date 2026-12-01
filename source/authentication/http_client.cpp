@@ -2,6 +2,7 @@
 #include "auth_error.h"
 
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -21,11 +22,55 @@ void ensure_curl_initialized()
     std::call_once(flag, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
-size_t write_callback(void* contents, size_t size, size_t count, std::string* output)
+// No response UDA asks for (discovery documents, JWKS, policy decisions) comes anywhere
+// near this. It bounds what a misbehaving endpoint can make the server buffer.
+constexpr std::size_t MAX_RESPONSE_BYTES = 4u * 1024u * 1024u;
+
+struct ResponseSink {
+    std::string body;
+    bool        too_large = false;
+    bool        out_of_memory = false;
+};
+
+// Called from inside libcurl, which is C: an exception must not unwind through it. Any
+// failure is reported by returning a short count, which makes curl abort the transfer with
+// CURLE_WRITE_ERROR; the reason is kept in the sink for the error message.
+size_t write_callback(void* contents, size_t size, size_t count, void* userdata) noexcept
 {
+    auto* sink = static_cast<ResponseSink*>(userdata);
     const size_t total = size * count;
-    output->append(static_cast<char*>(contents), total);
+    if (total > MAX_RESPONSE_BYTES - sink->body.size()) {
+        sink->too_large = true;
+        return 0;
+    }
+    try {
+        sink->body.append(static_cast<const char*>(contents), total);
+    } catch (...) {
+        sink->out_of_memory = true;
+        return 0;
+    }
     return total;
+}
+
+struct CurlEasyDeleter {
+    void operator()(CURL* handle) const noexcept { curl_easy_cleanup(handle); }
+};
+struct CurlSlistDeleter {
+    void operator()(curl_slist* list) const noexcept { curl_slist_free_all(list); }
+};
+using CurlEasyPtr  = std::unique_ptr<CURL, CurlEasyDeleter>;
+using CurlSlistPtr = std::unique_ptr<curl_slist, CurlSlistDeleter>;
+
+// curl_slist_append returns null on failure and leaves the original list intact, so the
+// owning pointer is only replaced on success.
+void append_header(CurlSlistPtr& list, const char* header)
+{
+    curl_slist* extended = curl_slist_append(list.get(), header);
+    if (extended == nullptr) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed, "curl_slist_append() failed");
+    }
+    (void)list.release();
+    list.reset(extended);
 }
 
 } // anonymous namespace
@@ -69,14 +114,17 @@ std::string perform_request(const std::string& url, const std::string* body,
     const char* method    = body ? "POST" : "GET";
 
     ensure_curl_initialized();
-    CURL* handle = curl_easy_init();
+    // Owned from here on: every exit, including an exception, releases the handle and the
+    // header list.
+    const CurlEasyPtr owned_handle{curl_easy_init()};
+    CURL* handle = owned_handle.get();
     if (!handle) {
         throw AuthError(AuthErrorCode::JwksFetchFailed, "curl_easy_init() failed");
     }
 
-    std::string response;
+    ResponseSink response;
     char errbuf[CURL_ERROR_SIZE] = {};
-    curl_slist* headers = nullptr;
+    CurlSlistPtr headers;
 
     curl_easy_setopt(handle, CURLOPT_URL,               url.c_str());
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION,     write_callback);
@@ -102,9 +150,9 @@ std::string perform_request(const std::string& url, const std::string* body,
 #endif
     }
     if (body) {
-        headers = curl_slist_append(headers, "Content-Type: application/json");
-        headers = curl_slist_append(headers, "Accept: application/json");
-        curl_easy_setopt(handle, CURLOPT_HTTPHEADER,    headers);
+        append_header(headers, "Content-Type: application/json");
+        append_header(headers, "Accept: application/json");
+        curl_easy_setopt(handle, CURLOPT_HTTPHEADER,    headers.get());
         curl_easy_setopt(handle, CURLOPT_POSTFIELDS,    body->c_str());
         curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE, static_cast<long>(body->size()));
     }
@@ -113,9 +161,16 @@ std::string perform_request(const std::string& url, const std::string* body,
 
     long http_code = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &http_code);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(handle);
 
+    if (response.too_large) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed,
+            std::string("HTTP ") + method + " '" + redact_url(url) + "' returned more than "
+            + std::to_string(MAX_RESPONSE_BYTES) + " bytes; refusing to buffer it");
+    }
+    if (response.out_of_memory) {
+        throw AuthError(AuthErrorCode::JwksFetchFailed,
+            std::string("HTTP ") + method + " '" + redact_url(url) + "': out of memory buffering the response");
+    }
     if (rc != CURLE_OK) {
         throw AuthError(AuthErrorCode::JwksFetchFailed,
             std::string("HTTP ") + method + " '" + redact_url(url) + "' failed: " +
@@ -129,7 +184,7 @@ std::string perform_request(const std::string& url, const std::string* body,
             std::string("HTTP ") + method + " '" + redact_url(url) + "' returned a redirect (HTTP "
             + std::to_string(http_code) + ")" + (body ? "; redirects are not followed for POST" : ""));
     }
-    return response;
+    return std::move(response.body);
 }
 
 } // anonymous namespace

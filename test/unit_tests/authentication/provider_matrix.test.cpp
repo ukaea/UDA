@@ -108,9 +108,9 @@ TEST_CASE("Keycloak: realm_access.roles preserved as JSON, ClaimPolicy readable"
     CHECK(payload_str_eq(payload, "preferred_username", "alice"));
     CHECK(payload_str_eq(payload, "typ",                "Bearer"));
 
-    // realm_access stored as a JSON-encoded object string — NOT the literal "object".
+    // realm_access is kept as the JSON object it is in the token.
     REQUIRE(payload.count("realm_access") == 1);
-    const json ra = json::parse(payload.at("realm_access"));
+    const json& ra = payload.at("realm_access");
     REQUIRE(ra.is_object());
     REQUIRE(ra.contains("roles"));
     REQUIRE(ra["roles"].is_array());
@@ -123,7 +123,7 @@ TEST_CASE("Keycloak: realm_access.roles preserved as JSON, ClaimPolicy readable"
 
     // resource_access: doubly-nested object preserved.
     REQUIRE(payload.count("resource_access") == 1);
-    const json rac = json::parse(payload.at("resource_access"));
+    const json& rac = payload.at("resource_access");
     REQUIRE(rac.is_object());
     REQUIRE(rac.contains("uda-client"));
     REQUIRE(rac["uda-client"]["roles"].is_array());
@@ -220,12 +220,9 @@ TEST_CASE("SciTokens: wlcg.groups array preserved, scope words accessible", "[pr
     REQUIRE(payload.count("wlcg.ver") == 1);
     CHECK(payload.at("wlcg.ver") == "1.0");
 
-    // wlcg.groups: stored under the literal key "wlcg.groups" as a JSON array string.
-    // Not the literal string "array" — the full JSON-encoded array.
+    // wlcg.groups: stored under the literal key "wlcg.groups" as the JSON array it is.
     REQUIRE(payload.count("wlcg.groups") == 1);
-    const std::string groups_str = payload.at("wlcg.groups");
-    CHECK(groups_str != "array");
-    const json groups = json::parse(groups_str);
+    const json& groups = payload.at("wlcg.groups");
     REQUIRE(groups.is_array());
     REQUIRE(groups.size() == 3);
 
@@ -290,9 +287,9 @@ TEST_CASE("accept: array audience with matching element", "[provider_matrix]")
     PayloadType payload;
     REQUIRE_NOTHROW(payload = authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json), cache));
 
-    // aud stored as a JSON array string (not "array" literal, not the single value).
+    // aud is kept as the JSON array it is in the token.
     REQUIRE(payload.count("aud") == 1);
-    const json aud = json::parse(payload.at("aud"));
+    const json& aud = payload.at("aud");
     REQUIRE(aud.is_array());
     REQUIRE(payload_array_contains(payload, "aud", "uda"));
     REQUIRE(payload_array_contains(payload, "aud", "other-service"));

@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -27,6 +28,13 @@ HttpFetcher never_fetch()
         throw std::runtime_error("HTTP fetcher called unexpectedly in server_auth test: " + url);
     };
 }
+
+// Set an environment variable for the life of a scope.
+struct ScopedEnv {
+    std::string name;
+    ScopedEnv(const char* n, const char* v) : name(n) { setenv(n, v, 1); }
+    ~ScopedEnv() { unsetenv(name.c_str()); }
+};
 
 // Build a minimal CLIENT_BLOCK with sensible defaults for protocol-11 clients.
 CLIENT_BLOCK make_client_block(int version = 11)
@@ -151,6 +159,8 @@ TEST_CASE("check_oidc_client_auth passes gating and fails at token validation wi
     // This test exercises the gating checks passing (v11 client, OIDC mode, bearer type, no null bytes).
     // With no UDA_SERVER_OIDC_* env vars set it will reach authenticate() and fail with
     // ConfigInvalid — which is correct behaviour and confirms the gating didn't reject early.
+    // The connection here is not TLS, so the cleartext opt-in is needed to get that far.
+    ScopedEnv allow("UDA_ALLOW_TOKEN_WITHOUT_TLS", "1");
     const std::string fake_token = "eyJhbGciOiJSUzI1NiJ9.e30.fake";
 
     std::vector<unsigned char> payload(fake_token.begin(), fake_token.end());
@@ -167,3 +177,60 @@ TEST_CASE("check_oidc_client_auth passes gating and fails at token validation wi
     REQUIRE( result.error_code >= 700 );
     REQUIRE( result.error_code <= 712 );
 }
+
+// ---------------------------------------------------------------------------
+// Bearer tokens over a connection without TLS
+
+namespace {
+
+CLIENT_BLOCK bearer_block(std::vector<unsigned char>& storage)
+{
+    const std::string token = "eyJhbGciOiJSUzI1NiJ9.e30.fake";
+    storage.assign(token.begin(), token.end());
+    CLIENT_BLOCK cb = make_client_block(11);
+    cb.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
+    cb.authenticationBlock.payload_length = static_cast<unsigned int>(storage.size());
+    cb.authenticationBlock.payload = storage.data();
+    return cb;
+}
+
+} // namespace
+
+TEST_CASE("a bearer token on a connection without TLS is refused by default", "[server_auth]")
+{
+    unsetenv("UDA_ALLOW_TOKEN_WITHOUT_TLS");
+    ScopedEnv tls_off("UDA_SERVER_TLS_MODE", "off");
+    std::vector<unsigned char> storage;
+    const CLIENT_BLOCK cb = bearer_block(storage);
+
+    // Refused before any configuration is read or any key fetched.
+    const auto result = check_oidc_client_auth(&cb, "OIDC", never_fetch());
+    REQUIRE( result.failed );
+    REQUIRE( result.error_code == UDA_TLS_ERR_CONFIG_INVALID );
+    REQUIRE( result.message.find("not encrypted") != std::string::npos );
+}
+
+TEST_CASE("UDA_ALLOW_TOKEN_WITHOUT_TLS opts in to tokens without TLS", "[server_auth]")
+{
+    ScopedEnv tls_off("UDA_SERVER_TLS_MODE", "off");
+    ScopedEnv allow("UDA_ALLOW_TOKEN_WITHOUT_TLS", "1");
+    std::vector<unsigned char> storage;
+    const CLIENT_BLOCK cb = bearer_block(storage);
+
+    // Past the TLS check; fails later, on the missing provider configuration.
+    const auto result = check_oidc_client_auth(&cb, "OIDC", [](const std::string&) { return "{}"; });
+    REQUIRE( result.failed );
+    REQUIRE( result.error_code != UDA_TLS_ERR_CONFIG_INVALID );
+}
+
+TEST_CASE("an explicit UDA_ALLOW_TOKEN_WITHOUT_TLS=0 keeps the refusal", "[server_auth]")
+{
+    ScopedEnv tls_off("UDA_SERVER_TLS_MODE", "off");
+    ScopedEnv allow("UDA_ALLOW_TOKEN_WITHOUT_TLS", "0");
+    std::vector<unsigned char> storage;
+    const CLIENT_BLOCK cb = bearer_block(storage);
+
+    const auto result = check_oidc_client_auth(&cb, "OIDC", never_fetch());
+    REQUIRE( result.error_code == UDA_TLS_ERR_CONFIG_INVALID );
+}
+

@@ -17,6 +17,7 @@
 //   3  usage or internal error
 
 #include <authentication/auth_error.h>
+#include <authentication/claim_access.h>
 #include <authentication/jwt_validation.h>
 #include <authentication/oidc_config.h>
 
@@ -102,11 +103,13 @@ int main(int argc, char** argv)
     try {
         const PayloadType payload = authenticate(token, cfg, curl_http_fetch);
         if (!quiet) {
-            const auto sub  = payload.find("sub");
-            const auto user = payload.find("preferred_username");
+            const auto text = [&](const char* claim) {
+                const auto value = uda::authentication::resolve_claim(payload, claim);
+                return value ? *value : std::string("-");
+            };
             std::cout << "ACCEPTED"
-                      << " user=" << (user != payload.end() ? user->second : "-")
-                      << " sub="  << (sub  != payload.end() ? sub->second  : "-")
+                      << " user=" << text("preferred_username")
+                      << " sub="  << text("sub")
                       << "\n";
         }
         return 0;

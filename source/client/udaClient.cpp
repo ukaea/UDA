@@ -669,11 +669,11 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN is set\n");
 
             // A bearer token on an unencrypted connection is readable by anything on the
-            // path. UDA does not refuse to send it — local testing against a development
-            // IdP over plain HTTP/TCP is a legitimate workflow — but it says so clearly.
-            // Set UDA_ALLOW_TOKEN_WITHOUT_TLS=1 to silence this once the risk is accepted.
-            // Judge by the mode TLS setup actually resolved (an SSL:// host means mutual
-            // TLS even with UDA_CLIENT_TLS_MODE unset), not by the environment alone.
+            // path, and replayable by anyone who reads it, so it is not sent. Local
+            // development against a plain-TCP server opts in with
+            // UDA_ALLOW_TOKEN_WITHOUT_TLS=1. Judge by the mode TLS setup actually resolved
+            // (an SSL:// host means mutual TLS even with UDA_CLIENT_TLS_MODE unset), not by
+            // the environment alone.
 #  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             const bool cleartext = getUdaClientSSLDisabled();
 #  elif !defined(FATCLIENT)
@@ -681,13 +681,20 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 #  else
             const bool cleartext = false; // no network connection in a fat client
 #  endif
-            if (cleartext
-                && !uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+            if (cleartext) {
+                if (!uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+                    err = UDA_TLS_ERR_CONFIG_INVALID;
+                    const char* msg =
+                        "UDA_AUTH_TOKEN is set but the connection is not encrypted (TLS mode off); "
+                        "the token was not sent. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
+                        "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local development only";
+                    AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
+                    break;
+                }
                 AUTH_LOG(UDA_LOG_WARN,
-                    "Auth: sending a bearer token over an unencrypted connection "
-                    "(TLS mode off) — the token is exposed to anything on the "
-                    "network path. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
-                    "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 to acknowledge this.\n");
+                    "Auth: sending a bearer token over an unencrypted connection because "
+                    "UDA_ALLOW_TOKEN_WITHOUT_TLS is set — do not use this in production\n");
             }
 
             client_block.clientFlags |= CLIENTFLAG_AUTHENTICATE;

@@ -354,8 +354,12 @@ static void connect_tls_connection(SSL_CTX* ctx)
                 ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(g_state.ssl.get()),
                                                    strip_ipv6_brackets(server_hostname).c_str());
             } else {
-                SSL_set_hostflags(g_state.ssl.get(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-                ok = SSL_set1_host(g_state.ssl.get(), server_hostname.c_str());
+                // SSL_set1_host is deprecated in OpenSSL 4.0 and its replacement
+                // (SSL_set1_dnsname) does not exist before 4.0. SSL_set1_host was always a
+                // thin wrapper over the verify param, which is available on every version.
+                X509_VERIFY_PARAM* param = SSL_get0_param(g_state.ssl.get());
+                X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                ok = X509_VERIFY_PARAM_set1_host(param, server_hostname.c_str(), 0);
             }
             if (ok != 1) {
                 throw AuthError(AuthErrorCode::TlsConfigInvalid,

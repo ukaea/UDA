@@ -145,7 +145,7 @@ jobs:
         run: |
           platform_args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            platform_args+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+            platform_args+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)")
           else
             platform_args+=("-DENABLE_LANDLOCK=ON")
           fi
@@ -258,7 +258,7 @@ jobs:
               workspace="$PWD"
               core=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
               args=(
-                "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)"
+                "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)"
                 "-DCMAKE_CXX_FLAGS=-I$(brew --prefix boost)/include"
               )
               for formula in libxml2 openssl@3 fmt; do

@@ -153,6 +153,7 @@ const char* reason_code_str(RefusalReason r) noexcept
         case RefusalReason::OidcConfigInvalid:        return "OIDC_CONFIG_INVALID";
         case RefusalReason::OidcDiscoveryFailed:      return "OIDC_DISCOVERY_FAILED";
         case RefusalReason::OidcJwksFetchFailed:      return "OIDC_JWKS_FETCH_FAILED";
+        case RefusalReason::OidcTokenWithoutTls:      return "OIDC_TOKEN_WITHOUT_TLS";
         case RefusalReason::ClientProtocolTooOld:     return "CLIENT_PROTOCOL_TOO_OLD";
         case RefusalReason::ClientBlockMalformed:     return "CLIENT_BLOCK_MALFORMED";
     }

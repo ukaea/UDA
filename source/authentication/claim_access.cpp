@@ -1,7 +1,6 @@
 #include "claim_access.h"
 
 #include <sstream>
-#include <nlohmann/json.hpp>
 
 namespace uda {
 namespace authentication {
@@ -33,22 +32,24 @@ Component parse_component(const std::string& s)
     }
 }
 
-// Apply an index to a JSON value, if one was given. Returns false if it cannot be applied.
-bool apply_index(json& cur, int index)
+// Step into `cur` by one component. Returns nullptr if the step cannot be taken.
+const json* step(const json* cur, const Component& comp)
 {
-    if (index < 0) {
-        return true;
+    if (cur == nullptr || !cur->is_object()) {
+        return nullptr;
     }
-    if (!cur.is_array() || index >= static_cast<int>(cur.size())) {
-        return false;
+    const auto found = cur->find(comp.key);
+    if (found == cur->end()) {
+        return nullptr;
     }
-    cur = cur[static_cast<std::size_t>(index)];
-    return true;
-}
-
-std::string leaf_to_string(const json& j)
-{
-    return j.is_string() ? j.get<std::string>() : j.dump();
+    cur = &*found;
+    if (comp.index < 0) {
+        return cur;
+    }
+    if (!cur->is_array() || static_cast<std::size_t>(comp.index) >= cur->size()) {
+        return nullptr;
+    }
+    return &(*cur)[static_cast<std::size_t>(comp.index)];
 }
 
 } // anonymous namespace
@@ -73,75 +74,53 @@ std::vector<std::string> split_claim_path(const std::string& path)
     return parts;
 }
 
-std::optional<std::string> resolve_claim(const ClaimMap& payload, const std::string& path)
+const json* find_claim(const PayloadType& claims, const std::string& path)
 {
     if (path.empty()) {
-        return std::nullopt;
+        return nullptr;
     }
-
-    const auto parts = split_claim_path(path);
-    const Component first = parse_component(parts[0]);
-
-    const auto it = payload.find(first.key);
-    if (it == payload.end()) {
-        return std::nullopt;
-    }
-
-    // Fast path: a single flat key with no index needs no JSON parsing at all.
-    if (parts.size() == 1 && first.index < 0) {
-        return it->second;
-    }
-
-    json cur;
-    try {
-        cur = json::parse(it->second);
-    } catch (...) {
-        return std::nullopt; // a plain string claim cannot be navigated further
-    }
-
-    if (!apply_index(cur, first.index)) {
-        return std::nullopt;
-    }
-
-    for (std::size_t i = 1; i < parts.size(); ++i) {
-        const Component comp = parse_component(parts[i]);
-        if (!cur.is_object()) {
-            return std::nullopt;
-        }
-        const auto found = cur.find(comp.key);
-        if (found == cur.end()) {
-            return std::nullopt;
-        }
-        cur = *found;
-        if (!apply_index(cur, comp.index)) {
-            return std::nullopt;
+    const json* cur = &claims;
+    for (const auto& part : split_claim_path(path)) {
+        cur = step(cur, parse_component(part));
+        if (cur == nullptr) {
+            return nullptr;
         }
     }
-
-    return leaf_to_string(cur);
+    return cur;
 }
 
-bool claim_contains_element(const std::string& value, const std::string& needle)
+std::string claim_to_string(const json& value)
 {
-    if (!value.empty() && value.front() == '[') {
-        try {
-            const auto arr = json::parse(value);
-            if (arr.is_array()) {
-                for (const auto& elem : arr) {
-                    if (elem.is_string()) {
-                        if (elem.get<std::string>() == needle) return true;
-                    } else if (elem.dump() == needle) {
-                        return true;
-                    }
-                }
-                return false;
+    if (value.is_string()) {
+        return value.get_ref<const std::string&>();
+    }
+    // `replace` rather than throwing: a claim with invalid UTF-8 is still reportable.
+    return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::optional<std::string> resolve_claim(const PayloadType& claims, const std::string& path)
+{
+    const json* value = find_claim(claims, path);
+    if (value == nullptr) {
+        return std::nullopt;
+    }
+    return claim_to_string(*value);
+}
+
+bool claim_contains_element(const json& value, const std::string& needle)
+{
+    if (value.is_array()) {
+        for (const auto& elem : value) {
+            if (elem.is_string() ? elem.get_ref<const std::string&>() == needle
+                                 : claim_to_string(elem) == needle) {
+                return true;
             }
-        } catch (...) {
         }
+        return false;
     }
     // A string claim matches on whole whitespace-delimited tokens, never on substrings:
     // "contains:admin" must not accept "nonadmin" or "/admin-requests".
-    return claim_contains_word(value, needle);
+    return claim_contains_word(claim_to_string(value), needle);
 }
 
 bool claim_contains_word(const std::string& value, const std::string& word)
@@ -156,18 +135,10 @@ bool claim_contains_word(const std::string& value, const std::string& word)
     return false;
 }
 
-bool claim_contains(const ClaimMap& payload, const std::string& path, const std::string& needle)
+bool claim_contains(const PayloadType& claims, const std::string& path, const std::string& needle)
 {
-    const auto value = resolve_claim(payload, path);
-    if (!value) {
-        return false;
-    }
-    // A JSON array claim answers on element membership; anything else is treated as a
-    // space-delimited token list, which is what `scope` and friends actually are.
-    if (!value->empty() && value->front() == '[') {
-        return claim_contains_element(*value, needle);
-    }
-    return claim_contains_word(*value, needle);
+    const json* value = find_claim(claims, path);
+    return value != nullptr && claim_contains_element(*value, needle);
 }
 
 } // namespace authentication

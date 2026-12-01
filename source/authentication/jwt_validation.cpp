@@ -391,18 +391,14 @@ private:
         }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: JWT signature and claims verified\n");
 
-        // String claims are stored as plain strings; arrays, objects and numbers are
-        // JSON-serialised so ClaimPolicy can parse them back.
-        const json payload_json = json::parse(decoded.get_payload());
-        PayloadType payload_map;
-        for (const auto& [key, val] : payload_json.items()) {
-            if (val.is_string()) {
-                payload_map.emplace(key, val.get<std::string>());
-            } else {
-                payload_map.emplace(key, val.dump());
-            }
+        // The claims are the payload exactly as signed, with their JSON types intact.
+        // jwt-cpp has already parsed it into this form; take that rather than parsing the
+        // base64-decoded text a second time.
+        PayloadType claims = decoded.get_payload_json();
+        if (!claims.is_object()) {
+            throw AuthError(AuthErrorCode::TokenInvalid, "Token payload is not a JSON object");
         }
-        return payload_map;
+        return claims;
     }
 
     const OidcConfig& cfg_;
@@ -442,9 +438,7 @@ static PayloadType authenticate_impl(const std::string& token,
     // required_claims. Without at least one, any valid token from the issuer is accepted.
     // Set UDA_SERVER_OIDC_POLICY=none to explicitly opt out (logs a warning).
     if (!cfg.has_claim_policy()) {
-        const char* policy_env = std::getenv("UDA_SERVER_OIDC_POLICY");
-        const bool none_policy = (policy_env != nullptr && std::string(policy_env) == "none");
-        if (!none_policy) {
+        if (!cfg.policy_none) {
             throw AuthError(AuthErrorCode::ConfigInvalid,
                 "OIDC configuration has no claim policy: set UDA_SERVER_OIDC_AUDIENCE (with "
                 "audience verification on) or UDA_SERVER_OIDC_REQUIRED_CLAIMS. "
@@ -452,8 +446,10 @@ static PayloadType authenticate_impl(const std::string& token,
                 "Set UDA_SERVER_OIDC_POLICY=none to explicitly allow any valid token.");
         }
         AUTH_LOG(UDA_LOG_WARN,
-            "Auth: UDA_SERVER_OIDC_POLICY=none — any valid token from the issuer will be "
-            "accepted without audience or claim checks. Not recommended for production.\n");
+            "Auth: claim policy is 'none' for provider '%s' (UDA_SERVER_OIDC_POLICY=none, or "
+            "policy = \"none\" in the auth config) — any valid token from the issuer will be "
+            "accepted without audience or claim checks. Not recommended for production.\n",
+            cfg.name.c_str());
     }
 
     AUTH_LOG(UDA_LOG_DEBUG,
@@ -472,7 +468,7 @@ static PayloadType authenticate_impl(const std::string& token,
             "Auth: applying legacy claim policy: azp must equal client_id '%s'\n",
             cfg.client_id.c_str());
         const auto it = payload.find("azp");
-        if (it == payload.end() || it->second != cfg.client_id) {
+        if (it == payload.end() || !it->is_string() || it->get_ref<const std::string&>() != cfg.client_id) {
             throw AuthError(AuthErrorCode::ClaimPolicyFailed,
                 "Token claim 'azp' does not match configured client_id (legacy policy)");
         }
@@ -517,9 +513,67 @@ PayloadType authenticate(const std::string& token,
     return authenticate_impl(token, cfg, fetcher, cache);
 }
 
+namespace {
+
+// An issuer value from an unverified token, made safe to put in an error message and the
+// audit log: printable ASCII only, and bounded.
+std::string describe_untrusted_issuer(const std::string& iss)
+{
+    constexpr std::size_t max_len = 128;
+    std::string out;
+    for (const char c : iss) {
+        if (out.size() == max_len) {
+            out += "...";
+            break;
+        }
+        out += (c >= 0x20 && c < 0x7f) ? c : '?';
+    }
+    return out;
+}
+
+} // anonymous namespace
+
+const OidcConfig& select_provider(const AuthConfig& config, const std::string& token)
+{
+    if (config.providers.empty()) {
+        throw AuthError(AuthErrorCode::ConfigInvalid,
+            "No OIDC identity provider is configured (" + config.source + ")");
+    }
+    if (config.providers.size() == 1) {
+        return config.providers.front();
+    }
+
+    std::string iss;
+    try {
+        const auto decoded = jwt::decode(token);
+        if (!decoded.has_issuer()) {
+            throw AuthError(AuthErrorCode::TokenBadIssuer,
+                "Token has no issuer (iss) claim; this server trusts " +
+                std::to_string(config.providers.size()) + " identity providers and selects one by issuer");
+        }
+        iss = decoded.get_issuer();
+    } catch (const AuthError&) {
+        throw;
+    } catch (const std::exception& e) {
+        // Not a well-formed JWT, or an iss that is not a string.
+        throw AuthError(AuthErrorCode::TokenInvalid,
+            std::string("Token is not a well-formed JWT: ") + e.what());
+    }
+
+    for (const auto& provider : config.providers) {
+        if (provider.issuer == iss) {
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: token issuer matches provider '%s'\n", provider.name.c_str());
+            return provider;
+        }
+    }
+    throw AuthError(AuthErrorCode::TokenBadIssuer,
+        "Token issuer '" + describe_untrusted_issuer(iss) + "' is not one of this server's trusted identity providers");
+}
+
 PayloadType authenticate(const std::string& token)
 {
-    return authenticate_impl(token, OidcConfig::from_env(), curl_http_fetch, global_jwks_cache());
+    const AuthConfig config = AuthConfig::load();
+    return authenticate_impl(token, select_provider(config, token), curl_http_fetch, global_jwks_cache());
 }
 
 } // namespace authentication

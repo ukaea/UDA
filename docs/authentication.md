@@ -172,9 +172,16 @@ provide it in `UDA_AUTH_TOKEN`.
 
 ### Server configuration reference
 
+The identity provider is described either by the `UDA_SERVER_OIDC_*` variables below,
+which describe exactly one provider, or by an auth config file that can list several (see
+[Trusting more than one identity provider](#trusting-more-than-one-identity-provider)).
+Setting the file together with any per-provider variable is a configuration error, so it
+is never ambiguous which policy is in force.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `UDA_SERVER_AUTHENTICATION` | unset | `OIDC` enables bearer-token authentication |
+| `UDA_SERVER_AUTH_CONFIG` | unset | Path to a TOML auth config file. Replaces the per-provider variables |
 | `UDA_SERVER_OIDC_ISSUER` | — | Issuer URL. Discovery is fetched from `<issuer>/.well-known/openid-configuration` |
 | `UDA_SERVER_OIDC_JWKS_URI` | — | Explicit JWKS endpoint. Set this to skip discovery entirely |
 | `UDA_SERVER_OIDC_AUDIENCE` | — | Required `aud` value. Setting it enables audience verification |
@@ -184,10 +191,10 @@ provide it in `UDA_AUTH_TOKEN`.
 | `UDA_SERVER_OIDC_VERIFY_ISSUER` | `1` | Verify the `iss` claim |
 | `UDA_SERVER_OIDC_VERIFY_AUDIENCE` | `1` when an audience is set | Verify the `aud` claim |
 | `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | `60` | Leeway applied to `exp` and `nbf` |
-| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | JWKS cache lifetime, seconds |
+| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | JWKS cache lifetime, seconds. Applies with the config file too |
 | `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below |
-| `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only |
-| `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Silence the warning about tokens on unencrypted connections |
+| `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
+| `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
 `exp` and `nbf` are always validated when present; there is no option to disable that.
 Clock skew tolerance is configurable, the checks themselves are not.
@@ -209,9 +216,76 @@ The server refuses to start authenticating unless at least one of `UDA_SERVER_OI
 one, any valid token from the issuer would be accepted — including tokens issued for a
 completely different application.
 
-To accept any valid token deliberately, set `UDA_SERVER_OIDC_POLICY=none`. The server
-logs a warning on every connection when this is in effect. It is not suitable for
-production.
+To accept any valid token deliberately, set `UDA_SERVER_OIDC_POLICY=none` (or
+`policy = "none"` for a provider in the config file). The server logs a warning on every
+connection when this is in effect. It is not suitable for production.
+
+### Trusting more than one identity provider
+
+A server can accept tokens from several identity providers: a site Keycloak and a
+collaborating institution's, say. List them in a TOML file and point
+`UDA_SERVER_AUTH_CONFIG` at it:
+
+```toml
+# /etc/uda/auth.toml
+[[oidc.provider]]
+name     = "site"
+issuer   = "https://keycloak.example.org/realms/uda"
+audience = "uda"
+required_claims = ["groups:contains:/uda-users"]
+
+[[oidc.provider]]
+name     = "partner"
+issuer   = "https://login.partner.example"
+audience = "uda"
+required_claims = [
+    "scope:contains_word:uda.read",
+    "azp:equals:uda-portal",
+]
+clock_skew_seconds = 30
+```
+
+```sh
+export UDA_SERVER_AUTHENTICATION=OIDC
+export UDA_SERVER_AUTH_CONFIG=/etc/uda/auth.toml
+```
+
+Each provider takes these keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `issuer` | required | Issuer URL; must equal the tokens' `iss` exactly |
+| `name` | the issuer | Label used in the server log |
+| `audience` | — | Required `aud` value. Setting it enables audience verification |
+| `required_claims` | — | Claim policy: an array with one rule per element, or one semicolon-separated string |
+| `jwks_uri` | — | Explicit JWKS endpoint; skips discovery |
+| `allowed_algs` | `["RS256"]` | Accepted signing algorithms |
+| `verify_issuer` | `true` | May be `false` only when there is a single provider |
+| `verify_audience` | `true` when an audience is set | Verify the `aud` claim |
+| `clock_skew_seconds` | `60` | Leeway applied to `exp` and `nbf`, 0–3600 |
+| `policy` | `"required"` | `"none"` accepts any valid token from this issuer. Testing only |
+
+How a token is matched to a provider:
+
+- With **one** provider, nothing changes: the token is verified against it, exactly as
+  with the environment variables.
+- With **several**, the token's `iss` is read before verification and must exactly equal
+  one provider's `issuer` (a trailing slash is a different issuer). The token is then
+  verified against that provider alone: its keys, audience, lifetime and claim policy. An
+  unverified `iss` only chooses among issuers you have configured; a token claiming one
+  issuer but signed by another's key is refused. Discovery and keys are only ever fetched
+  from configured URLs, never from a URL the token supplies.
+- A token whose issuer is not configured is refused with 707 (`TOKEN_BAD_ISSUER`).
+
+The file is checked strictly. An unknown key (a misspelt `required_claims`, say), a value
+of the wrong type, a malformed claim rule, a provider with no claim policy, or two
+providers with the same issuer is a configuration error naming the file and line, and the
+server refuses every token until it is fixed. The file is read for each connection, so a
+change takes effect on the next one.
+
+Subject identifiers are only unique within an issuer. A plugin that identifies users on a
+server with more than one provider should key on `iss` and `sub` together, not `sub`
+alone.
 
 ### Claim policy syntax
 
@@ -269,10 +343,15 @@ export UDA_CLIENT_TLS_CA_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
 export UDA_AUTH_TOKEN="<access-token>"
 ```
 
-A bearer token sent over a `TLS_MODE=off` connection is readable by anything on the
-network path. UDA does not refuse to send it — testing against a local development IdP
-over plain TCP is a legitimate workflow — but both the client and the server log a
-warning until `UDA_ALLOW_TOKEN_WITHOUT_TLS=1` is set.
+A bearer token sent over a `TLS_MODE=off` connection is readable, and replayable, by
+anything on the network path, so UDA refuses it:
+
+- the client does not send it, and fails with 710 (`UDA_TLS_ERR_CONFIG_INVALID`);
+- the server refuses one that arrives anyway (from an older client, say) with 710, and
+  records `OIDC_TOKEN_WITHOUT_TLS` in `refused_requests.log`.
+
+For local development against a plain-TCP server, set `UDA_ALLOW_TOKEN_WITHOUT_TLS=1` on
+both sides. Each then logs a warning on every connection. Never set it in production.
 
 ## Error codes
 
@@ -296,9 +375,9 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | 704 | `TOKEN_INVALID` | Signature invalid, malformed token, or unknown key id |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
-| 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer |
+| 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer, or names no configured provider |
 | 708 | `TOKEN_BAD_AUDIENCE` | `aud` does not contain the configured audience |
-| 710 | `CONFIG_INVALID` | Server TLS configuration error — certificate, key, or CRL |
+| 710 | `CONFIG_INVALID` | TLS configuration error — certificate, key, or CRL; or a bearer token on a connection without TLS |
 | 711 | `HANDSHAKE_FAILED` | TLS handshake failed, including client certificate rejection |
 | 712 | `HOSTNAME_MISMATCH` | The server certificate does not match the connected hostname |
 
@@ -354,8 +433,8 @@ OIDC_TOKEN_MISSING             OIDC_TOKEN_EXPIRED
 OIDC_TOKEN_INVALID             OIDC_TOKEN_BAD_ISSUER
 OIDC_TOKEN_BAD_AUDIENCE        OIDC_CLAIM_POLICY_FAILED
 OIDC_CONFIG_INVALID            OIDC_DISCOVERY_FAILED
-OIDC_JWKS_FETCH_FAILED         CLIENT_PROTOCOL_TOO_OLD
-CLIENT_BLOCK_MALFORMED
+OIDC_JWKS_FETCH_FAILED         OIDC_TOKEN_WITHOUT_TLS
+CLIENT_PROTOCOL_TOO_OLD        CLIENT_BLOCK_MALFORMED
 ```
 
 Example — an expired client certificate rejected during a mutual-TLS handshake:
@@ -373,10 +452,18 @@ The verified token payload is available to plugins through the plugin interface:
 | `authPayloadValue(key, pi)` | exact top-level claim name |
 | `authPayloadPath(path, pi)` | claim path with nesting and array indexing |
 | `authPayloadContains(path, value, pi)` | membership in an array claim or a space-delimited claim |
+| `authPayloadJSONString(pi)` | every claim, as a JSON object |
 
-String claims are returned as-is; arrays and objects are returned as JSON text. On plugin
-invocation paths that carry no authenticated token, the payload is null and all three
-return nothing rather than reading uninitialised memory.
+The claims are the token payload exactly as the issuer signed it. `authPayloadJSONString`
+returns it with every claim keeping its JSON type (`exp` a number, `email_verified` a
+boolean, `realm_access` an object), so it can be parsed and forwarded as-is. The other
+functions return text: a string claim as-is, anything else as its JSON serialisation
+(`realm_access.roles` → `["uda-user","offline_access"]`).
+
+Returned pointers stay valid for the life of the request's claims, so a plugin can hold
+several results at once (the subject while it reads the roles, say). On plugin invocation
+paths that carry no authenticated token, the payload is null and every function returns
+nothing rather than reading uninitialised memory.
 
 The payload is carried in an `auth_payload` field added at the end of
 `IDAM_PLUGIN_INTERFACE`, which is why the plugin interface is now version 2

@@ -168,32 +168,46 @@ AuthGateResult check_oidc_client_auth(
     const std::string token{reinterpret_cast<const char*>(raw_payload), raw_len};
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: token validation started (payload_length=%u)\n", raw_len);
 
-    // The token just arrived in clear text if this connection is not TLS-protected.
-    // Accepted (local development against a plain-HTTP IdP is a real workflow) but
-    // recorded, because in production it means the deployment is misconfigured.
-    if (getServerTlsMode() == TlsMode::Off && !uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+    // A bearer token on a connection without TLS has been readable by anything on the
+    // network path, and anyone who read it can replay it. Refuse it unless the operator has
+    // explicitly opted in (local development against a plain-TCP server). The client
+    // refuses to send it in the first place; this catches older or misconfigured clients,
+    // and stops a misconfigured server from quietly accepting exposed credentials.
+    if (getServerTlsMode() == TlsMode::Off) {
+        if (!uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+            AUTH_LOG(UDA_LOG_ERROR,
+                "Auth: bearer token received over an unencrypted connection "
+                "(UDA_SERVER_TLS_MODE=off) — refused. Enable TLS, or set "
+                "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local development only.\n");
+            return gate.refuse(RefusalReason::OidcTokenWithoutTls, UDA_TLS_ERR_CONFIG_INVALID,
+                "Bearer token refused: the connection is not encrypted (UDA_SERVER_TLS_MODE=off). "
+                "Enable TLS on the server, or set UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local "
+                "development only", "config");
+        }
         AUTH_LOG(UDA_LOG_WARN,
-            "Auth: bearer token received over an unencrypted connection "
-            "(UDA_SERVER_TLS_MODE=off) — tokens are exposed on the network path. "
-            "Enable TLS, or set UDA_ALLOW_TOKEN_WITHOUT_TLS=1 to acknowledge this.\n");
+            "Auth: accepting a bearer token over an unencrypted connection because "
+            "UDA_ALLOW_TOKEN_WITHOUT_TLS is set — do not use this in production\n");
     }
 
-    // Read the OIDC configuration once, and use the same object for validation and for
-    // the audit record.
-    OidcConfig cfg;
+    // Read the OIDC configuration once, and use the same object for provider selection,
+    // validation and the audit record.
+    AuthConfig config;
     try {
-        cfg = OidcConfig::from_env();
+        config = AuthConfig::load();
     } catch (const std::exception& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: OIDC configuration is invalid: %s\n", e.what());
         return gate.refuse(RefusalReason::OidcConfigInvalid, UDA_AUTH_ERR_CONFIG_INVALID,
             std::string("OIDC configuration is invalid: ") + e.what(), "config");
     }
-    gate.cfg = &cfg;
 
     AuthGateResult result;
     try {
-        result.auth_payload = authenticate(token, cfg, fetcher);
-        AUTH_LOG(UDA_LOG_INFO, "Auth: token validation succeeded\n");
+        const OidcConfig& cfg = select_provider(config, token);
+        gate.cfg = &cfg;
+        result.auth_payload       = authenticate(token, cfg, fetcher);
+        result.provider_name      = cfg.name;
+        result.clock_skew_seconds = cfg.clock_skew_seconds;
+        AUTH_LOG(UDA_LOG_INFO, "Auth: token validation succeeded (provider '%s')\n", cfg.name.c_str());
     } catch (const AuthError& e) {
         const int code = authErrorToUdaCode(e.code);
         AUTH_LOG(UDA_LOG_ERROR, "Auth: token validation failed [%d]: %s\n", code, e.what());

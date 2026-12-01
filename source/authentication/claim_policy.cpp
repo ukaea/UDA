@@ -9,7 +9,7 @@
 namespace uda {
 namespace authentication {
 
-using PayloadMap = std::unordered_map<std::string, std::string>;
+using PayloadMap = PayloadType;
 
 namespace {
 
@@ -64,7 +64,7 @@ std::vector<std::string> split(const std::string& s, char delim)
 
 bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& error)
 {
-    const auto maybe_val = resolve_claim(payload, rule.path);
+    const nlohmann::json* maybe_val = find_claim(payload, rule.path);
 
     switch (rule.op) {
         case ClaimOp::Exists:
@@ -79,7 +79,7 @@ bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& e
                 error = "Required claim '" + rule.path + "' is missing";
                 return false;
             }
-            if (*maybe_val != rule.value) {
+            if (claim_to_string(*maybe_val) != rule.value) {
                 error = "Claim '" + rule.path + "' has unexpected value (expected '" + rule.value + "')";
                 return false;
             }
@@ -101,7 +101,7 @@ bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& e
                 error = "Required claim '" + rule.path + "' is missing";
                 return false;
             }
-            if (!claim_contains_word(*maybe_val, rule.value)) {
+            if (!claim_contains_word(claim_to_string(*maybe_val), rule.value)) {
                 error = "Claim '" + rule.path + "' does not contain word '" + rule.value + "'";
                 return false;
             }

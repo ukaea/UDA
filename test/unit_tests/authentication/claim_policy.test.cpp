@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
 
 #include <stdexcept>
 #include <string>
@@ -7,7 +8,9 @@
 #include <authentication/claim_policy.h>
 
 using namespace uda::authentication;
-using Payload = std::unordered_map<std::string, std::string>;
+// Claims as the verifier produces them: JSON with the token's types.
+using Payload = nlohmann::json;
+using nlohmann::json;
 
 // ---------------------------------------------------------------------------
 // parse() — structural tests
@@ -113,7 +116,7 @@ TEST_CASE("ClaimPolicy::check contains — JSON array with matching element", "[
 {
     const ClaimPolicy p = ClaimPolicy::parse("roles:contains:uda-user");
     // JSON array string, as stored in PayloadType by the payload serialisation
-    Payload payload{{"roles", R"(["uda-user","uda-admin"])"}};
+    Payload payload{{"roles", json::parse(R"(["uda-user","uda-admin"])")}};
     std::string err;
     REQUIRE( p.check(payload, err) );
 }
@@ -121,7 +124,7 @@ TEST_CASE("ClaimPolicy::check contains — JSON array with matching element", "[
 TEST_CASE("ClaimPolicy::check contains — JSON array without element", "[claim_policy]")
 {
     const ClaimPolicy p = ClaimPolicy::parse("roles:contains:uda-user");
-    Payload payload{{"roles", R"(["uda-admin","uda-reader"])"}};
+    Payload payload{{"roles", json::parse(R"(["uda-admin","uda-reader"])")}};
     std::string err;
     REQUIRE_FALSE( p.check(payload, err) );
 }
@@ -148,8 +151,8 @@ TEST_CASE("ClaimPolicy::parse accepts a URL-namespaced claim path", "[claim_poli
     // Dots in the claim name are escaped, as for any claim name containing a literal dot.
     const ClaimPolicy p = ClaimPolicy::parse(R"(https://example\.com/roles:contains:uda)");
     std::string err;
-    REQUIRE( p.check(Payload{{"https://example.com/roles", R"(["uda"])"}}, err) );
-    REQUIRE_FALSE( p.check(Payload{{"https://example.com/roles", R"(["other"])"}}, err) );
+    REQUIRE( p.check(Payload{{"https://example.com/roles", json::parse(R"(["uda"])")}}, err) );
+    REQUIRE_FALSE( p.check(Payload{{"https://example.com/roles", json::parse(R"(["other"])")}}, err) );
 }
 
 TEST_CASE("ClaimPolicy::parse still rejects an unknown op", "[claim_policy]")
@@ -169,7 +172,7 @@ TEST_CASE("ClaimPolicy::parse accepts a URN-namespaced claim path", "[claim_poli
 {
     const ClaimPolicy p = ClaimPolicy::parse("urn:example:groups:contains:uda");
     std::string err;
-    REQUIRE( p.check(Payload{{"urn:example:groups", R"(["uda"])"}}, err) );
+    REQUIRE( p.check(Payload{{"urn:example:groups", json::parse(R"(["uda"])")}}, err) );
 }
 
 TEST_CASE("ClaimPolicy::parse keeps colons in a value after a URL path", "[claim_policy]")
@@ -183,7 +186,7 @@ TEST_CASE("ClaimPolicy::check contains_any — trims spaces around options", "[c
 {
     const ClaimPolicy p = ClaimPolicy::parse("roles:contains_any:uda-user, uda-admin");
     std::string err;
-    REQUIRE( p.check(Payload{{"roles", R"(["uda-admin"])"}}, err) );
+    REQUIRE( p.check(Payload{{"roles", json::parse(R"(["uda-admin"])")}}, err) );
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +222,7 @@ TEST_CASE("ClaimPolicy::check contains_word — exact word match", "[claim_polic
 TEST_CASE("ClaimPolicy::check contains_any — at least one element matches", "[claim_policy]")
 {
     const ClaimPolicy p = ClaimPolicy::parse("roles:contains_any:uda-user,uda-admin");
-    Payload payload{{"roles", R"(["uda-user"])"}};
+    Payload payload{{"roles", json::parse(R"(["uda-user"])")}};
     std::string err;
     REQUIRE( p.check(payload, err) );
 }
@@ -227,7 +230,7 @@ TEST_CASE("ClaimPolicy::check contains_any — at least one element matches", "[
 TEST_CASE("ClaimPolicy::check contains_any — none match", "[claim_policy]")
 {
     const ClaimPolicy p = ClaimPolicy::parse("roles:contains_any:uda-user,uda-admin");
-    Payload payload{{"roles", R"(["other-role"])"}};
+    Payload payload{{"roles", json::parse(R"(["other-role"])")}};
     std::string err;
     REQUIRE_FALSE( p.check(payload, err) );
 }
@@ -239,7 +242,7 @@ TEST_CASE("ClaimPolicy::check resolves nested path realm_access.roles", "[claim_
 {
     const ClaimPolicy p = ClaimPolicy::parse("realm_access.roles:contains:uda-user");
     // Keycloak-style nested claim
-    Payload payload{{"realm_access", R"({"roles":["uda-user","offline_access"]})"}};
+    Payload payload{{"realm_access", json::parse(R"({"roles":["uda-user","offline_access"]})")}};
     std::string err;
     REQUIRE( p.check(payload, err) );
 }
@@ -247,7 +250,7 @@ TEST_CASE("ClaimPolicy::check resolves nested path realm_access.roles", "[claim_
 TEST_CASE("ClaimPolicy::check rejects when nested path missing", "[claim_policy]")
 {
     const ClaimPolicy p = ClaimPolicy::parse("realm_access.roles:contains:uda-user");
-    Payload payload{{"realm_access", R"({"other_field":["something"]})"}};
+    Payload payload{{"realm_access", json::parse(R"({"other_field":["something"]})")}};
     std::string err;
     REQUIRE_FALSE( p.check(payload, err) );
 }

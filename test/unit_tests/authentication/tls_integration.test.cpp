@@ -11,6 +11,8 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+
+#include <arpa/inet.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -98,15 +100,17 @@ X509Ptr make_cert(EVP_PKEY* subject_key,
     X509_set_pubkey(cert.get(), subject_key);
 
     // Subject CN
-    X509_NAME* name = X509_get_subject_name(cert.get());
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+    // Built separately and copied in: OpenSSL 4.0 made X509_get_subject_name return const.
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
+    X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
         reinterpret_cast<const unsigned char*>(cn), -1, -1, 0);
+    X509_set_subject_name(cert.get(), name.get());
 
     // Issuer
     if (issuer_cert) {
         X509_set_issuer_name(cert.get(), X509_get_subject_name(issuer_cert));
     } else {
-        X509_set_issuer_name(cert.get(), name); // self-signed
+        X509_set_issuer_name(cert.get(), name.get()); // self-signed
     }
 
     // Basic constraints: CA:TRUE for CA certs
@@ -228,8 +232,19 @@ std::pair<int, int> do_handshake(SSL_CTX* client_ctx,
     if (client_hostname) {
         SSL_set_tlsext_host_name(client_ssl.get(), client_hostname); // SNI
         if (set_verify_hostname) {
-            SSL_set_hostflags(client_ssl.get(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-            SSL_set1_host(client_ssl.get(), client_hostname);
+            // As in udaClientSSL.cpp: an IP literal is matched against IP SANs, a name
+            // against DNS SANs. (SSL_set1_host, which used to guess, is deprecated in
+            // OpenSSL 4.0, and set1_host there no longer accepts an IP literal.)
+            X509_VERIFY_PARAM* param = SSL_get0_param(client_ssl.get());
+            unsigned char ip_buf[16];
+            const bool is_ip = inet_pton(AF_INET, client_hostname, ip_buf) == 1
+                            || inet_pton(AF_INET6, client_hostname, ip_buf) == 1;
+            if (is_ip) {
+                X509_VERIFY_PARAM_set1_ip_asc(param, client_hostname);
+            } else {
+                X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                X509_VERIFY_PARAM_set1_host(param, client_hostname, 0);
+            }
         }
     }
 

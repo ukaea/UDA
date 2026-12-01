@@ -11,7 +11,7 @@ if( NOT ENABLE_TLS AND NOT ENABLE_OIDC_AUTH )
     target_include_directories( authentication-server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
     target_link_libraries( authentication-server-objects PRIVATE nlohmann_json::nlohmann_json )
   endif()
-  install( FILES auth_build_info.h claim_access.h DESTINATION include/uda/authentication )
+  install( FILES auth_build_info.h claim_access.h claims.h DESTINATION include/uda/authentication )
   return()
 endif()
 
@@ -35,7 +35,7 @@ else()
 endif()
 
 set( HEADER_FILES
-  jwt_validation.h auth_log.h oidc_config.h claim_policy.h claim_access.h
+  jwt_validation.h auth_log.h oidc_config.h claim_policy.h claim_access.h claims.h
   jwks_cache.h tls_policy.h refusal_log.h http_client.h auth_build_info.h auth_session.h
   auth_error.h tls_mode.h
 )
@@ -80,7 +80,8 @@ if( NOT CLIENT_ONLY )
   target_include_directories( authentication-server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
   target_link_libraries( authentication-server-objects PRIVATE nlohmann_json::nlohmann_json )
   if( ENABLE_OIDC_AUTH )
-    target_link_libraries( authentication-server-objects PRIVATE jwt-cpp::jwt-cpp )
+    # toml++ reads the auth config file in oidc_config.cpp.
+    target_link_libraries( authentication-server-objects PRIVATE jwt-cpp::jwt-cpp tomlplusplus::tomlplusplus )
   endif()
   target_compile_definitions( authentication-server-objects PRIVATE -DSERVERBUILD )
   if( ENABLE_TLS )

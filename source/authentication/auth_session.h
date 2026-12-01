@@ -20,14 +20,12 @@
 // new token must open a new connection to use it; a replacement sent on an existing
 // connection is ignored, not honoured and not rejected. See docs/authentication.md.
 
+#include "claims.h"
+
 #include <ctime>
-#include <string>
-#include <unordered_map>
 
 namespace uda {
 namespace authentication {
-
-using PayloadType = std::unordered_map<std::string, std::string>;
 
 struct AuthSession {
     // True when this connection was established against a verified bearer token. False for
@@ -63,8 +61,7 @@ struct AuthSession {
     }
 };
 
-// Build the session description from a verified payload. `exp` is a numeric claim, so it
-// arrives in the payload map as its JSON serialisation; a missing or unparsable value
+// Build the session description from the verified claims. A missing or non-numeric `exp`
 // yields no expiry rather than an immediately-expired session.
 AuthSession make_auth_session(const PayloadType& payload, int clock_skew_seconds);
 

@@ -58,6 +58,7 @@ enum class RefusalReason {
     OidcConfigInvalid,
     OidcDiscoveryFailed,
     OidcJwksFetchFailed,
+    OidcTokenWithoutTls,  // a bearer token arrived on a connection without TLS
     // Protocol / client block
     ClientProtocolTooOld,
     ClientBlockMalformed,

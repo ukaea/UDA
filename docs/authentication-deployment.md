@@ -51,10 +51,12 @@ cmake --build build && cmake --install build
 `ENABLE_OIDC_AUTH` can be set separately; enabling OIDC alone auto-enables TLS unless you
 pass `-DALLOW_OIDC_WITHOUT_TLS=ON`, which you should not do outside a test rig.
 
-Dependencies: nlohmann/json is required and is found with `find_package`; jwt-cpp is
-required only for OIDC. Either is downloaded at a pinned version when the system does not
-provide it. For packaging or an air-gapped build, set `-DUDA_FETCH_DEPENDENCIES=OFF` and
-provide both as system packages, or point `FETCHCONTENT_SOURCE_DIR_<NAME>` at a local copy.
+Dependencies: nlohmann/json is required and is found with `find_package`; jwt-cpp and
+toml++ (which reads the auth config file) are required only for OIDC. Each is downloaded
+at a pinned version when the system does not provide it. For packaging or an air-gapped
+build, set `-DUDA_FETCH_DEPENDENCIES=OFF` and provide them as system packages
+(toml++ is `libtomlplusplus-dev`, `tomlplusplus-devel` or Homebrew `tomlplusplus`), or point
+`FETCHCONTENT_SOURCE_DIR_<NAME>` at a local copy.
 
 Verify what a built server actually has:
 
@@ -129,8 +131,13 @@ See `docs/authentication.md` for the full table. The ones a deployment normally 
 | `UDA_SERVER_OIDC_ALLOWED_ALGS` | default `RS256`; add `ES256` for issuers that use EC keys |
 
 Never set in production: `UDA_SERVER_OIDC_POLICY=none`, `UDA_SERVER_OIDC_ALLOW_HTTP=1`,
-`UDA_ALLOW_TOKEN_WITHOUT_TLS=1`. Each disables a protection deliberately, and the first two
-log a warning every time they take effect.
+`UDA_ALLOW_TOKEN_WITHOUT_TLS=1`. Each disables a protection deliberately, and each logs a
+warning every time it takes effect. Without the last one, a server with
+`UDA_SERVER_TLS_MODE=off` refuses every bearer token.
+
+To trust more than one identity provider, describe them in a TOML file and set
+`UDA_SERVER_AUTH_CONFIG` instead of the `UDA_SERVER_OIDC_*` provider variables above; see
+"Trusting more than one identity provider" in `docs/authentication.md`.
 
 Where these go depends on how the server is started. Under inetd or systemd socket
 activation the usual place is `$UDA_ROOT/etc/udaserver.cfg`, or a file in

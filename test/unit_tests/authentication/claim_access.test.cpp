@@ -8,6 +8,7 @@
 
 using uda::authentication::ClaimMap;
 using uda::authentication::claim_contains;
+using uda::authentication::find_claim;
 using uda::authentication::claim_contains_element;
 using uda::authentication::claim_contains_word;
 using uda::authentication::resolve_claim;
@@ -15,21 +16,23 @@ using uda::authentication::split_claim_path;
 
 namespace {
 
-// A payload shaped the way jwt_validation.cpp stores one: string claims raw,
-// everything else JSON-serialised.
+using json = nlohmann::json;
+
+// A payload as jwt_validation.cpp produces one: the token's claims with their JSON types.
 ClaimMap sample_payload()
 {
-    return {
-        {"sub", "1234"},
-        {"preferred_username", "alice"},
-        {"scope", "openid uda.read profile"},
-        {"realm_access", R"({"roles":["uda-user","offline_access"]})"},
-        {"resource_access", R"({"uda-client":{"roles":["read","write"]}})"},
-        {"aud", R"(["uda","account"])"},
-        {"wlcg.groups", R"(["/uda/users"])"},
-        {"wlcg.ver", "1.0"},
-        {"email_verified", "true"},
-    };
+    return json::parse(R"({
+        "sub": "1234",
+        "preferred_username": "alice",
+        "scope": "openid uda.read profile",
+        "realm_access": {"roles": ["uda-user", "offline_access"]},
+        "resource_access": {"uda-client": {"roles": ["read", "write"]}},
+        "aud": ["uda", "account"],
+        "wlcg.groups": ["/uda/users"],
+        "wlcg.ver": "1.0",
+        "email_verified": true,
+        "exp": 1700000000
+    })");
 }
 
 } // namespace
@@ -112,16 +115,47 @@ TEST_CASE("resolve_claim reaches claim names containing literal dots", "[claim_a
 
 TEST_CASE("resolve_claim serialises a non-string leaf", "[claim_access]")
 {
-    const ClaimMap payload{{"nested", R"({"count":3,"flag":true})"}};
+    const ClaimMap payload = json::parse(R"({"nested": {"count": 3, "flag": true}})");
     REQUIRE(resolve_claim(payload, "nested.count") == "3");
     REQUIRE(resolve_claim(payload, "nested.flag") == "true");
 }
 
 TEST_CASE("claim_contains_element matches JSON array members", "[claim_access]")
 {
-    REQUIRE(claim_contains_element(R"(["a","b"])", "a"));
-    REQUIRE(claim_contains_element(R"(["a","b"])", "b"));
-    REQUIRE_FALSE(claim_contains_element(R"(["a","b"])", "c"));
+    const json array = json::array({"a", "b"});
+    REQUIRE(claim_contains_element(array, "a"));
+    REQUIRE(claim_contains_element(array, "b"));
+    REQUIRE_FALSE(claim_contains_element(array, "c"));
+}
+
+TEST_CASE("claim_contains_element treats a string that looks like an array as a string", "[claim_access]")
+{
+    // Before claims were kept as JSON, a string claim whose text happened to start with '['
+    // was parsed as an array. It is a string, and matches only on whole words.
+    const json text = "[\"admin\"]";
+    REQUIRE_FALSE(claim_contains_element(text, "admin"));
+    REQUIRE(claim_contains_element(text, "[\"admin\"]"));
+}
+
+TEST_CASE("claims keep their JSON types", "[claim_access]")
+{
+    const auto payload = sample_payload();
+    const json* verified = find_claim(payload, "email_verified");
+    REQUIRE(verified != nullptr);
+    REQUIRE(verified->is_boolean());
+    const json* exp = find_claim(payload, "exp");
+    REQUIRE(exp != nullptr);
+    REQUIRE(exp->is_number_integer());
+    // As text, a non-string leaf is its JSON serialisation.
+    REQUIRE(resolve_claim(payload, "email_verified") == "true");
+    REQUIRE(resolve_claim(payload, "exp") == "1700000000");
+}
+
+TEST_CASE("find_claim points into the claims without copying", "[claim_access]")
+{
+    const auto payload = sample_payload();
+    const json* roles = find_claim(payload, "realm_access.roles");
+    REQUIRE(roles == &payload.at("realm_access").at("roles"));
 }
 
 TEST_CASE("claim_contains_word matches whole tokens only", "[claim_access]")

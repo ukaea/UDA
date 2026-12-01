@@ -32,6 +32,7 @@ target_include_directories( authentication-test-objects PRIVATE
 target_link_libraries( authentication-test-objects PRIVATE
     nlohmann_json::nlohmann_json
     jwt-cpp::jwt-cpp
+    tomlplusplus::tomlplusplus
     CURL::libcurl OpenSSL::Crypto )
 
 # oidc_config tests
@@ -185,6 +186,36 @@ target_link_libraries( test_claim_access PRIVATE
     CURL::libcurl
 )
 add_test( NAME TestClaimAccess COMMAND test_claim_access )
+
+# auth_config tests (TOML auth config, provider selection, several identity providers)
+add_executable( test_auth_config auth_config.test.cpp ${AUTH_TEST_LOGGING_OBJECTS} )
+target_include_directories( test_auth_config PRIVATE
+    ${CMAKE_SOURCE_DIR}/source
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries( test_auth_config PRIVATE
+    nlohmann_json::nlohmann_json
+    jwt-cpp::jwt-cpp
+    handshake-auth-test-objects
+    authentication-test-objects
+    Catch2::Catch2WithMain
+    OpenSSL::Crypto
+    CURL::libcurl
+)
+add_test( NAME TestAuthConfig COMMAND test_auth_config )
+
+# http_client tests (response cap, failure paths)
+add_executable( test_http_client http_client.test.cpp ${AUTH_TEST_LOGGING_OBJECTS} )
+target_include_directories( test_http_client PRIVATE
+    ${CMAKE_SOURCE_DIR}/source
+)
+target_link_libraries( test_http_client PRIVATE
+    nlohmann_json::nlohmann_json
+    authentication-test-objects
+    Catch2::Catch2WithMain
+    CURL::libcurl
+)
+add_test( NAME TestHttpClient COMMAND test_http_client )
 
 endif() # ENABLE_OIDC_AUTH
 

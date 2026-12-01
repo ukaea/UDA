@@ -10,7 +10,12 @@ struct AuthGateResult {
     bool        failed    = false;
     int         error_code = 0;
     std::string message;
-    uda::authentication::PayloadType auth_payload;
+    uda::authentication::PayloadType auth_payload = uda::authentication::no_claims();
+
+    // On success: the provider that verified the token, and its clock skew allowance (the
+    // session must not end a moment before that provider's verifier would still accept it).
+    std::string provider_name;
+    int         clock_skew_seconds = 0;
 };
 
 // Validates the authentication block in client_block for the given auth_mode.

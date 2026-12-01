@@ -1,7 +1,8 @@
 #pragma once
 
+#include "claims.h"
+
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace uda {
@@ -39,7 +40,7 @@ struct ClaimRule {
 //
 // Path resolution:
 //   "azp"                  top-level claim
-//   "realm_access.roles"   parse map["realm_access"] as JSON, navigate to "roles"
+//   "realm_access.roles"   navigate into the realm_access object, to "roles"
 //   "https://ex\\.com/roles" a URL-namespaced claim: colons allowed, dots escaped
 //
 // Only a path starting with http:, https: or urn: may contain colons; for any other
@@ -59,10 +60,11 @@ public:
 
     bool empty() const { return rules_.empty(); }
 
-    // Evaluate all rules against the decoded JWT payload (unordered_map<string,string>).
-    // Nested JSON values are parsed on demand.
+    // Evaluate all rules against the verified claims.
+    // `equals` compares the claim as text (claim_to_string), so `exp:equals:123` and
+    // `email_verified:equals:true` work on numeric and boolean claims.
     // Returns true if all rules pass; sets error to a human-readable description on failure.
-    bool check(const std::unordered_map<std::string, std::string>& payload, std::string& error) const;
+    bool check(const PayloadType& payload, std::string& error) const;
 
 private:
     std::vector<ClaimRule> rules_;

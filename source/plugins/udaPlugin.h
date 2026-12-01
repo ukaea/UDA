@@ -47,13 +47,16 @@ LIBRARY_API const char* authPayloadValue(const char* key, const IDAM_PLUGIN_INTE
 //   authPayloadPath("resource_access.uda-client.roles[1]", pi) → nested navigation
 //   authPayloadPath("wlcg\\.groups", pi)          → claim name containing a literal dot
 //
-// Returns a pointer into internal static storage valid until the next call. The UDA
-// server handles one client connection per process, so that storage is per-request.
-// Returns nullptr if any path segment is missing or a type mismatch occurs.
+// A string claim is returned unquoted; any other value as its JSON serialisation
+// (realm_access.roles → ["a","b"]). Returns nullptr if any path segment is missing or a
+// type mismatch occurs. The pointer stays valid for the life of the request's claims, so
+// results from several calls can be held at once.
 LIBRARY_API const char* authPayloadPath(const char* path, const IDAM_PLUGIN_INTERFACE* plugin_interface);
 
-// Return the verified JWT claims as a JSON object string. Array and object claims appear as
-// JSON; scalar claims appear as strings. Returns nullptr if the connection has no verified token.
+// Return the verified JWT claims as a JSON object string: the token payload as the issuer
+// signed it, with every claim keeping its JSON type (numbers, booleans, arrays, objects).
+// Returns "{}" when the request carries an empty claim set and nullptr when the plugin
+// interface carries none. Valid for the life of the request's claims.
 LIBRARY_API const char* authPayloadJSONString(const IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 // Return true if the claim at `path` contains `value` as a member.

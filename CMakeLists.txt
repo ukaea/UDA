@@ -245,6 +245,7 @@ uda_require_nlohmann_json()
 
 if( ENABLE_OIDC_AUTH )
   uda_require_jwt_cpp()
+  uda_require_tomlplusplus()
 endif()
 
 if( BUILD_SHARED_LIBS )

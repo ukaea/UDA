@@ -33,11 +33,7 @@
 #ifdef OIDCAUTHENTICATION
 #  include "handshake_auth.h"
 #else
-#  include <string>
-#  include <unordered_map>
-namespace uda { namespace authentication {
-using PayloadType = std::unordered_map<std::string, std::string>;
-} }
+#  include <authentication/claims.h>
 #endif
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
@@ -159,7 +155,7 @@ int udaServer(CLIENT_BLOCK client_block)
     io_data.server_tot_block_time = &server_tot_block_time;
     io_data.server_timeout = &server_timeout;
 
-    uda::authentication::PayloadType auth_payload;
+    uda::authentication::PayloadType auth_payload = uda::authentication::no_claims();
     uda::authentication::AuthSession auth_session;
 
     //-------------------------------------------------------------------------
@@ -1192,8 +1188,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         } else {
             auth_payload = gate.auth_payload;
             // The session lasts for the connection or the token, whichever is shorter.
-            auth_session = uda::authentication::make_auth_session(
-                auth_payload, uda::authentication::OidcConfig::from_env().clock_skew_seconds);
+            auth_session = uda::authentication::make_auth_session(auth_payload, gate.clock_skew_seconds);
             const long remaining = auth_session.seconds_remaining(std::time(nullptr));
             if (remaining >= 0) {
                 AUTH_LOG(UDA_LOG_INFO,

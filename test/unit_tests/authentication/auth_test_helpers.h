@@ -279,20 +279,16 @@ static void require_auth_error(F&& fn, AuthErrorCode expected_code)
 // ---------------------------------------------------------------------------
 // Payload assertion helpers
 
-// Return true if the JSON array in payload[key] contains the string element.
+// Return true if payload[key] is an array containing the string element.
 static bool payload_array_contains(const PayloadType& payload,
                                    const std::string& key,
                                    const std::string& element)
 {
     const auto it = payload.find(key);
-    if (it == payload.end()) return false;
-    try {
-        const auto arr = json::parse(it->second);
-        if (!arr.is_array()) return false;
-        for (const auto& v : arr) {
-            if (v.is_string() && v.get<std::string>() == element) return true;
-        }
-    } catch (...) {}
+    if (it == payload.end() || !it->is_array()) return false;
+    for (const auto& v : *it) {
+        if (v.is_string() && v.get<std::string>() == element) return true;
+    }
     return false;
 }
 
@@ -302,7 +298,7 @@ static bool payload_str_eq(const PayloadType& payload,
                            const std::string& expected)
 {
     const auto it = payload.find(key);
-    return it != payload.end() && it->second == expected;
+    return it != payload.end() && it->is_string() && it->get<std::string>() == expected;
 }
 
 } // anonymous namespace

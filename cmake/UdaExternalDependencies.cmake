@@ -1,4 +1,4 @@
-# External header-only dependencies: nlohmann/json and jwt-cpp.
+# External header-only dependencies: nlohmann/json, jwt-cpp and toml++.
 #
 # Both are resolved the way UDA resolves its other eighteen dependencies — with
 # find_package — and fall back to a pinned FetchContent download only when the system does
@@ -27,6 +27,7 @@ set( UDA_NLOHMANN_JSON_VERSION "3.11.3" CACHE STRING "nlohmann/json version to f
 # v0.7.2 or later: earlier tags lack jwt::helper::create_public_key_from_rsa_components
 # and create_public_key_from_ec_components, which the JWKS key-loading path uses.
 set( UDA_JWT_CPP_VERSION       "v0.7.2" CACHE STRING "jwt-cpp tag to fetch if not found" )
+set( UDA_TOMLPLUSPLUS_VERSION  "v3.4.0" CACHE STRING "toml++ tag to fetch if not found" )
 
 # ---------------------------------------------------------------------------------------
 # nlohmann/json — needed by the client as well as the server, so it is always required.
@@ -92,4 +93,36 @@ function( uda_require_jwt_cpp )
     GIT_SHALLOW    TRUE
   )
   FetchContent_MakeAvailable( jwt-cpp )
+endfunction()
+
+# ---------------------------------------------------------------------------------------
+# toml++ — reads the server's auth config file (UDA_SERVER_AUTH_CONFIG). OIDC only.
+# Packaged as tomlplusplus (Debian/Ubuntu libtomlplusplus-dev, Fedora/EPEL
+# tomlplusplus-devel, Homebrew tomlplusplus, vcpkg tomlplusplus).
+
+function( uda_require_tomlplusplus )
+  if( TARGET tomlplusplus::tomlplusplus )
+    return()
+  endif()
+
+  find_package( tomlplusplus 3.3 QUIET )
+  if( tomlplusplus_FOUND )
+    message( STATUS "toml++: using system package ${tomlplusplus_VERSION}" )
+    return()
+  endif()
+
+  if( NOT UDA_FETCH_DEPENDENCIES )
+    message( FATAL_ERROR
+      "toml++ was not found and UDA_FETCH_DEPENDENCIES is OFF.\n"
+      "Install it (libtomlplusplus-dev / tomlplusplus-devel / tomlplusplus), set\n"
+      "FETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS to a local copy, or build without -DENABLE_OIDC_AUTH." )
+  endif()
+
+  message( STATUS "toml++: not found, fetching ${UDA_TOMLPLUSPLUS_VERSION}" )
+  FetchContent_Declare( tomlplusplus
+    GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
+    GIT_TAG        ${UDA_TOMLPLUSPLUS_VERSION}
+    GIT_SHALLOW    TRUE
+  )
+  FetchContent_MakeAvailable( tomlplusplus )
 endfunction()
