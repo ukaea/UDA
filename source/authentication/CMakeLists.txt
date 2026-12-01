@@ -16,7 +16,11 @@ if( NOT ENABLE_TLS AND NOT ENABLE_OIDC_AUTH )
 endif()
 
 if( ENABLE_TLS OR ENABLE_OIDC_AUTH )
-  find_package( OpenSSL REQUIRED )
+  # 1.1.1 is the oldest release with the APIs the TLS code uses (TLS_client_method,
+  # ASN1_TIME_cmp_time_t, X509_get0_notBefore). On CentOS 7 / manylinux2014 the system
+  # openssl-devel is 1.0.2; use EPEL's openssl11-devel and point OPENSSL_INCLUDE_DIR,
+  # OPENSSL_SSL_LIBRARY and OPENSSL_CRYPTO_LIBRARY at it.
+  find_package( OpenSSL 1.1.1 REQUIRED )
 endif()
 
 if( ENABLE_OIDC_AUTH )

@@ -19,6 +19,7 @@ RUN dnf update -y && \
       xz-devel \
       zlib-devel \
       libtirpc-devel \
+      libcurl-devel \
       fmt fmt-devel \
       spdlog spdlog-devel \
       capnproto capnproto-devel \

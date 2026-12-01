@@ -312,8 +312,24 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
 
     export UDA_HOST=$SERVER_HOST
     export UDA_PORT=$SERVER_PORT
+    # The rig's server listens without TLS, so the client must opt in to sending tokens
+    # over cleartext, as the server does in server_env.sh. Not when a TLS mode is chosen.
+    if [ -z "${UDA_CLIENT_TLS_MODE:-}" ] || [ "${UDA_CLIENT_TLS_MODE}" = "off" ]; then
+        export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
+    fi
 
     if nc -z "$SERVER_HOST" "$SERVER_PORT" 2>/dev/null; then
+        # Without the opt-in, a client must not send a token over cleartext at all.
+        if [ "${UDA_ALLOW_TOKEN_WITHOUT_TLS:-}" = "1" ]; then
+            out=$(env -u UDA_ALLOW_TOKEN_WITHOUT_TLS UDA_AUTH_TOKEN="$ALICE_TOKEN" \
+                  "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+            if [ $rc -ne 0 ] && grep -q "code=710" <<<"$out"; then
+                ok "a token is not sent over cleartext without the opt-in (710)"
+            else
+                no "a token is not sent over cleartext without the opt-in (710)" "$out"
+            fi
+        fi
+
         # alice: authorised, so a normal request must simply work.
         out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
         [ $rc -eq 0 ] && ok "alice completes a real request" || no "alice completes a real request" "$out"

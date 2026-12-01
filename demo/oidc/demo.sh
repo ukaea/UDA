@@ -96,6 +96,9 @@ step "4. alice makes a request — accepted"
 export UDA_HOST=${UDA_HOST:-localhost}
 export UDA_PORT=${UDA_PORT:-${UDA_DEMO_PORT:-56600}}
 CLIENT=${UDA_CLIENT:-uda_cli}
+# The demonstrator's server has no TLS, and a client refuses to send a token over
+# cleartext (710) unless told to. A real deployment uses UDA_CLIENT_TLS_MODE instead.
+export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
 
 if ! command -v "$CLIENT" > /dev/null && [ ! -x "$CLIENT" ]; then
     dim "No UDA client on PATH. Set UDA_CLIENT to uda_cli or uda_connect_check to run the"

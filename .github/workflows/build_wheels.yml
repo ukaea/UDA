@@ -152,11 +152,15 @@ jobs:
           # the manylinux_2_28 job, and select a compatible NumPy wheel here.
           CIBW_BUILD: cp3{9,10,11,12,13}-manylinux*
           CIBW_SKIP: cp*-musllinux* *-musllinux*
+          # The TLS code needs OpenSSL >= 1.1.1 and CentOS 7's own is 1.0.2, so this uses EPEL's
+          # openssl11 (archived, x86_64 only; aarch64 wheels come from the manylinux_2_28 job).
           CIBW_BEFORE_ALL: >
             sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* && 
             sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-* &&
             yum update -y &&
-            yum install -y wget openssl-devel libxml2-devel libtirpc-devel curl-devel &&
+            yum install -y epel-release &&
+            sed -i -e 's/^metalink/#metalink/' -e 's|^#baseurl=.*|baseurl=https://archives.fedoraproject.org/pub/archive/epel/7/$basearch|' /etc/yum.repos.d/epel.repo &&
+            yum install -y wget openssl11-devel libxml2-devel libtirpc-devel curl-devel &&
             cd /tmp  &&
             wget https://github.com/fmtlib/fmt/archive/refs/tags/10.0.0.tar.gz  &&
             tar xzf 10.0.0.tar.gz  &&
@@ -184,7 +188,10 @@ jobs:
             ./bootstrap.sh --prefix=/usr/local  &&
             ./b2 --without-python --prefix=/usr/local install &&
             cd /project  &&
-            cmake -B build -DNO_JAVA_WRAPPER=ON -DBUILD_SHARED_LIBS=ON -DSSLAUTHENTICATION=ON -DENABLE_CAPNP=ON -DCLIENT_ONLY=ON &&
+            cmake -B build -DNO_JAVA_WRAPPER=ON -DBUILD_SHARED_LIBS=ON -DSSLAUTHENTICATION=ON -DENABLE_CAPNP=ON -DCLIENT_ONLY=ON
+            -DOPENSSL_INCLUDE_DIR=/usr/include/openssl11
+            -DOPENSSL_SSL_LIBRARY=/usr/lib64/openssl11/libssl.so
+            -DOPENSSL_CRYPTO_LIBRARY=/usr/lib64/openssl11/libcrypto.so &&
             cmake --build build -j --config Release --target install &&
             cp -r /usr/local/python_installer/* /project/source/wrappers/python/ 
 
