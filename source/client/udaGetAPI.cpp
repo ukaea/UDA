@@ -19,6 +19,7 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/printStructs.h>
+#include <clientserver/stringUtils.h>
 
 #include "makeClientRequestBlock.h"
 #include "startup.h"
@@ -389,7 +390,8 @@ static UDA_BATCH_ERROR batchError(int index, int code, const char* message)
     UDA_BATCH_ERROR error{};
     error.index = index;
     error.code = code;
-    strncpy(error.message, message && *message ? message : "Unable to complete batch request", STRING_LENGTH - 1);
+    copyString(message && *message ? message : "Unable to complete batch request",
+               error.message, sizeof(error.message));
     return error;
 }
 
