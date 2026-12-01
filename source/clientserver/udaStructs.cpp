@@ -3,6 +3,10 @@
 #include <logging/logging.h>
 #include <clientserver/makeRequestBlock.h>
 
+#include <climits>
+
+#include <structures/sizeUserDefinedData.h>
+
 #include "udaTypes.h"
 
 void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList)
@@ -210,11 +214,33 @@ void freeReducedDataBlock(DATA_BLOCK* data_block)
 
 unsigned int countDataBlockListSize(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block)
 {
-    unsigned int total = 0;
+    return countDataBlockListSize2(data_block_list, client_block, nullptr, nullptr);
+}
+
+unsigned int countDataBlockListSize2(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                                     LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    unsigned long long total = 0;
     for (int i = 0; i < data_block_list->count; ++i) {
-        total += countDataBlockSize(&data_block_list->data[i], client_block);
+        total += countDataBlockSize2(&data_block_list->data[i], client_block, logmalloclist, userdefinedtypelist);
     }
-    return total;
+    return total > UINT_MAX ? UINT_MAX : (unsigned int)total;
+}
+
+unsigned int countDataBlockSize2(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                 LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    unsigned long long count = countDataBlockSize(data_block, client_block);
+
+    // Structured data: data_type is UDA_TYPE_COMPOUND, which has no atomic size, so the payload is not included above
+    if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES && data_block->opaque_block != nullptr) {
+        size_t structured = udaSizeOfUserDefinedData(logmalloclist, userdefinedtypelist,
+                                                     (USERDEFINEDTYPE*)data_block->opaque_block, data_block->data,
+                                                     data_block->data_n);
+        count = structured > UINT_MAX - count ? UINT_MAX : count + structured;
+    }
+
+    return count > UINT_MAX ? UINT_MAX : (unsigned int)count;
 }
 
 unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block)

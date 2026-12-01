@@ -442,8 +442,23 @@ LIBRARY_API void freeRequestBlock(REQUEST_BLOCK* request_block);
 
 LIBRARY_API void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList);
 
+struct LogMallocList;
+struct UserDefinedTypeList;
+
 LIBRARY_API unsigned int countDataBlockListSize(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block);
 LIBRARY_API unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block);
+
+/**
+ * As countDataBlockSize, but also counts structured (user defined type) data held by the data block, using the
+ * malloc log and type list it was registered with. If either list is null this is identical to countDataBlockSize.
+ * The result saturates at UINT_MAX.
+ */
+LIBRARY_API unsigned int countDataBlockSize2(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                             struct LogMallocList* logmalloclist,
+                                             struct UserDefinedTypeList* userdefinedtypelist);
+LIBRARY_API unsigned int countDataBlockListSize2(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                                                 struct LogMallocList* logmalloclist,
+                                                 struct UserDefinedTypeList* userdefinedtypelist);
 
 
 #ifdef __cplusplus

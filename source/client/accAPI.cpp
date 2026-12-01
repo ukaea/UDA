@@ -1,5 +1,6 @@
 #include "accAPI.h"
 
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include <clientserver/xdrlib.h>
 #include <structures/struct.h>
 #include <structures/accessors.h>
+#include <structures/sizeUserDefinedData.h>
 #include <cache/memcache.hpp>
 #include <version.h>
 
@@ -938,7 +940,23 @@ unsigned int getIdamTotalDataBlockSize(int handle)
     if (handle < 0 || (unsigned int)handle >= data_blocks.size()) return 0;
     // return data_blocks[handle].totalDataBlockSize;
     auto data_block = data_blocks[handle];
-    return countDataBlockSize(&data_block, &data_block.client_block);
+    unsigned long long count = countDataBlockSize(&data_block, &data_block.client_block);
+
+    // Received structured data: data is the root tree node holding the SARRAY carrier, and the opaque block is a
+    // GENERAL_BLOCK with the client side malloc log and type list. Size the carried data, not the carrier.
+    if (data_block.opaque_type == UDA_OPAQUE_TYPE_STRUCTURES && data_block.opaque_block != nullptr &&
+            data_block.data != nullptr) {
+        auto general_block = (GENERAL_BLOCK*)data_block.opaque_block;
+        auto ntree = (NTREE*)data_block.data;
+        auto sarray = (SARRAY*)ntree->data;
+        if (sarray != nullptr && general_block->userdefinedtypelist != nullptr) {
+            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, sarray->type, 0);
+            count += udaSizeOfUserDefinedData(general_block->logmalloclist, general_block->userdefinedtypelist,
+                                              udt, sarray->data, sarray->count);
+        }
+    }
+
+    return count > UINT_MAX ? UINT_MAX : (unsigned int)count;
 }
 
 //!  returns the atomic or structure type id of the data object

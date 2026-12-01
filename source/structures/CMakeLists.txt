@@ -24,6 +24,7 @@ set( SRC_FILES
   struct.cpp
   accessors.cpp
   xdrUserDefinedData.cpp
+  sizeUserDefinedData.cpp
 )
 
 include_directories(
