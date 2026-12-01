@@ -124,6 +124,10 @@ set( LINK_STD )
 if( ( WIN32 AND MINGW ) OR NOT WIN32 )
   set( LINK_STD stdc++ )
 endif()
+# Tests use std::filesystem, which GCC before 9.1 keeps in a separate library.
+if( UDA_STDFS_LIBRARY )
+  list( APPEND LINK_STD ${UDA_STDFS_LIBRARY} )
+endif()
 
 set( LINK_M )
 if( ( WIN32 AND MINGW ) OR NOT WIN32 )

@@ -149,6 +149,10 @@ It must still report through its interface: errors recorded with `addIdamError()
 error stack, which the server never reads. The `plugin_link_guard` test checks that the built-in plugins follow
 these rules.
 
+Plugins built outside the UDA tree with pkg-config link the same way: `pkg-config --cflags --libs uda-plugins` gives
+only `libuda_plugins`, and a plugin that uses the client API adds `uda-client`
+(`pkg-config --cflags --libs uda-plugins uda-client`). Plugins must not link `libuda_server`.
+
 ## Calling other plugins
 
 Use `udaCallPlugin(plugin_interface, "OTHER::function(args)")` (or `CALL_PLUGIN`). The child runs with an empty

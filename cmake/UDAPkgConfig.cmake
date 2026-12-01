@@ -76,5 +76,6 @@ function( uda_install_pkgconfig )
   _uda_pkgconfig( uda-cpp         uda_cpp-static       "${_REQUIRES_PRIVATE}"                   "${_LIBS_PRIVATE}" )
   _uda_pkgconfig( uda-fat-client  fatclient-static     "${_REQUIRES_PRIVATE}"                   "${_FAT_LIBS_PRIVATE}" )
   _uda_pkgconfig( uda-fat-cpp     fatuda_cpp-static    "${_REQUIRES_PRIVATE}"                   "${_FAT_LIBS_PRIVATE}" )
-  _uda_pkgconfig( uda-plugins     plugins-static       "${_REQUIRES_PRIVATE} uda-client"        "${_PLUGINS_LIBS_PRIVATE}" )
+  # libuda_plugins needs neither the client nor the server; a plugin using the client API adds uda-client itself.
+  _uda_pkgconfig( uda-plugins     plugins-static       "${_REQUIRES_PRIVATE}"                   "${_PLUGINS_LIBS_PRIVATE}" )
 endfunction()
