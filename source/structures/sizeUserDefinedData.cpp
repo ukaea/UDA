@@ -1,8 +1,12 @@
 #include "sizeUserDefinedData.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaTypes.h>
@@ -15,10 +19,48 @@ namespace {
 struct SizeContext {
     LOGMALLOCLIST* logmalloclist;
     USERDEFINEDTYPELIST* userdefinedtypelist;
-    std::unordered_set<const void*> visited;
+    // Malloc log index: (heap address, log position) sorted by address. findMalloc is a linear scan from its last
+    // hit, which makes a traversal O(n^2) when the log order differs from the traversal order; a sorted index gives
+    // O(log n) lookups whatever the order, and leaves findMalloc's shared search position untouched for the encoder.
+    std::vector<std::pair<uintptr_t, int>> index;
+    std::vector<char> visited;                      // per log position: allocation already counted
+    std::unordered_set<const void*> visited_unlogged; // pointers not found in the log
     int depth = 0;
     size_t total = 0;
 };
+
+void build_index(SizeContext& ctx)
+{
+    const int n = ctx.logmalloclist->listcount;
+    ctx.index.reserve((size_t)n);
+    for (int i = 0; i < n; ++i) {
+        if (ctx.logmalloclist->logmalloc[i].heap != nullptr) {
+            ctx.index.emplace_back((uintptr_t)ctx.logmalloclist->logmalloc[i].heap, i);
+        }
+    }
+    std::sort(ctx.index.begin(), ctx.index.end());  // ties by log position: the first entry wins for an address
+    ctx.visited.assign((size_t)n, 0);
+}
+
+// Log position of the allocation at `target`, or -1 if it is not logged
+int find_allocation(const SizeContext& ctx, const void* target)
+{
+    auto it = std::lower_bound(ctx.index.begin(), ctx.index.end(), std::make_pair((uintptr_t)target, -1));
+    return (it != ctx.index.end() && it->first == (uintptr_t)target) ? it->second : -1;
+}
+
+// Marks the allocation at `target` as counted; returns false if it already was
+bool mark_visited(SizeContext& ctx, const void* target, int position)
+{
+    if (position < 0) {
+        return ctx.visited_unlogged.insert(target).second;
+    }
+    if (ctx.visited[position]) {
+        return false;
+    }
+    ctx.visited[position] = 1;
+    return true;
+}
 
 void add_bytes(SizeContext& ctx, size_t count, size_t size)
 {
@@ -42,15 +84,21 @@ bool lookup_allocation(SizeContext& ctx, void* field, int* count, int* size, con
     }
 
     void* target = *(void**)field;
-    if (target == nullptr || !ctx.visited.insert(target).second) {
+    if (target == nullptr) {
         return false;
     }
-
-    int r;
-    int* shape;
-    findMalloc2(ctx.logmalloclist, field, count, size, type, &r, &shape);
-    if (rank != nullptr) {
-        *rank = r;
+    int position = find_allocation(ctx, target);
+    if (!mark_visited(ctx, target, position)) {
+        return false;
+    }
+    if (position >= 0) {
+        const LOGMALLOC& entry = ctx.logmalloclist->logmalloc[position];
+        *count = entry.count;
+        *size = (int)entry.size;
+        *type = entry.type;
+        if (rank != nullptr) {
+            *rank = entry.rank;
+        }
     }
     return true;
 }
@@ -223,19 +271,17 @@ size_t udaSizeOfUserDefinedData(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIS
         return 0;
     }
 
-    SizeContext ctx{logmalloclist, userdefinedtypelist, {}};
+    SizeContext ctx{logmalloclist, userdefinedtypelist};
+    build_index(ctx);
 
     // The root is sent as the data pointer field of an SARRAY carrier, so it is sized like any other pointer field
-    int count;
-    int size;
-    const char* type;
-    findMalloc(logmalloclist, (void*)&data, &count, &size, &type);
+    int root = find_allocation(ctx, data);
 
-    if (count > 0 && size > 0) {
+    if (root >= 0 && logmalloclist->logmalloc[root].count > 0 && logmalloclist->logmalloc[root].size > 0) {
         size_pointer_to_type(ctx, (void*)&data, userdefinedtype->name);
     } else if (data_n > 0) {
         // Not in the malloc log: fall back to the data block's own description of the root array
-        ctx.visited.insert(data);
+        mark_visited(ctx, data, root);
         add_bytes(ctx, (size_t)data_n, (size_t)userdefinedtype->size);
         for (int i = 0; i < data_n; ++i) {
             size_structure(ctx, userdefinedtype, (char*)data + i * userdefinedtype->size);
