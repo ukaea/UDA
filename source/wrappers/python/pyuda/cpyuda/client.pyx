@@ -113,40 +113,74 @@ def get_data(signal, source):
     return Result(Handle(handle))
 
 
-def get_data_batch(signals, sources):
-    assert len(signals) == len(sources)
-    cdef const char** signals_array = <const char**>malloc(len(signals) * sizeof(char*))
-    cdef const char** sources_array = <const char**>malloc(len(sources) * sizeof(char*))
-    cdef int* handles = <int*>malloc(len(signals) * sizeof(int))
+def get_data_batch(signals, sources, collect=False):
+    if len(signals) != len(sources):
+        raise ValueError("arguments must have the same number of elements")
+    cdef int count = len(signals)
+    if count == 0:
+        return []
+
+    cdef const char** signals_array = NULL
+    cdef const char** sources_array = NULL
+    cdef uda.UDA_BATCH_ITEM* items = NULL
+    cdef uda.UDA_BATCH_ERROR failure
+    cdef uda.UDA_BATCH_ERROR_POLICY policy = uda.UDA_BATCH_COLLECT if collect else uda.UDA_BATCH_RAISE
+    cdef bint owns_handles = False
+    cdef int i
     signal_bytes = []
     source_bytes = []
     try:
+        signals_array = <const char**>malloc(count * sizeof(char*))
+        sources_array = <const char**>malloc(count * sizeof(char*))
+        items = <uda.UDA_BATCH_ITEM*>malloc(count * sizeof(uda.UDA_BATCH_ITEM))
+        if signals_array == NULL or sources_array == NULL or items == NULL:
+            raise MemoryError()
+
         for i, signal in enumerate(signals):
-            bytes = signal.encode()
-            signal_bytes.append(bytes)
-            signals_array[i] = bytes
-        for i, source in enumerate(sources):
-            bytes = source.encode()
-            source_bytes.append(bytes)
-            sources_array[i] = bytes
-        rc = uda.idamGetBatchAPI(signals_array, sources_array, len(signals), handles)
-        if rc < 0:
-            err_msg = uda.getIdamErrorMsg(rc)
-            err_code = uda.getIdamErrorCode(rc)
-            if err_msg == NULL or string.strlen(err_msg) == 0:
-                raise UDAException("unknown error occured")
-            elif err_code < 0:
-                raise ClientException(err_msg.decode())
+            if not isinstance(signal, str) or '\0' in signal:
+                signals_array[i] = NULL
             else:
-                raise ServerException(err_msg.decode())
+                encoded = signal.encode()
+                signal_bytes.append(encoded)
+                signals_array[i] = encoded
+        for i, source in enumerate(sources):
+            if not isinstance(source, str) or '\0' in source:
+                sources_array[i] = NULL
+            else:
+                encoded = source.encode()
+                source_bytes.append(encoded)
+                sources_array[i] = encoded
+
+        rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+        if rc != 0:
+            message = failure.message.decode(errors="replace")
+            if failure.index >= 0:
+                raise BatchError(failure.index, signals[failure.index], sources[failure.index],
+                                 failure.code, message)
+            if failure.code < 0:
+                raise ClientException(message)
+            raise ServerException(message)
+
+        owns_handles = True
         results = []
-        for i in range(len(signals)):
-            results.append(Result(Handle(handles[i])))
+        for i in range(count):
+            if items[i].handle >= 0:
+                handle = Handle(items[i].handle)
+                items[i].handle = -1
+                results.append(Result(handle))
+            else:
+                error = items[i].error
+                results.append(BatchError(i, signals[i], sources[i], error.code,
+                                          error.message.decode(errors="replace")))
         return results
     finally:
+        if owns_handles:
+            for i in range(count):
+                if items[i].handle >= 0:
+                    uda.udaFree(items[i].handle)
         free(signals_array)
         free(sources_array)
-        free(handles)
+        free(items)
 
 
 cdef put_nothing(const char* instruction):

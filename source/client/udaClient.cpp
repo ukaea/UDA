@@ -41,7 +41,11 @@
 #if !defined(FATCLIENT) || !defined(NOLIBMEMCACHED)
 //static int protocol_version = 9;
 #endif
-int client_version = 10;          // previous version
+#ifdef FATCLIENT
+int client_version = 10;
+#else
+int client_version = UDA_BATCH_PROTOCOL_VERSION;
+#endif
 
 //----------------------------------------------------------------------------------------------------------------------
 // FATCLIENT objects shared with server code
@@ -260,6 +264,20 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
 }
 #endif
 
+static void freeMeta(DATA_BLOCK& block)
+{
+    free(block.data_system);
+    free(block.system_config);
+    free(block.data_source);
+    free(block.signal_rec);
+    free(block.signal_desc);
+    block.data_system = nullptr;
+    block.system_config = nullptr;
+    block.data_source = nullptr;
+    block.signal_rec = nullptr;
+    block.signal_desc = nullptr;
+}
+
 static int allocMeta(DATA_SYSTEM** data_system, SYSTEM_CONFIG** system_config, DATA_SOURCE** data_source,
                      SIGNAL** signal_rec, SIGNAL_DESC** signal_desc)
 {
@@ -329,6 +347,28 @@ fetchMeta(XDR* client_input, DATA_SYSTEM* data_system, SYSTEM_CONFIG* system_con
     return err;
 }
 
+#ifndef FATCLIENT
+static int fetchBatchMetadata(XDR* input, DATA_BLOCK& block, LOGSTRUCTLIST* log_struct_list,
+                              unsigned int private_flags, int malloc_source, int version)
+{
+    bool_t present = FALSE;
+    if (!xdr_bool(input, &present) || (present != (block.errcode == 0))) {
+        UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_8, "Invalid batch metadata slot");
+    }
+    if (!present) {
+        return 0;
+    }
+
+    int err = allocMeta(&block.data_system, &block.system_config, &block.data_source,
+                        &block.signal_rec, &block.signal_desc);
+    if (err != 0) {
+        return err;
+    }
+    return fetchMeta(input, block.data_system, block.system_config, block.data_source,
+                     block.signal_rec, block.signal_desc, log_struct_list, private_flags, malloc_source, version);
+}
+#endif
+
 CLIENT_FLAGS* udaClientFlags()
 {
     static thread_local CLIENT_FLAGS client_flags = {};
@@ -342,7 +382,7 @@ unsigned int* udaPrivateFlags()
 }
 
 
-int idamClient(REQUEST_BLOCK* request_block, int* indices)
+static int idamClient(REQUEST_BLOCK* request_block, int* indices, bool collect, int* failed_index)
 {
     // Efficient reduced (filled) tcp packet protocol for efficiency over large RTT fat pipes
     // This client version will only be able to communicate with a version 7+ server
@@ -352,7 +392,11 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
     int serverside = 0;
 
 #ifndef FATCLIENT
-    bool allocMetaHeap = false;
+    const bool batch = failed_index != nullptr;
+    bool extended_batch = false;
+    if (batch) {
+        *failed_index = -1;
+    }
 #  ifndef SECURITYENABLED
     static int startupStates;
 #  endif // !SECURITYENABLED
@@ -440,7 +484,7 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         static uda::cache::UdaCache* cache;
 
         int num_cached = 0;
-        for (int i = 0; i < request_block->num_requests; ++i) {
+        for (int i = 0; !batch && !client_flags->get_meta && i < request_block->num_requests; ++i) {
             auto request = &request_block->requests[i];
             DATA_BLOCK* data_block = &cached_data_block_list.data[i];
             int rc = check_file_cache(request, &data_block, g_log_malloc_list, g_user_defined_type_list,
@@ -808,6 +852,24 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //-------------------------------------------------------------------------
         // Send the Client Block
 
+        client_block.clientFlags &= ~(CLIENTFLAG_BATCH_REPLY | CLIENTFLAG_BATCH_COLLECT);
+        if (batch) {
+            extended_batch = environment->protocol_version >= UDA_BATCH_PROTOCOL_VERSION &&
+                             environment->server_version >= UDA_BATCH_PROTOCOL_VERSION;
+            if (!extended_batch && request_block->num_requests > 1) {
+                err = UDA_BATCH_UNSUPPORTED;
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server does not support per-request batch results");
+                serverside = 1;  // The connection is ready for single requests.
+                break;
+            }
+            if (extended_batch) {
+                client_block.clientFlags |= CLIENTFLAG_BATCH_REPLY;
+                if (collect) {
+                    client_block.clientFlags |= CLIENTFLAG_BATCH_COLLECT;
+                }
+            }
+        }
+
         int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK;      // Send Client Block
 
         if ((err = protocol2(client_output, protocol_id, XDR_SEND, nullptr, g_log_malloc_list, g_user_defined_type_list,
@@ -889,11 +951,23 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 
         serverside = 0;
 
-        if (server_block.idamerrorstack.nerrors > 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Server Block passed Server Error State %d\n", err);
-            err = server_block.idamerrorstack.idamerror[0].code;      // Problem on the Server Side!
-            UDA_LOG(UDA_LOG_DEBUG, "Server Block passed Server Error State %d\n", err);
-            serverside = 1;        // Most Server Side errors are benign so don't close the server
+        if (server_block.idamerrorstack.nerrors > 0 || server_block.error != 0) {
+            err = server_block.idamerrorstack.nerrors > 0 ? server_block.idamerrorstack.idamerror[0].code :
+                                                           server_block.error;
+            if (extended_batch) {
+                int index = -1;
+                if (!xdr_int(client_input, &index) || index < -1 || index >= request_block->num_requests ||
+                    (collect && index != -1)) {
+                    err = UDA_PROTOCOL_ERROR_2;
+                    initServerBlock(&server_block, 0);
+                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid batch failure index");
+                    break;
+                }
+                *failed_index = index;
+            } else if (batch) {
+                *failed_index = 0;  // This request used the legacy single-GET layout.
+            }
+            serverside = 1;
             break;
         }
 
@@ -902,11 +976,11 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //------------------------------------------------------------------------------
         // Return Database Meta Data if User Requests it
 
-#ifndef FATCLIENT // <========================== Client Server Code Only
-        allocMetaHeap = false;
-#endif // <===== End of Client Server Only Code
-
+#ifndef FATCLIENT
+        if (client_block.get_meta && !extended_batch) {
+#else
         if (client_block.get_meta) {
+#endif
             if ((err = allocMeta(&data_system, &system_config, &data_source, &signal_rec, &signal_desc)) != 0) {
                 break;
             }
@@ -914,9 +988,6 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
                                  &log_struct_list, *private_flags, malloc_source, environment->protocol_version)) != 0) {
                 break;
             }
-#ifndef FATCLIENT // <========================== Client Server Code Only
-            allocMetaHeap = true;
-#endif // <===== End of Client Server Only Code
         }
 
 #ifndef FATCLIENT   // <========================== Client Server Code Only
@@ -924,88 +995,111 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //------------------------------------------------------------------------------
         // Fetch the data Block
 
-        DATA_BLOCK_LIST recv_data_block_list;
-
-        if ((err = protocol2(client_input, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, nullptr, g_log_malloc_list,
-                             g_user_defined_type_list, &recv_data_block_list, environment->protocol_version,
-                             &log_struct_list, *private_flags, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Protocol 2 Error (Failure Receiving Data Block)\n");
-
+        DATA_BLOCK_LIST recv_data_block_list{};
+        if ((err = receiveDataBlockList(client_input, &recv_data_block_list, environment->protocol_version,
+                                        request_block->num_requests)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error (Failure Receiving Data Block)");
             break;
         }
 
-        // Flush (mark as at EOF) the input socket buffer (All regular Data has been received)
+        for (int i = 0; i < recv_data_block_list.count && err == 0; ++i) {
+            auto& block = recv_data_block_list.data[i];
+            if (extended_batch && block.errcode != 0) {
+                if (!collect || block.data_n != 0 || block.opaque_type != UDA_OPAQUE_TYPE_UNKNOWN) {
+                    err = UDA_PROTOCOL_ERROR_2;
+                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid batch error block");
+                    break;
+                }
+            }
+            if (client_block.get_meta) {
+                if (extended_batch) {
+                    err = fetchBatchMetadata(client_input, block, &log_struct_list, *private_flags, malloc_source,
+                                             environment->protocol_version);
+                } else {
+                    err = allocMeta(&block.data_system, &block.system_config, &block.data_source,
+                                    &block.signal_rec, &block.signal_desc);
+                    if (err == 0) {
+                        *block.data_system = *data_system;
+                        *block.system_config = *system_config;
+                        *block.data_source = *data_source;
+                        *block.signal_rec = *signal_rec;
+                        *block.signal_desc = *signal_desc;
+                    }
+                }
+            }
+        }
 
-        printDataBlockList(recv_data_block_list);
+        for (int i = 0; i < recv_data_block_list.count && err == 0; ++i) {
+            auto& block = recv_data_block_list.data[i];
+            int handle;
+            try {
+                handle = batch ? udaGetNewDataHandleWithoutReuse() : udaGetNewDataHandle();
+            } catch (const std::bad_alloc&) {
+                handle = ERROR_ALLOCATING_DATA_BOCK_HEAP;
+            }
+            if (handle < 0) {
+                err = handle;
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Unable to allocate result handle");
+                break;
+            }
+            data_block_indices[i] = handle;
+            DATA_BLOCK* data_block = getIdamDataBlock(handle);
+            copyDataBlock(data_block, &block);
+            data_block->handle = handle;
+            initDataBlock(&block);  // Ownership now belongs to the handle.
+            copyClientBlock(&data_block->client_block, client_flags);
+            data_block->client_block.get_meta = data_block->data_source != nullptr;
+            err = fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source,
+                                        environment->protocol_version);
+        }
+
+        for (int i = 0; i < recv_data_block_list.count; ++i) {
+            freeMeta(recv_data_block_list.data[i]);
+        }
+        freeDataBlockList(&recv_data_block_list);
+        if (err != 0) {
+            for (int handle : data_block_indices) {
+                if (handle >= 0) {
+                    udaFree(handle);
+                }
+            }
+            break;
+        }
 
         for (int i = 0; i < request_block->num_requests; ++i) {
-            //------------------------------------------------------------------------------
-            // Allocate memory for the Data Block Structure
-            // Re-use existing stale Data Blocks
-            int data_block_idx = udaGetNewDataHandle();
-
-            if (data_block_idx < 0) {            // Error
-                data_block_indices[i] = -data_block_idx;
+            const int handle = data_block_indices[i];
+            auto* data_block = getIdamDataBlock(handle);
+            if (data_block->errcode == 0 && getIdamDataStatus(handle) == MIN_STATUS && !client_flags->get_bad) {
+                data_block->errcode = DATA_STATUS_BAD;
+                strcpy(data_block->error_msg, "Data Status is BAD ... Data are Not Usable!");
+                if (!batch) {
+                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, DATA_STATUS_BAD, data_block->error_msg);
+                }
+            }
+            if (data_block->errcode != 0) {
                 continue;
             }
 
-            DATA_BLOCK* data_block = getIdamDataBlock(data_block_idx);
-
-            //           DATA_BLOCK* in_data;
-            //           if (request_block->requests[i].request == REQUEST_CACHED) {
-            //               in_data = &cached_data_block_list.data[i];
-            //           } else {
-            //               in_data = &recv_data_block_list.data[recv_idx];
-            //               ++recv_idx;
-            //           }
-
-            copyDataBlock(data_block, &recv_data_block_list.data[i]);
-            copyClientBlock(&data_block->client_block, client_flags);
-
-            if (client_block.get_meta) {
-                if ((err = allocMeta(
-                        &data_block->data_system,
-                        &data_block->system_config,
-                        &data_block->data_source,
-                        &data_block->signal_rec,
-                        &data_block->signal_desc)) != 0) {
-                    break;
-                }
-                *data_block->data_system = *data_system;
-                *data_block->system_config = *system_config;
-                *data_block->data_source = *data_source;
-                *data_block->signal_rec = *signal_rec;
-                *data_block->signal_desc = *signal_desc;
-            }
-
-            fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source, environment->protocol_version);
-
-            //------------------------------------------------------------------------------
-            // Cache the data if the server has passed permission and the application (client) has enabled caching
             if (client_flags->flags & CLIENTFLAG_FILECACHE) {
-                udaFileCacheWrite(data_block, request_block, g_log_malloc_list, g_user_defined_type_list, environment->protocol_version,
-                                  &log_struct_list, *private_flags, malloc_source);
+                REQUEST_BLOCK item_request{1, &request_block->requests[i]};
+                udaFileCacheWrite(data_block, &item_request, g_log_malloc_list, g_user_defined_type_list,
+                                  environment->protocol_version, &log_struct_list, *private_flags, malloc_source);
             }
 
 #  ifndef NOLIBMEMCACHED
-#    ifdef CACHEDEV
-            if (cache != nullptr && clientFlags & CLIENTFLAG_CACHE
-                && data_block.cachePermission == UDA_PLUGIN_OK_TO_CACHE) {
-#    else
-            if (cache != nullptr && client_flags->flags & CLIENTFLAG_CACHE) {
-#    endif
+            if (cache != nullptr && (client_flags->flags & CLIENTFLAG_CACHE)) {
                 cache_write(cache, &request_block->requests[i], data_block, g_log_malloc_list, g_user_defined_type_list,
                             *environment, environment->protocol_version, client_flags->flags, &log_struct_list,
                             *private_flags, malloc_source);
             }
-#  endif // !NOLIBMEMCACHED
-
-            data_block_indices[i] = data_block_idx;
+#  endif
         }
-
+        if (batch) {
+            // Keep diagnostics from optional cache writes out of result slots.
+            udaErrorLog(client_block, *request_block, nullptr);
+            closeUdaError();
+        }
         data_received = true;
-        free(recv_data_block_list.data);
 
         UDA_LOG(UDA_LOG_DEBUG, "Hierarchical Structure Block Received\n");
 
@@ -1070,26 +1164,13 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
     //------------------------------------------------------------------------------
     // Close all File Handles, Streams, sockets and Free Heap Memory
 
+    free(data_system);
+    free(system_config);
+    free(data_source);
+    free(signal_rec);
+    free(signal_desc);
+
     if (data_received) {
-        if (err != 0 && !serverside) {
-            // Close Socket & XDR Streams but Not Files
-            closedown(ClosedownType::CLOSE_SOCKETS, nullptr, client_input, client_output, &reopen_logs);
-        }
-
-        for (auto data_block_idx : data_block_indices) {
-            if (err == 0 && (getIdamDataStatus(data_block_idx)) == MIN_STATUS && !client_flags->get_bad) {
-                // If Data are not usable, flag the client
-                addIdamError(UDA_CODE_ERROR_TYPE, __func__, DATA_STATUS_BAD, "Data Status is BAD ... Data are Not Usable!");
-
-                DATA_BLOCK* data_block = getIdamDataBlock(data_block_idx);
-                if (data_block->errcode == 0) {
-                    // Don't over-rule a server side error
-                    data_block->errcode = DATA_STATUS_BAD;
-                    strcpy(data_block->error_msg, "Data Status is BAD ... Data are Not Usable!");
-                }
-            }
-        }
-
         //------------------------------------------------------------------------------
         // Concatenate Error Message Stacks & Write to the Error Log
 
@@ -1124,14 +1205,6 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         // Abnormal Exit: Return to Client
 
     } else {
-        if (allocMetaHeap) {
-            free(data_system);
-            free(system_config);
-            free(data_source);
-            free(signal_rec);
-            free(signal_desc);
-        }
-
         UDA_LOG(UDA_LOG_DEBUG, "Returning Error %d\n", err);
 
         if (err != 0 && !serverside) {
@@ -1234,6 +1307,18 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 }
 
 #endif      // <========================== End of FatClient Code Only
+
+int idamClient(REQUEST_BLOCK* request_block, int* indices)
+{
+    return idamClient(request_block, indices, false, nullptr);
+}
+
+#ifndef FATCLIENT
+int idamClientBatch(REQUEST_BLOCK* request_block, int* handles, bool collect, int* failed_index)
+{
+    return idamClient(request_block, handles, collect, failed_index);
+}
+#endif
 
 void udaFree(int handle)
 {
@@ -1359,30 +1444,7 @@ void udaFree(int handle)
         data_block->synthetic = nullptr;
     }
 
-    if (data_block->data_system != nullptr) {
-        free(data_block->data_system);
-        data_block->data_system = nullptr;
-    }
-
-    if (data_block->system_config != nullptr) {
-        free(data_block->system_config);
-        data_block->system_config = nullptr;
-    }
-
-    if (data_block->data_source != nullptr) {
-        free(data_block->data_source);
-        data_block->data_source = nullptr;
-    }
-
-    if (data_block->signal_rec != nullptr) {
-        free(data_block->signal_rec);
-        data_block->signal_rec = nullptr;
-    }
-
-    if (data_block->signal_desc != nullptr) {
-        free(data_block->signal_desc);
-        data_block->signal_desc = nullptr;
-    }
+    freeMeta(*data_block);
 
     if (ddims != nullptr && rank > 0) {
         for (int i = 0; i < rank; i++) {

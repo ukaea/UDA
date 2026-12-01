@@ -13,6 +13,7 @@ from six import with_metaclass
 import logging
 import math
 from progress.bar import Bar
+from collections import namedtuple
 from collections.abc import Iterable
 import sys
 try:
@@ -20,6 +21,9 @@ try:
 except ImportError:
     Enum = object
 from warnings import warn
+
+
+BatchItem = namedtuple("BatchItem", "data error meta")
 
 
 class ClientMeta(type):
@@ -182,9 +186,18 @@ class Client(with_metaclass(ClientMeta, object)):
 
         return signal
 
-    def get_batch(self, signals, sources, time_first=False, time_last=False, **kwargs):
+    def get_batch(self, signals, sources, time_first=False, time_last=False, *, errors="raise", **kwargs):
+        """Fetch signals in order, using either raise or collect for request errors.
+
+        Raise returns the usual data objects and raises BatchError on an item failure.
+        Collect returns a BatchItem per input, with data and requested metadata or an error.
+        Metadata for multiple results requires a server with per-request batch support.
+        """
+        if errors not in ("raise", "collect"):
+            raise ValueError("errors must be 'raise' or 'collect'")
         if not isinstance(signals, Iterable) or isinstance(signals, str):
             raise ValueError("first argument must be a non-string iterable collection")
+        signals = list(signals)
         if isinstance(sources, str):
             sources = [sources] * len(signals)
         else:
@@ -194,11 +207,19 @@ class Client(with_metaclass(ClientMeta, object)):
                 sources = [str(sources)] * len(signals)
         if len(signals) != len(sources):
             raise ValueError("arguments must have the same number of elements")
-        results = cpyuda.get_data_batch(signals, sources)
-        signals = []
+        collect = errors == "collect"
+        results = cpyuda.get_data_batch(signals, sources, collect)
+        batch = []
         for result in results:
-            signals.append(self._unpack(result, time_first, time_last))
-        return signals
+            if isinstance(result, cpyuda.BatchError):
+                batch.append(BatchItem(None, result, None))
+                continue
+            value = self._unpack(result, time_first, time_last)
+            metadata = result.meta()
+            if metadata and not hasattr(value, "meta"):
+                value.meta = metadata
+            batch.append(BatchItem(value, None, metadata or None) if collect else value)
+        return batch
 
     def get(self, signal, source="", time_first=False, time_last=False, **kwargs):
         """

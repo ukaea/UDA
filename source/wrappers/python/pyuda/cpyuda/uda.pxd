@@ -14,7 +14,18 @@ cdef extern from "client/udaClient.h":
 
 cdef extern from "client/udaGetAPI.h":
     int idamGetAPI(const char* data_object, const char* data_source);
-    int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles);
+    ctypedef enum UDA_BATCH_ERROR_POLICY:
+        UDA_BATCH_RAISE
+        UDA_BATCH_COLLECT
+    ctypedef struct UDA_BATCH_ERROR:
+        int index
+        int code
+        char message[1024]
+    ctypedef struct UDA_BATCH_ITEM:
+        int handle
+        UDA_BATCH_ERROR error
+    int idamGetBatchAPIEx(const char** signals, const char** sources, int count,
+                          UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure);
 
 cdef extern from "structures/genStructs.h":
     ctypedef struct NTREE:                  # N-ary Tree linking all related user defined data structures: definitions and data

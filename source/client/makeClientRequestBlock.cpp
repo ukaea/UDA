@@ -31,7 +31,7 @@ Interprets the API arguments and assembles a Request data structure.
 #include <clientserver/makeRequestBlock.h>
 #include <fmt/format.h>
 
-int makeRequestData(const char* data_object, const char* data_source, REQUEST_DATA* request)
+int makeClientRequestData(const char* data_object, const char* data_source, REQUEST_DATA* request)
 {
     //------------------------------------------------------------------------------------------------------------------
     //! Test Input Arguments comply with string length limits, then copy to the request structure without modification
@@ -145,7 +145,7 @@ int makeClientRequestBlock(const char** signals, const char** sources, int count
     for (int i = 0; i < count; ++i) {
         REQUEST_DATA* request = &request_block->requests[i];
         initRequestData(request);
-        if ((err = makeRequestData(signals[i], sources[i], request))) {
+        if ((err = makeClientRequestData(signals[i], sources[i], request))) {
             return err;
         }
     }

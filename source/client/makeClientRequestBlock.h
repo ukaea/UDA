@@ -5,6 +5,10 @@
 #include <clientserver/export.h>
 
 #ifdef __cplusplus
+int makeClientRequestData(const char* signal, const char* source, REQUEST_DATA* request);
+#endif
+
+#ifdef __cplusplus
 extern "C" {
 #endif
 

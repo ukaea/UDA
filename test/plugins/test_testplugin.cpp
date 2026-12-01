@@ -4,6 +4,93 @@
 #include <c++/UDA.hpp>
 #include <serialisation/capnp_serialisation.h>
 
+#ifndef FATCLIENT
+TEST_CASE( "Batch results keep the metadata and errors of their own requests", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    uda::Client::setProperty(uda::PROP_META, true);
+    struct ResetMetadata {
+        ~ResetMetadata() { uda::Client::setProperty(uda::PROP_META, false); }
+    } reset_metadata;
+
+    const std::vector<std::pair<std::string, std::string>> requests{
+        {"TESTPLUGIN::test0()", "1001"},
+        {"TESTPLUGIN::unknown_batch_function()", ""},
+        {"TESTPLUGIN::test12()", ""},
+        {"TESTPLUGIN::test0()", "1001"},
+        {"TESTPLUGIN::test0()", "1002"},
+        {"TESTPLUGIN::emptytest()", ""},
+    };
+    const auto expected_first = client.get(requests[0].first, requests[0].second).meta();
+    const auto expected_third = client.get(requests[2].first, requests[2].second).meta();
+    REQUIRE( expected_first.at("signal_name") != expected_third.at("signal_name") );
+
+    const auto batch = client.get_batch(requests, uda::BatchErrorPolicy::Collect);
+    REQUIRE( batch.size() == requests.size() );
+    REQUIRE( batch[0].result != nullptr );
+    CHECK( batch[0].result->meta() == expected_first );
+    REQUIRE( batch[1].error );
+    CHECK( batch[1].result == nullptr );
+    CHECK( batch[1].error->index == 1 );
+    CHECK( batch[1].error->signal == requests[1].first );
+    CHECK( batch[1].error->code == 999 );
+    CHECK( !batch[1].error->message.empty() );
+    REQUIRE( batch[2].result != nullptr );
+    CHECK( batch[2].result->isTree() );
+    CHECK( batch[2].result->meta() == expected_third );
+    REQUIRE( batch[3].result != nullptr );
+    CHECK( batch[3].result != batch[0].result );
+    CHECK( batch[3].result->meta() == expected_first );
+    REQUIRE( batch[4].result != nullptr );
+    CHECK( batch[4].result->meta().at("signal_name") == expected_first.at("signal_name") );
+    CHECK( batch[4].result->meta().at("exp_number") == "1002" );
+    REQUIRE( batch[5].result != nullptr );
+    CHECK( batch[5].result->size() == 0 );
+    CHECK( !batch[5].result->meta().empty() );
+
+    const auto strict = client.get_batch({requests[0], requests[2]});
+    const auto handles = strict.handles();
+    REQUIRE( handles.size() == 2 );
+    CHECK( strict.at(handles[0]).meta() != strict.at(handles[1]).meta() );
+}
+
+TEST_CASE( "Strict batch errors identify the failed item and leave the connection usable", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    const std::string valid = "TESTPLUGIN::test0()";
+    const std::string invalid = "TESTPLUGIN::unknown_batch_function()";
+    for (size_t index = 0; index < 3; ++index) {
+        std::vector<std::string> signals(3, valid);
+        signals[index] = invalid;
+        try {
+            client.get_batch(signals, "");
+            FAIL("The strict batch should have thrown");
+        } catch (const uda::BatchException& error) {
+            CHECK( error.error().index == index );
+            CHECK( error.error().signal == invalid );
+            CHECK( error.error().code == 999 );
+        }
+    }
+    const auto all_failed = client.get_batch({invalid, ""}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( all_failed.size() == 2 );
+    REQUIRE( all_failed[0].error );
+    REQUIRE( all_failed[1].error );
+    CHECK( all_failed[0].error->index == 0 );
+    CHECK( all_failed[1].error->index == 1 );
+    const auto mixed = client.get_batch({valid, std::string(11000, 'x'), valid}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( mixed[0].result != nullptr );
+    REQUIRE( mixed[1].error );
+    CHECK( mixed[1].error->index == 1 );
+    REQUIRE( mixed[2].result != nullptr );
+    CHECK( mixed[2].result->meta().empty() );
+    CHECK( client.get(valid, "").errorCode() == 0 );
+}
+#endif
+
 TEST_CASE( "Test help function", "[plugins][TESTPLUGIN]" )
 {
 #include "setup.inc"

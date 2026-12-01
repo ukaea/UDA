@@ -908,6 +908,34 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
     return err;
 }
 
+int receiveDataBlockList(XDR* xdrs, DATA_BLOCK_LIST* blocks, int protocol_version, int expected_count)
+{
+    initDataBlockList(blocks);
+    DATA_BLOCK_LIST header{};
+    if (!xdr_data_block_list(xdrs, &header, protocol_version) || header.count < 0 ||
+        (expected_count >= 0 && header.count != expected_count)) {
+        return UDA_PROTOCOL_ERROR_1;
+    }
+    const int count = header.count;
+    if (count == 0) {
+        return 0;
+    }
+    blocks->data = static_cast<DATA_BLOCK*>(calloc(count, sizeof(DATA_BLOCK)));
+    if (blocks->data == nullptr) {
+        return ERROR_ALLOCATING_HEAP;
+    }
+    for (int i = 0; i < count; ++i) {
+        DATA_BLOCK* block = &blocks->data[i];
+        initDataBlock(block);
+        ++blocks->count;
+        if (handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version) != 0) {
+            freeDataBlockList(blocks);
+            return UDA_PROTOCOL_ERROR_2;
+        }
+    }
+    return 0;
+}
+
 static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int protocolVersion)
 {
     int err = 0;
@@ -915,22 +943,7 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
 
     switch (direction) {
         case XDR_RECEIVE:
-            if (!xdr_data_block_list(xdrs, data_block_list, protocolVersion)) {
-                err = UDA_PROTOCOL_ERROR_1;
-                break;
-            }
-            data_block_list->data = (DATA_BLOCK*)malloc(data_block_list->count * sizeof(DATA_BLOCK));
-            for (int i = 0; i < data_block_list->count; ++i) {
-                DATA_BLOCK* data_block = &data_block_list->data[i];
-                initDataBlock(data_block);
-                err = handle_data_block(xdrs, XDR_RECEIVE, data_block, protocolVersion);
-                if (err != 0) {
-                    err = UDA_PROTOCOL_ERROR_2;
-                    break;
-                }
-            }
-            if (err) break;
-            break;
+            return receiveDataBlockList(xdrs, data_block_list, protocolVersion, -1);
 
         case XDR_SEND: {
             if (!xdr_data_block_list(xdrs, data_block_list, protocolVersion)) {
@@ -965,21 +978,29 @@ static int handle_request_block(XDR* xdrs, int direction, const void* str, int p
     auto request_block = (REQUEST_BLOCK*)str;
 
     switch (direction) {
-        case XDR_RECEIVE:
-            if (!xdr_request(xdrs, request_block, protocolVersion)) {
-                err = UDA_PROTOCOL_ERROR_1;
-                break;
+        case XDR_RECEIVE: {
+            REQUEST_BLOCK header{};
+            initRequestBlock(request_block);
+            if (!xdr_request(xdrs, &header, protocolVersion) || header.num_requests < 0) {
+                return UDA_PROTOCOL_ERROR_1;
             }
-            request_block->requests = (REQUEST_DATA*)malloc(request_block->num_requests * sizeof(REQUEST_DATA));
-            for (int i = 0; i < request_block->num_requests; ++i) {
+            if (header.num_requests == 0) {
+                return 0;
+            }
+            request_block->requests = static_cast<REQUEST_DATA*>(calloc(header.num_requests, sizeof(REQUEST_DATA)));
+            if (request_block->requests == nullptr) {
+                return ERROR_ALLOCATING_HEAP;
+            }
+            for (int i = 0; i < header.num_requests; ++i) {
                 initRequestData(&request_block->requests[i]);
+                ++request_block->num_requests;
                 if (!xdr_request_data(xdrs, &request_block->requests[i], protocolVersion)) {
-                    err = UDA_PROTOCOL_ERROR_2;
-                    break;
+                    freeRequestBlock(request_block);
+                    return UDA_PROTOCOL_ERROR_2;
                 }
             }
-            if (err) break;
-            break;
+            return 0;
+        }
 
         case XDR_SEND:
             if (!xdr_request(xdrs, request_block, protocolVersion)) {

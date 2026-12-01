@@ -2,6 +2,8 @@
 
 #include <complex>
 #include <iterator>
+#include <limits>
+#include <memory>
 #include <boost/format.hpp>
 
 #include <client/accAPI.h>
@@ -192,6 +194,15 @@ uda::ResultList uda::Client::get_batch(const std::vector<std::string>& signals, 
 
 uda::ResultList uda::Client::get_batch(const std::vector<std::pair<std::string, std::string>>& requests)
 {
+#ifndef FATCLIENT
+    const size_t first = results_.size();
+    const auto batch = get_batch(requests, BatchErrorPolicy::Raise);
+    std::unordered_map<int, size_t> indices;
+    for (size_t i = 0; i < batch.size(); ++i) {
+        indices[batch[i].result->handle_] = first + i;
+    }
+    return ResultList(std::move(indices), *this);
+#else
     std::vector<const char*> c_signals;
     std::vector<const char*> c_sources;
     for (const auto& request : requests) {
@@ -219,6 +230,97 @@ uda::ResultList uda::Client::get_batch(const std::vector<std::pair<std::string, 
     }
 
     return ResultList(indices, *this);
+#endif
+}
+
+uda::BatchException::BatchException(BatchError error)
+    : ServerException("Batch request " + std::to_string(error.index) + " (" + error.signal + ", " + error.source +
+                      ") failed [" + std::to_string(error.code) + "]. " + error.message)
+    , error_(std::move(error))
+{
+}
+
+std::vector<uda::BatchItem> uda::Client::get_batch(const std::vector<std::string>& signals,
+                                                  const std::string& source, BatchErrorPolicy policy)
+{
+    std::vector<std::pair<std::string, std::string>> requests;
+    requests.reserve(signals.size());
+    for (const auto& signal : signals) {
+        requests.emplace_back(signal, source);
+    }
+    return get_batch(requests, policy);
+}
+
+std::vector<uda::BatchItem> uda::Client::get_batch(
+    const std::vector<std::pair<std::string, std::string>>& requests, BatchErrorPolicy policy)
+{
+#ifdef FATCLIENT
+    throw InvalidUseException("Batch error policies require the network client");
+#else
+    if (requests.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw InvalidUseException("Too many batch requests");
+    }
+    if (policy != BatchErrorPolicy::Raise && policy != BatchErrorPolicy::Collect) {
+        throw InvalidUseException("Invalid batch error policy");
+    }
+
+    std::vector<const char*> signals;
+    std::vector<const char*> sources;
+    signals.reserve(requests.size());
+    sources.reserve(requests.size());
+    for (const auto& request : requests) {
+        signals.push_back(request.first.c_str());
+        sources.push_back(request.second.c_str());
+    }
+
+    struct BatchHandles {
+        std::vector<UDA_BATCH_ITEM> items;
+        ~BatchHandles()
+        {
+            for (const auto& item : items) {
+                if (item.handle >= 0) {
+                    udaFree(item.handle);
+                }
+            }
+        }
+    } handles{std::vector<UDA_BATCH_ITEM>(requests.size())};
+
+    const auto make_error = [&requests](const UDA_BATCH_ERROR& error) {
+        const size_t index = error.index;
+        return BatchError{index, requests[index].first, requests[index].second, error.code, error.message};
+    };
+
+    UDA_BATCH_ERROR failure{};
+    const auto error_policy = policy == BatchErrorPolicy::Collect ? UDA_BATCH_COLLECT : UDA_BATCH_RAISE;
+    const int rc = idamGetBatchAPIEx(signals.data(), sources.data(), static_cast<int>(requests.size()),
+                                    error_policy, handles.items.data(), &failure);
+    if (rc != 0) {
+        if (failure.index >= 0) {
+            throw BatchException(make_error(failure));
+        }
+        generate_exception();
+    }
+
+    std::vector<BatchItem> outcomes;
+    std::vector<std::unique_ptr<Result>> received;
+    outcomes.reserve(requests.size());
+    received.reserve(requests.size());
+    results_.reserve(results_.size() + requests.size());
+    for (auto& item : handles.items) {
+        if (item.handle < 0) {
+            outcomes.push_back({nullptr, make_error(item.error)});
+            continue;
+        }
+        std::unique_ptr<Result> result(new Result(item.handle));
+        item.handle = -1;
+        outcomes.push_back({result.get(), std::nullopt});
+        received.push_back(std::move(result));
+    }
+    for (auto& result : received) {
+        results_.push_back(result.release());
+    }
+    return outcomes;
+#endif
 }
 
 uda::ResultList::ResultList(std::unordered_map<int, size_t> indices, Client& client)

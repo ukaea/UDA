@@ -8,6 +8,11 @@
 #include <structures/genStructs.h>
 #include <clientserver/export.h>
 
+#if defined(__cplusplus) && !defined(FATCLIENT)
+int idamClientBatch(REQUEST_BLOCK* request_block, int* handles, bool collect, int* failed_index);
+int udaGetNewDataHandleWithoutReuse();
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

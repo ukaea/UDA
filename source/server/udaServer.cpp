@@ -9,7 +9,9 @@
 #include <tuple>
 #include <string>
 #include <stdexcept>
+#include <vector>
 
+#include <client/udaClient.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -45,8 +47,8 @@
 //--------------------------------------------------------------------------------------
 // static globals
 
-constexpr int server_version = 10;
-static int protocol_version = 10;
+constexpr int server_version = UDA_BATCH_PROTOCOL_VERSION;
+static int protocol_version = server_version;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
@@ -71,25 +73,53 @@ typedef struct MetadataBlock {
     DATA_SYSTEM data_system;
 } METADATA_BLOCK;
 
+struct BatchReply {
+    bool extended = false;
+    bool collect = false;
+    int failed_index = -1;
+    std::vector<METADATA_BLOCK> metadata;
+};
+
 static int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_output, IoData* io_data);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
 
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
-                         METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
+                         BatchReply& reply,
                          DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown,
                          uda::cache::UdaCache* cache,
                          LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
                          int* server_timeout);
 
 static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
-                        SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
-                        ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
+                        SERVER_BLOCK* server_block, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
                         XDR* server_input, XDR* server_output, unsigned int* total_datablock_size,
                         int* server_tot_block_time, int* server_timeout);
 
+static int sendMetadata(XDR* output, const METADATA_BLOCK& metadata, LOGSTRUCTLIST* log_struct_list,
+                        unsigned int* total_datablock_size)
+{
+    // The XDR encoder accepts mutable pointers for both directions.
+    const std::pair<int, const void*> records[] = {
+        {UDA_PROTOCOL_DATA_SYSTEM, &metadata.data_system},
+        {UDA_PROTOCOL_SYSTEM_CONFIG, &metadata.system_config},
+        {UDA_PROTOCOL_DATA_SOURCE, &metadata.data_source},
+        {UDA_PROTOCOL_SIGNAL, &metadata.signal_rec},
+        {UDA_PROTOCOL_SIGNAL_DESC, &metadata.signal_desc},
+    };
+    for (const auto& record : records) {
+        int err = protocol2(output, record.first, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
+                            const_cast<void*>(record.second), protocol_version, log_struct_list, 0, malloc_source);
+        if (err != 0) {
+            UDA_THROW_ERROR(err, "Error sending result metadata");
+        }
+    }
+    *total_datablock_size += sizeof(METADATA_BLOCK);
+    return 0;
+}
+
 static int
 reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
-               METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
+               const BatchReply& reply, LOGSTRUCTLIST* log_struct_list, XDR* server_output,
                unsigned int* total_datablock_size);
 
 static int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
@@ -109,14 +139,9 @@ handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* ser
 int udaServer(CLIENT_BLOCK client_block)
 {
     int err = 0;
-    METADATA_BLOCK metadata_block;
-    memset(&metadata_block, '\0', sizeof(METADATA_BLOCK));
 
     REQUEST_BLOCK request_block;
     SERVER_BLOCK server_block;
-
-    ACTIONS actions_desc;
-    ACTIONS actions_sig;
 
     XDR* server_input = nullptr;
     XDR* server_output = nullptr;
@@ -138,8 +163,6 @@ int udaServer(CLIENT_BLOCK client_block)
     initUdaErrorStack();
     initServerBlock(&server_block, server_version);
     snprintf(server_block.DOI, STRING_LENGTH, "%s", server_uuid.c_str());
-    initActions(&actions_desc);        // There may be a Sequence of Actions to Apply
-    initActions(&actions_sig);
     initRequestBlock(&request_block);
 
     uda::cache::UdaCache* cache = uda::cache::open_cache();
@@ -162,8 +185,8 @@ int udaServer(CLIENT_BLOCK client_block)
 
     if (!err && !server_closedown) {
         int fatal = 0;
-        doServerLoop(&request_block, &data_block_list, &client_block, &server_block, &metadata_block, &actions_desc,
-                     &actions_sig, &fatal, cache, &log_struct_list, server_input, server_output,
+        doServerLoop(&request_block, &data_block_list, &client_block, &server_block, &fatal, cache,
+                     &log_struct_list, server_input, server_output,
                      &total_datablock_size, &server_tot_block_time, &server_timeout);
     }
 
@@ -174,13 +197,16 @@ int udaServer(CLIENT_BLOCK client_block)
 
 int
 reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
-               METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
+               const BatchReply& reply, LOGSTRUCTLIST* log_struct_list, XDR* server_output,
                unsigned int* total_datablock_size)
 {
     //----------------------------------------------------------------------------
     // Gather Server Error State
 
-    // Update Server State with Error Stack
+    // Every error-only reply must carry an error the client can recognise.
+    if (trap1Err != 0 && udaNumErrors() == 0 && server_block->idamerrorstack.nerrors == 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, trap1Err, "Unable to complete data request");
+    }
     concatUdaError(&server_block->idamerrorstack);
     closeUdaError();
 
@@ -221,7 +247,14 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     if (err != 0) {
         UDA_LOG(UDA_LOG_DEBUG, "Error Forces Exiting of Server Error Trap #2 Loop\n");
 
-        // Send the Server Block and bypass sending data (there are none!)
+        if (reply.extended) {
+            int index = reply.failed_index;
+            if (!xdr_int(server_output, &index)) {
+                return UDA_PROTOCOL_ERROR_7;
+            }
+        }
+
+        // Send the error reply without a data list.
 
         if (!xdrrec_endofrecord(server_output, 1)) {
             err = UDA_PROTOCOL_ERROR_7;
@@ -230,80 +263,16 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
             return err;
         }
 
-        return err;
+        return 0;
     }
 
-    if (client_block->get_meta) {
-        *total_datablock_size +=
-                sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
-                sizeof(SIGNAL_DESC);
-
-        //----------------------------------------------------------------------------
-        // Send the Data System Structure
-
-        protocol_id = UDA_PROTOCOL_DATA_SYSTEM;
-
-        if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->data_system, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data System Structure\n");
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 4 Error");
+    if (client_block->get_meta && !reply.extended) {
+        METADATA_BLOCK empty{};
+        const auto& metadata = reply.metadata.empty() ? empty : reply.metadata.back();
+        if ((err = sendMetadata(server_output, metadata, log_struct_list, total_datablock_size)) != 0) {
             return err;
         }
-
-        //----------------------------------------------------------------------------
-        // Send the System Configuration Structure
-
-        protocol_id = UDA_PROTOCOL_SYSTEM_CONFIG;
-
-        if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->system_config, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Problem Sending System Configuration Structure\n");
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 5 Error");
-            return err;
-        }
-
-        //----------------------------------------------------------------------------
-        // Send the Data Source Structure
-
-        protocol_id = UDA_PROTOCOL_DATA_SOURCE;
-
-        if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->data_source, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data Source Structure\n");
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 6 Error");
-            return err;
-        }
-
-        //----------------------------------------------------------------------------
-        // Send the Signal Structure
-
-        protocol_id = UDA_PROTOCOL_SIGNAL;
-
-        if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->signal_rec, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Signal Structure\n");
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 7 Error");
-            return err;
-        }
-
-        //----------------------------------------------------------------------------
-        // Send the Signal Description Structure
-
-        protocol_id = UDA_PROTOCOL_SIGNAL_DESC;
-
-        if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->signal_desc, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
-            UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Signal Description Structure\n");
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 8 Error");
-            return err;
-        }
-
-    } // End of Database Meta Data
+    }
 
     //----------------------------------------------------------------------------
     // Send the Data
@@ -327,6 +296,20 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data Structure\n");
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error");
         return err;
+    }
+
+    if (reply.extended && client_block->get_meta) {
+        // The metadata slot count is the data-block count. Error slots have no records.
+        for (int i = 0; i < data_block_list->count; ++i) {
+            bool_t present = data_block_list->data[i].errcode == 0;
+            if (!xdr_bool(server_output, &present)) {
+                UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_8, "Error sending metadata presence");
+            }
+            if (present && (err = sendMetadata(server_output, reply.metadata[i], log_struct_list,
+                                               total_datablock_size)) != 0) {
+                return err;
+            }
+        }
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "Data Block Sent to Client\n");
@@ -377,8 +360,177 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     return err;
 }
 
+#ifndef PROXYSERVER
+static int redirectRequest(REQUEST_DATA* request, const CLIENT_BLOCK* client_block)
+{
+    std::string work;
+    if (request->api_delim[0] != '\0') {
+        work = fmt::format("UDA{}", request->api_delim);
+    } else {
+        work = fmt::format("UDA{}", environment.api_delim);
+    }
+
+    if (environment.server_proxy[0] != '\0' && strncasecmp(request->source, work.c_str(), work.size()) != 0) {
+
+        // Check the Server Version is Compatible with the Originating client version ?
+
+        if (client_block->version < 6) {
+            UDA_THROW_ERROR(999,
+                            "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
+        }
+
+        // Test for Proxy calling itself indirectly => potential infinite loop
+        // The UDA Plugin strips out the host and port data from the source so the originating server details are never passed.
+
+        if (request->api_delim[0] != '\0') {
+            work = fmt::format("UDA{}{}", request->api_delim, environment.server_this);
+        } else {
+            work = fmt::format("UDA{}{}", environment.api_delim, environment.server_this);
+        }
+
+        if (strstr(request->source, work.c_str()) != nullptr) {
+            UDA_THROW_ERROR(999,
+                            "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
+        }
+
+        // Check string length compatibility
+
+        if (strlen(request->source) >=
+            (STRING_LENGTH - 1 - strlen(environment.server_proxy) - 4 + strlen(request->api_delim))) {
+            UDA_THROW_ERROR(999, "PROXY redirection: The source argument string is too long!");
+        }
+
+        // Prepend the redirection UDA server details
+
+        if (request->api_delim[0] != '\0') {
+            work = fmt::format("UDA{}{}/{}", request->api_delim, environment.server_proxy, request->source);
+        } else {
+            work = fmt::format("UDA{}{}/{}", environment.api_delim, environment.server_proxy, request->source);
+        }
+
+        strcpy(request->source, work.c_str());
+
+        UDA_LOG(UDA_LOG_DEBUG, "PROXY Redirection to %s\n", environment.server_proxy);
+        UDA_LOG(UDA_LOG_DEBUG, "source: %s\n", request->source);
+    }
+    return 0;
+}
+#endif
+
+static int checkResultType(DATA_BLOCK* data_block)
+{
+    if (protocol_version < 6 && data_block->data_type == UDA_TYPE_STRING) {
+        data_block->data_type = UDA_TYPE_CHAR;
+    }
+    if (data_block->data_n > 0 &&
+        (protocolVersionTypeTest(protocol_version, data_block->data_type) ||
+         protocolVersionTypeTest(protocol_version, data_block->error_type))) {
+        UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_9999, "The data type requires a newer client library");
+    }
+    for (unsigned int i = 0; i < data_block->rank; ++i) {
+        const DIMS& dim = data_block->dims[i];
+        if (protocolVersionTypeTest(protocol_version, dim.data_type) ||
+            protocolVersionTypeTest(protocol_version, dim.error_type)) {
+            UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_9999, "The coordinate type requires a newer client library");
+        }
+    }
+    return 0;
+}
+
+static int fetchRequest(REQUEST_DATA* request, CLIENT_BLOCK client, DATA_BLOCK* data, bool batch,
+                        METADATA_BLOCK& metadata, uda::cache::UdaCache* cache,
+                        LOGSTRUCTLIST* log_struct_list, unsigned int private_flags)
+{
+    initDataSource(&metadata.data_source);
+    initSignal(&metadata.signal_rec);
+    initSignalDesc(&metadata.signal_desc);
+
+    int err = 0;
+#ifndef PROXYSERVER
+    err = redirectRequest(request, &client);
+#endif
+    const char* error_message = "Unable to resolve request";
+    if (err == 0) {
+        if (protocol_version >= 6) {
+            err = udaServerPlugin(request, &metadata.data_source, &metadata.signal_desc,
+                                  &pluginList, getServerEnvironment());
+        } else {
+            err = udaServerLegacyPlugin(request, &metadata.data_source, &metadata.signal_desc);
+        }
+    }
+
+    bool cache_hit = false;
+    if (err == 0 && !client.get_meta) {
+        auto* cached = cache_read(cache, request, log_malloc_list, user_defined_type_list, environment, 8,
+                                  CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        if (cached != nullptr) {
+            if (cached->errcode == 0) {
+                *data = *cached;
+                cache_hit = true;
+            } else {
+                freeDataBlock(cached);
+            }
+            free(cached);
+        }
+    }
+
+    if (err == 0 && !cache_hit) {
+        int depth = 0;
+        ACTIONS actions_desc{};
+        ACTIONS actions_sig{};
+        initActions(&actions_desc);
+        initActions(&actions_sig);
+        error_message = "Unable to fetch requested data";
+        err = udaGetData(&depth, request, client, data, &metadata.data_source, &metadata.signal_rec,
+                         &metadata.signal_desc, &actions_desc, &actions_sig, &pluginList, log_malloc_list,
+                         user_defined_type_list, &socket_list, protocol_version);
+        freeActions(&actions_desc);
+        freeActions(&actions_sig);
+    }
+
+    if (err == 0 && data->errcode != 0) {
+        err = data->errcode;
+        if (data->error_msg[0] != '\0') {
+            error_message = data->error_msg;
+        }
+    }
+    if (err == 0 && udaNumErrors() != 0) {
+        UDA_ERROR_STACK errors;
+        errors.nerrors = 0;
+        concatUdaError(&errors);
+        err = errors.idamerror[0].code != 0 ? errors.idamerror[0].code : 999;
+    }
+    if (err != 0) {
+        if (udaNumErrors() == 0) {
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, error_message);
+        }
+        return err;
+    }
+
+    const int status = data->signal_status == DEFAULT_STATUS ? data->source_status : data->signal_status;
+    if (batch && status == MIN_STATUS && !client.get_bad) {
+        UDA_THROW_ERROR(DATA_STATUS_BAD, "Data status is bad");
+    }
+    const bool process = client.get_dimdble || client.get_timedble || client.get_scalar;
+    if (process && serverProcessing(client, data) != 0) {
+        UDA_THROW_ERROR(779, "Server-Side Processing Error");
+    }
+    if ((err = checkResultType(data)) != 0) {
+        return err;
+    }
+
+    // Cache successful, unprocessed data so other clients can apply their own transformations.
+    if (!cache_hit && !client.get_meta && !process) {
+        cache_write(cache, request, data, log_malloc_list, user_defined_type_list, environment, 8,
+                    CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        udaErrorLog(client, REQUEST_BLOCK{1, request}, nullptr);
+        closeUdaError();
+    }
+    return 0;
+}
+
 int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
-                  METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
+                  BatchReply& reply,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
                   int* server_timeout)
@@ -432,6 +584,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         protocol_version = client_block->version;
     }
 
+    reply.extended = protocol_version >= UDA_BATCH_PROTOCOL_VERSION && (clientFlags & CLIENTFLAG_BATCH_REPLY);
+    reply.collect = reply.extended && (clientFlags & CLIENTFLAG_BATCH_COLLECT);
+
     // The client request may originate from a server.
     // Is the Originating server an externally facing server? If so then switch to this mode: preserve local access policy
 
@@ -481,6 +636,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     if ((err = protocol2(server_input, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, nullptr, log_malloc_list,
                          user_defined_type_list, request_block, protocol_version, log_struct_list,
                          private_flags, malloc_source)) != 0) {
+        *fatal = 1;
         UDA_THROW_ERROR(err, "Protocol 1 Error (Receiving Client Request)");
     }
 
@@ -490,8 +646,23 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     printServerBlock(*server_block);
     printRequestBlock(*request_block);
 
-    data_block_list->count = request_block->num_requests;
-    data_block_list->data = (DATA_BLOCK*)calloc(data_block_list->count, sizeof(DATA_BLOCK));
+    if (request_block->num_requests > 0) {
+        data_block_list->data = static_cast<DATA_BLOCK*>(calloc(request_block->num_requests, sizeof(DATA_BLOCK)));
+        if (data_block_list->data == nullptr) {
+            UDA_THROW_ERROR(ERROR_ALLOCATING_HEAP, "Unable to allocate result blocks");
+        }
+        data_block_list->count = request_block->num_requests;
+        if (client_block->get_meta) {
+            try {
+                reply.metadata.resize(data_block_list->count);
+            } catch (const std::bad_alloc&) {
+                UDA_THROW_ERROR(ERROR_ALLOCATING_META_DATA_HEAP, "Unable to allocate result metadata");
+            }
+        }
+        for (int i = 0; i < data_block_list->count; ++i) {
+            initDataBlock(&data_block_list->data[i]);
+        }
+    }
 
     //------------------------------------------------------------------------------------------------------------------
     // Prepend Proxy Host to Source to redirect client request
@@ -597,62 +768,6 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         UDA_LOG(UDA_LOG_DEBUG, "source: %s\n", request_block->source);
     }
 
-# else
-
-    for (int i = 0; i < request_block->num_requests; ++i) {
-        REQUEST_DATA* request = &request_block->requests[i];
-
-        std::string work;
-        if (request->api_delim[0] != '\0') {
-            work = fmt::format("UDA{}", request->api_delim);
-        } else {
-            work = fmt::format("UDA{}", environment.api_delim);
-        }
-
-        if (environment.server_proxy[0] != '\0' && strncasecmp(request->source, work.c_str(), work.size()) != 0) {
-
-            // Check the Server Version is Compatible with the Originating client version ?
-
-            if (client_block->version < 6) {
-                UDA_THROW_ERROR(999,
-                                "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
-            }
-
-            // Test for Proxy calling itself indirectly => potential infinite loop
-            // The UDA Plugin strips out the host and port data from the source so the originating server details are never passed.
-
-            if (request->api_delim[0] != '\0') {
-                work = fmt::format("UDA{}{}", request->api_delim, environment.server_this);
-            } else {
-                work = fmt::format("UDA{}{}", environment.api_delim, environment.server_this);
-            }
-
-            if (strstr(request->source, work.c_str()) != nullptr) {
-                UDA_THROW_ERROR(999,
-                                "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
-            }
-
-            // Check string length compatibility
-
-            if (strlen(request->source) >=
-                (STRING_LENGTH - 1 - strlen(environment.server_proxy) - 4 + strlen(request->api_delim))) {
-                UDA_THROW_ERROR(999, "PROXY redirection: The source argument string is too long!");
-            }
-
-            // Prepend the redirection UDA server details
-
-            if (request->api_delim[0] != '\0') {
-                work = fmt::format("UDA{}{}/{}", request->api_delim, environment.server_proxy, request->source);
-            } else {
-                work = fmt::format("UDA{}{}/{}", environment.api_delim, environment.server_proxy, request->source);
-            }
-
-            strcpy(request->source, work.c_str());
-
-            UDA_LOG(UDA_LOG_DEBUG, "PROXY Redirection to %s\n", environment.server_proxy);
-            UDA_LOG(UDA_LOG_DEBUG, "source: %s\n", request->source);
-        }
-    }
 # endif
 
     //----------------------------------------------------------------------
@@ -661,18 +776,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     udaAccessLog(TRUE, *client_block, *request_block, *server_block,
                  *total_datablock_size);
 
-    //----------------------------------------------------------------------
-    // Initialise Data Structures
-
-    initDataSource(&metadata_block->data_source);
-    initSignalDesc(&metadata_block->signal_desc);
-    initSignal(&metadata_block->signal_rec);
-
     //----------------------------------------------------------------------------------------------
     // If this is a PUT request then receive the putData structure
 
     for (int i = 0; i < request_block->num_requests; ++i) {
-        REQUEST_DATA* request = &request_block->requests[0];
+        REQUEST_DATA* request = &request_block->requests[i];
 
         initPutDataBlockList(&request->putDataBlockList);
 
@@ -694,131 +802,43 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     UDA_LOG(UDA_LOG_DEBUG, "****** Incoming tcp packet received without error. Accessing data.\n");
 
-    //----------------------------------------------------------------------------------------------
-    // Decode the API Arguments: determine appropriate data plug-in to use
-    // Decide on Authentication procedure
-
+    const bool batch = reply.extended || request_block->num_requests > 1;
     for (int i = 0; i < request_block->num_requests; ++i) {
-        auto request = &request_block->requests[i];
-        if (protocol_version >= 6) {
-            if ((err = udaServerPlugin(request, &metadata_block->data_source, &metadata_block->signal_desc,
-                                       &pluginList, getServerEnvironment())) != 0) {
-                return err;
-            }
-        } else {
-            if ((err = udaServerLegacyPlugin(request, &metadata_block->data_source, &metadata_block->signal_desc)) !=
-                0) {
-                return err;
-            }
-        }
-    }
+        auto* request = &request_block->requests[i];
+        auto* data_block = &data_block_list->data[i];
+        METADATA_BLOCK scratch{};
+        auto& metadata = client_block->get_meta ? reply.metadata[i] : scratch;
 
-    //------------------------------------------------------------------------------------------------
-    // Query the Database: Internal or External Data Sources
-    // Read the Data or Create the Composite/Derived Data
-    // Apply XML Actions to Data
-
-    for (int i = 0; i < request_block->num_requests; ++i) {
-        auto request = &request_block->requests[i];
-
-        auto cache_block = cache_read(cache, request, log_malloc_list, user_defined_type_list, environment, 8,
-                                      CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
-        if (cache_block != nullptr) {
-            data_block_list->data[i] = *cache_block;
+        err = fetchRequest(request, *client_block, data_block, batch, metadata, cache, log_struct_list, private_flags);
+        if (err == 0) {
             continue;
         }
 
-        DATA_BLOCK* data_block = &data_block_list->data[i];
-        int depth = 0;
-        err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
-                         &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
-                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version);
-
-        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8, CLIENTFLAG_CACHE,
-                    log_struct_list, private_flags, malloc_source);
-    }
-
-    for (int i = 0; i < request_block->num_requests; ++i) {
-        request_block->requests[i].function[0] = '\0';
-    }
-
-    DATA_SOURCE* data_source = &metadata_block->data_source;
-    SIGNAL_DESC* signal_desc = &metadata_block->signal_desc;
-    UDA_LOG(UDA_LOG_DEBUG,
-            "======================== ******************** ==========================================\n");
-    UDA_LOG(UDA_LOG_DEBUG, "Archive      : %s \n", data_source->archive);
-    UDA_LOG(UDA_LOG_DEBUG, "Device Name  : %s \n", data_source->device_name);
-    UDA_LOG(UDA_LOG_DEBUG, "Signal Name  : %s \n", signal_desc->signal_name);
-    UDA_LOG(UDA_LOG_DEBUG, "File Path    : %s \n", data_source->path);
-    UDA_LOG(UDA_LOG_DEBUG, "File Name    : %s \n", data_source->filename);
-    UDA_LOG(UDA_LOG_DEBUG, "Pulse Number : %d \n", data_source->exp_number);
-    UDA_LOG(UDA_LOG_DEBUG, "Pass Number  : %d \n", data_source->pass);
-//    UDA_LOG(UDA_LOG_DEBUG, "Recursive #  : %d \n", depth);
-    printRequestBlock(*request_block);
-    printDataSource(*data_source);
-    printSignal(metadata_block->signal_rec);
-    printSignalDesc(*signal_desc);
-    printDataBlockList(*data_block_list);
-    printIdamErrorStack();
-    UDA_LOG(UDA_LOG_DEBUG,
-            "======================== ******************** ==========================================\n");
-
-    if (err != 0) return err;
-
-    //------------------------------------------------------------------------------------------------
-    // Server-Side Data Processing
-
-    if (client_block->get_dimdble || client_block->get_timedble || client_block->get_scalar) {
-        for (int i = 0; i < data_block_list->count; ++i) {
-            DATA_BLOCK* data_block = &data_block_list->data[i];
-            if (serverProcessing(*client_block, data_block) != 0) {
-                UDA_THROW_ERROR(779, "Server-Side Processing Error");
-            }
-        }
-    }
-
-    //----------------------------------------------------------------------------
-    // Check the Client can receive the data type: Version dependent
-    // Otherwise inform the client via the server state block
-
-    for (int i = 0; i < data_block_list->count; ++i) {
-        DATA_BLOCK* data_block = &data_block_list->data[i];
-
-        if (protocol_version < 6 && data_block->data_type == UDA_TYPE_STRING) {
-            data_block->data_type = UDA_TYPE_CHAR;
+        if (!reply.collect) {
+            reply.failed_index = i;
+            return err;
         }
 
-        if (data_block->data_n > 0 &&
-            (protocolVersionTypeTest(protocol_version, data_block->data_type) ||
-             protocolVersionTypeTest(protocol_version, data_block->error_type))) {
-            UDA_THROW_ERROR(999,
-                            "The Data has a type that cannot be passed to the Client: A newer client library version is required.");
-        }
+        UDA_ERROR_STACK errors;
+        errors.nerrors = 0;
+        concatUdaError(&errors);
+        REQUEST_BLOCK failed_request{};
+        failed_request.num_requests = 1;
+        failed_request.requests = request;
+        udaErrorLog(*client_block, failed_request, &errors);
+        closeUdaError();
 
-        if (data_block->rank > 0) {
-            DIMS dim;
-            for (unsigned int j = 0; j < data_block->rank; j++) {
-                dim = data_block->dims[j];
-                if (protocolVersionTypeTest(protocol_version, dim.data_type) ||
-                    protocolVersionTypeTest(protocol_version, dim.error_type)) {
-                    UDA_THROW_ERROR(999,
-                                    "A Coordinate Data has a numerical type that cannot be passed to the Client: A newer client library version is required.");
-                }
-            }
-        }
+        freeDataBlock(data_block);
+        initDataBlock(data_block);
+        data_block->errcode = err;
+        strcpy(data_block->error_msg, errors.nerrors ? errors.idamerror[0].msg : "Unable to complete data request");
     }
 
-    //----------------------------------------------------------------------------
-    // End of Error Trap #1
-    // If an error has occued within this trap, then a problem occured accessing data
-    // The server block should be returned with the error stack
-
-    return err;
+    return 0;
 }
 
 int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
-                 SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
-                 ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
+                 SERVER_BLOCK* server_block, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
                  XDR* server_input, XDR* server_output, unsigned int* total_datablock_size, int* server_tot_block_time,
                  int* server_timeout)
 {
@@ -840,9 +860,9 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         initLogMallocList(log_malloc_list);
 
         int server_closedown = 0;
-        err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
-                            data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
-                            total_datablock_size, server_timeout);
+        BatchReply reply;
+        err = handleRequest(request_block, client_block, server_block, reply, data_block_list, fatal,
+                            &server_closedown, cache, log_struct_list, server_input, total_datablock_size, server_timeout);
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
@@ -853,8 +873,11 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
 
         UDA_LOG(UDA_LOG_DEBUG, "Handle Request Error: %d [%d]\n", err, *fatal);
 
-        err = reportToClient(server_block, data_block_list, client_block, err, metadata_block,
-                             log_struct_list, server_input, server_output, total_datablock_size);
+        err = reportToClient(server_block, data_block_list, client_block, err, reply,
+                             log_struct_list, server_output, total_datablock_size);
+        if (err != 0) {
+            *fatal = 1;
+        }
 
         UDA_LOG(UDA_LOG_DEBUG, "Data structures sent to client\n");
         UDA_LOG(UDA_LOG_DEBUG, "Report To Client Error: %d [%d]\n", err, *fatal);
@@ -880,14 +903,6 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         UDA_LOG(UDA_LOG_DEBUG, "freeDataBlockList\n");
         freeDataBlockList(data_block_list);
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeActions\n");
-        freeActions(actions_desc);
-
-        UDA_LOG(UDA_LOG_DEBUG, "freeActions\n");
-        freeActions(actions_sig);
-
-        freeRequestBlock(request_block);
-
         //----------------------------------------------------------------------------
         // Write the Error Log Record & Free Error Stack Heap
 
@@ -899,6 +914,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
 
         UDA_LOG(UDA_LOG_DEBUG, "udaErrorLog\n");
         udaErrorLog(*client_block, *request_block, &server_block->idamerrorstack);
+        freeRequestBlock(request_block);
 
         UDA_LOG(UDA_LOG_DEBUG, "closeUdaError\n");
         closeUdaError();

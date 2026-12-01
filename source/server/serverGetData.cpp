@@ -55,9 +55,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 #ifndef PROXYSERVER
     if (original_request == 0 || *depth == 0) {
         original_request = request_data->request;
-        if (request_data->request != REQUEST_READ_XML) {
-            if (STR_STARTSWITH(request_data->signal, "<?xml")) original_xml = 1;
-        }
+        original_xml = request_data->request != REQUEST_READ_XML && STR_STARTSWITH(request_data->signal, "<?xml");
     }
 
     if (original_xml == 1 && *depth == 1) {

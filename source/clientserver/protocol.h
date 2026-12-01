@@ -77,4 +77,7 @@ int protocol2_serv(XDR* xdrs, int protocol_id, int direction, int* token, LOGMAL
                           LOGSTRUCTLIST* log_struct_list,
                           unsigned int private_flags, int malloc_source, int *serverVersion);
 
+struct DataBlockList;
+int receiveDataBlockList(XDR* xdrs, DataBlockList* blocks, int protocol_version, int expected_count);
+
 #endif // UDA_CLIENTSERVER_UDA_PROTOCOL_H

@@ -17,6 +17,7 @@
 #include <logging/logging.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/printStructs.h>
 
 #include "makeClientRequestBlock.h"
@@ -24,6 +25,10 @@
 #include "udaClient.h"
 #include "accAPI.h"
 #include "getEnvironment.h"
+
+#include <cstring>
+#include <memory>
+#include <vector>
 
 #ifdef MEMDEBUG
 #include <mcheck.h>
@@ -257,6 +262,26 @@ int idamGetBatchAPI(const char** signals, const char** sources, int count, int* 
 
 int idamGetBatchAPIWithHost(const char** signals, const char** sources, int count, int* handles, const char* host, int port)
 {
+#ifndef FATCLIENT
+    if (count < 0 || (count > 0 && handles == nullptr)) {
+        return -UDA_INVALID_BATCH_ARGUMENT;
+    }
+    for (int i = 0; i < count; ++i) {
+        handles[i] = -1;
+    }
+    try {
+        std::vector<UDA_BATCH_ITEM> items(count);
+        int rc = idamGetBatchAPIExWithHost(signals, sources, count, UDA_BATCH_RAISE, items.data(), nullptr, host, port);
+        if (rc == 0) {
+            for (int i = 0; i < count; ++i) {
+                handles[i] = items[i].handle;
+            }
+        }
+        return rc;
+    } catch (const std::bad_alloc&) {
+        return -ERROR_ALLOCATING_HEAP;
+    }
+#else
     CLIENT_FLAGS* client_flags = udaClientFlags();
 
     // Lock the thread
@@ -356,4 +381,273 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     // Unlock the thread
     udaUnlockThread();
     return err;
+#endif
+}
+
+static UDA_BATCH_ERROR batchError(int index, int code, const char* message)
+{
+    UDA_BATCH_ERROR error{};
+    error.index = index;
+    error.code = code;
+    strncpy(error.message, message && *message ? message : "Unable to complete batch request", STRING_LENGTH - 1);
+    return error;
+}
+
+static int publishBatchError(const UDA_BATCH_ERROR& error, UDA_BATCH_ERROR* failure)
+{
+    if (failure != nullptr) {
+        *failure = error;
+    }
+    auto* stack = getUdaServerErrorStack();
+    if (stack->nerrors == 0 || stack->idamerror[0].code != error.code ||
+        strcmp(stack->idamerror[0].msg, error.message) != 0) {
+        stack->nerrors = 0;
+        initUdaErrorStack();
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, error.code, error.message);
+        concatUdaError(stack);
+        closeUdaError();
+    }
+    return error.code > 0 ? -error.code : error.code;
+}
+
+static UDA_BATCH_ERROR batchExchangeError(int index, int rc)
+{
+    const auto* stack = getUdaServerErrorStack();
+    if (stack->nerrors != 0 && stack->idamerror[0].code != 0) {
+        return batchError(index, stack->idamerror[0].code, stack->idamerror[0].msg);
+    }
+    return batchError(index, rc, nullptr);
+}
+
+static void initBatchResults(UDA_BATCH_ITEM* items, int count, UDA_BATCH_ERROR* failure)
+{
+    if (failure != nullptr) {
+        *failure = {};
+        failure->index = -1;
+    }
+    if (items != nullptr) {
+        for (int i = 0; i < count; ++i) {
+            items[i] = {};
+            items[i].handle = -1;
+            items[i].error.index = i;
+        }
+    }
+}
+
+struct BatchHandles {
+    explicit BatchHandles(size_t count) : values(count, -1) {}
+    ~BatchHandles()
+    {
+        for (int handle : values) {
+            if (handle >= 0) {
+                udaFree(handle);
+            }
+        }
+    }
+    std::vector<int> values;
+};
+
+#ifndef FATCLIENT
+static void releaseBatchHandles(UDA_BATCH_ITEM* items, int count)
+{
+    for (int i = 0; i < count; ++i) {
+        if (items[i].handle >= 0) {
+            udaFree(items[i].handle);
+            items[i].handle = -1;
+        }
+    }
+}
+
+static int takeBatchResult(int index, int& handle, bool collect, UDA_BATCH_ITEM& item, UDA_BATCH_ERROR* failure)
+{
+    if (handle < 0) {
+        return publishBatchError(batchError(-1, ERROR_CONDITION_UNKNOWN, "Batch result did not contain a handle"), failure);
+    }
+    const int code = getIdamErrorCode(handle);
+    if (code != 0) {
+        auto error = batchError(index, code, getIdamErrorMsg(handle));
+        udaFree(handle);
+        handle = -1;
+        if (!collect) {
+            return publishBatchError(error, failure);
+        }
+        item.error = error;
+    } else {
+        item.handle = handle;
+        handle = -1;
+    }
+    return 0;
+}
+
+static int getBatch(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
+                    UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure)
+{
+    auto* client_flags = udaClientFlags();
+    static bool reopen_logs = true;
+    if (udaStartup(0, client_flags, &reopen_logs) != 0) {
+        return publishBatchError(batchError(-1, PROBLEM_OPENING_LOGS, "Unable to open client logs"), failure);
+    }
+
+    REQUEST_BLOCK request_block{};
+    std::unique_ptr<REQUEST_BLOCK, decltype(&freeRequestBlock)> owner(&request_block, freeRequestBlock);
+    request_block.requests = static_cast<REQUEST_DATA*>(calloc(count, sizeof(REQUEST_DATA)));
+    if (request_block.requests == nullptr) {
+        return publishBatchError(batchError(-1, ERROR_ALLOCATING_HEAP, "Unable to allocate batch requests"), failure);
+    }
+
+    const bool collect = policy == UDA_BATCH_COLLECT;
+    std::vector<int> input_indices;
+    input_indices.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        auto* request = &request_block.requests[request_block.num_requests];
+        initRequestData(request);
+        initUdaErrorStack();
+        int err;
+        if (signals[i] == nullptr || sources[i] == nullptr) {
+            err = UDA_INVALID_BATCH_ARGUMENT;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Signal and source must be strings");
+        } else {
+            err = makeClientRequestData(signals[i], sources[i], request);
+        }
+        if (err != 0) {
+            auto* stack = getUdaServerErrorStack();
+            stack->nerrors = 0;
+            concatUdaError(stack);
+            closeUdaError();
+            auto error = batchExchangeError(i, err);
+            if (!collect) {
+                return publishBatchError(error, failure);
+            }
+            items[i].error = error;
+            stack->nerrors = 0;
+            continue;
+        }
+        ++request_block.num_requests;
+        input_indices.push_back(i);
+    }
+
+    if (input_indices.empty()) {
+        return 0;
+    }
+    BatchHandles handles(input_indices.size());
+    int failed_index = -1;
+    int rc = idamClientBatch(&request_block, handles.values.data(), collect, &failed_index);
+    if (rc == -UDA_BATCH_UNSUPPORTED && failed_index < 0 && !client_flags->get_meta) {
+        // The server has completed the handshake. No batch has been sent.
+        for (size_t i = 0; i < input_indices.size(); ++i) {
+            REQUEST_BLOCK single{1, &request_block.requests[i]};
+            const int index = input_indices[i];
+            rc = idamClientBatch(&single, &handles.values[i], collect, &failed_index);
+            if (rc != 0) {
+                auto error = batchExchangeError(failed_index == 0 ? index : -1, rc);
+                if (!collect || error.index < 0) {
+                    releaseBatchHandles(items, count);
+                    return publishBatchError(error, failure);
+                }
+                items[index].error = error;
+            } else if ((rc = takeBatchResult(index, handles.values[i], collect, items[index], failure)) != 0) {
+                releaseBatchHandles(items, count);
+                return rc;
+            }
+        }
+        getUdaServerErrorStack()->nerrors = 0;
+        return 0;
+    }
+
+    if (rc != 0) {
+        const int index = failed_index >= 0 ? input_indices[failed_index] : -1;
+        return publishBatchError(batchExchangeError(index, rc), failure);
+    }
+    for (size_t i = 0; i < handles.values.size(); ++i) {
+        const int index = input_indices[i];
+        rc = takeBatchResult(index, handles.values[i], collect, items[index], failure);
+        if (rc != 0) {
+            releaseBatchHandles(items, count);
+            return rc;
+        }
+    }
+    return 0;
+}
+
+int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int count,
+                            UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure,
+                            const char* host, int port)
+{
+    struct ThreadLock {
+        ThreadLock() { udaLockThread(); }
+        ~ThreadLock() { udaUnlockThread(); }
+    } lock;
+
+    getUdaServerErrorStack()->nerrors = 0;
+    initBatchResults(items, count, failure);
+    if (count < 0 || (count > 0 && (signals == nullptr || sources == nullptr || items == nullptr)) ||
+        (policy != UDA_BATCH_RAISE && policy != UDA_BATCH_COLLECT)) {
+        return publishBatchError(batchError(-1, UDA_INVALID_BATCH_ARGUMENT, "Invalid batch arguments"), failure);
+    }
+    if (count == 0) {
+        return 0;
+    }
+    if (host != nullptr) {
+        putIdamServerHost(host);
+    }
+    if (port != 0) {
+        putIdamServerPort(port);
+    }
+    try {
+        return getBatch(signals, sources, count, policy, items, failure);
+    } catch (const std::bad_alloc&) {
+        releaseBatchHandles(items, count);
+        return publishBatchError(batchError(-1, ERROR_ALLOCATING_HEAP, "Unable to allocate batch results"), failure);
+    }
+}
+
+#else
+int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int count,
+                            UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure,
+                            const char* host, int port)
+{
+    initBatchResults(items, count, failure);
+    if (policy != UDA_BATCH_RAISE) {
+        return publishBatchError(batchError(-1, UDA_BATCH_UNSUPPORTED,
+                                             "Batch collection requires the network client"), failure);
+    }
+    if (count < 0 || (count > 0 && (signals == nullptr || sources == nullptr || items == nullptr))) {
+        return publishBatchError(batchError(-1, UDA_INVALID_BATCH_ARGUMENT, "Invalid batch arguments"), failure);
+    }
+    if (count == 0) {
+        return 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (signals[i] == nullptr || sources[i] == nullptr) {
+            return publishBatchError(batchError(i, UDA_INVALID_BATCH_ARGUMENT, "Signal and source must be strings"), failure);
+        }
+    }
+    try {
+        BatchHandles handles(count);
+        int rc = idamGetBatchAPIWithHost(signals, sources, count, handles.values.data(), host, port);
+        if (rc != 0) {
+            return publishBatchError(batchExchangeError(-1, rc), failure);
+        }
+        for (int i = 0; i < count; ++i) {
+            const int code = getIdamErrorCode(handles.values[i]);
+            if (code != 0) {
+                auto error = batchError(i, code, getIdamErrorMsg(handles.values[i]));
+                return publishBatchError(error, failure);
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            items[i].handle = handles.values[i];
+            handles.values[i] = -1;
+        }
+        return 0;
+    } catch (const std::bad_alloc&) {
+        return publishBatchError(batchError(-1, ERROR_ALLOCATING_HEAP, "Unable to allocate batch results"), failure);
+    }
+}
+#endif
+
+int idamGetBatchAPIEx(const char** signals, const char** sources, int count,
+                     UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure)
+{
+    return idamGetBatchAPIExWithHost(signals, sources, count, policy, items, failure, nullptr, 0);
 }

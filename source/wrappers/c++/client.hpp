@@ -6,6 +6,7 @@
 #include <exception>
 #include <unordered_map>
 #include <cstdint>
+#include <optional>
 
 #include <clientserver/export.h>
 
@@ -124,6 +125,30 @@ class Result;
 class Signal;
 class Client;
 
+enum class BatchErrorPolicy { Raise, Collect };
+
+struct BatchError {
+    size_t index;
+    std::string signal;
+    std::string source;
+    int code;
+    std::string message;
+};
+
+class LIBRARY_API BatchException : public ServerException {
+public:
+    explicit BatchException(BatchError error);
+    const BatchError& error() const { return error_; }
+
+private:
+    BatchError error_;
+};
+
+struct BatchItem {
+    const Result* result = nullptr;  // Owned by the client, like a result from get().
+    std::optional<BatchError> error;
+};
+
 class ResultList {
 public:
     ResultList(std::unordered_map<int, size_t> indices, Client& client);
@@ -157,6 +182,10 @@ public:
 
     uda::ResultList get_batch(const std::vector<std::string>& signals, const std::string& source);
     uda::ResultList get_batch(const std::vector<std::pair<std::string, std::string>>& requests);
+    std::vector<BatchItem> get_batch(const std::vector<std::string>& signals, const std::string& source,
+                                     BatchErrorPolicy policy);
+    std::vector<BatchItem> get_batch(const std::vector<std::pair<std::string, std::string>>& requests,
+                                     BatchErrorPolicy policy);
 
     int getFileID(int handle);
 

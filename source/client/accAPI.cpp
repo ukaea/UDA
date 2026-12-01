@@ -293,12 +293,12 @@ static int findNewHandleIndex()
     return -1;
 }
 
-int udaGetNewDataHandle()
+static int newDataHandle(bool allow_reuse)
 {
     CLIENT_FLAGS* client_flags = udaClientFlags();
     int newHandleIndex = -1;
 
-    if ((client_flags->flags & CLIENTFLAG_REUSELASTHANDLE || client_flags->flags & CLIENTFLAG_FREEREUSELASTHANDLE) &&
+    if (allow_reuse && (client_flags->flags & (CLIENTFLAG_REUSELASTHANDLE | CLIENTFLAG_FREEREUSELASTHANDLE)) &&
         (newHandleIndex = getIdamThreadLastHandle()) >= 0) {
         if (client_flags->flags & CLIENTFLAG_FREEREUSELASTHANDLE) {
             udaFree(newHandleIndex);
@@ -323,6 +323,18 @@ int udaGetNewDataHandle()
     putIdamThreadLastHandle(newHandleIndex);
     return newHandleIndex;
 }
+
+int udaGetNewDataHandle()
+{
+    return newDataHandle(true);
+}
+
+#ifndef FATCLIENT
+int udaGetNewDataHandleWithoutReuse()
+{
+    return newDataHandle(false);
+}
+#endif
 
 //--------------------------------------------------------------
 /* Notes:
