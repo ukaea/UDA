@@ -271,6 +271,13 @@ else()
   add_compile_definitions( NOLIBMEMCACHED )
 endif()
 
+# Old compilers' std::filesystem library (UDA_STDFS_LIBRARY, above; e.g. GCC 8 on Rocky 8).
+# Linked globally so that every target compiling a source that uses it gets it, including
+# tests that build sources such as refusal_log.cpp directly rather than linking a library.
+if( UDA_STDFS_LIBRARY )
+  link_libraries( ${UDA_STDFS_LIBRARY} )
+endif()
+
 add_subdirectory( source )
 include( UDAPkgConfig )
 uda_install_pkgconfig()
