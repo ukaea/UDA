@@ -38,6 +38,14 @@ mkdir -p "$UDA_LOG"
 export DYLD_LIBRARY_PATH="$UDA_INSTALL/lib:$UDA_INSTALL/lib/plugins"
 export LD_LIBRARY_PATH="$UDA_INSTALL/lib:$UDA_INSTALL/lib/plugins"
 
+# On a Landlock build the cfg confines the server to the prefix it was configured for.
+# The rig loads libraries from $UDA_INSTALL, which may be a different prefix (CI installs a
+# second copy), so it must be readable too. Without this every plugin fails to load
+# and each request still answers OK, with no data.
+if [ -n "${UDA_LANDLOCK_READONLY_PATHS:-}" ]; then
+    export UDA_LANDLOCK_READONLY_PATHS="$UDA_INSTALL/lib:$UDA_LANDLOCK_READONLY_PATHS"
+fi
+
 case "${UDA_E2E_MODE:-oidc}" in
   none)
     unset UDA_SERVER_AUTHENTICATION
