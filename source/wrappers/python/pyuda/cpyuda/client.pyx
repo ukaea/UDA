@@ -1,6 +1,5 @@
 #cython: language_level=3
 
-import os
 import numpy as np
 cimport uda
 cimport numpy as np
@@ -10,7 +9,6 @@ from libc.stdlib cimport malloc, free
 from libc.string cimport strlen
 
 
-_pid = None
 _properties = {
     "get_datadble": ("GET_DATA_DOUBLE", False),
     "get_dimdble": ("GET_DIM_DOUBLE", False),
@@ -42,14 +40,10 @@ else:
     Properties = type(b'Properties', (), {v[0]:k for k,v in _properties.items()})
 
 
-def set_pid():
-    global _pid
-    _pid = os.getpid()
-
-
 def set_property(prop_name, value):
     if prop_name.lower() not in _properties:
         raise ValueError('invalid property ' + prop_name)
+    check_client_pid()
     if _properties[prop_name][1]:
         prop_string = prop_name + '=' + str(value)
         uda.udaSetProperty(prop_string.encode())
@@ -62,6 +56,7 @@ def set_property(prop_name, value):
 def get_property(prop_name):
     if prop_name.lower() not in _properties:
         raise ValueError('invalid property ' + prop_name)
+    check_client_pid()
     prop = uda.udaGetProperty(prop_name.encode())
     if _properties[prop_name][1]:
         return prop
@@ -70,10 +65,12 @@ def get_property(prop_name):
 
 
 def get_server_host_name():
+    check_client_pid()
     return uda.getIdamServerHost().decode()
 
 
 def get_server_port():
+    check_client_pid()
     return uda.getIdamServerPort()
 
 
@@ -86,28 +83,32 @@ def get_build_date():
 
 
 def set_server_host_name(host_name):
+    check_client_pid()
     uda.putIdamServerHost(host_name.encode())
 
 
 def set_server_port(port):
+    check_client_pid()
     uda.putIdamServerPort(port)
 
 
 def close_connection():
+    check_client_pid()
     uda.closeAllConnections()
 
 
 def get_server_protocol_version():
+    check_client_pid()
     return uda.getIdamServerVersion()
 
 
 def get_server_uuid():
+    check_client_pid()
     return uda.getIdamServerDOI().decode()
 
 
 def get_data(signal, source):
-    if _pid != os.getpid():
-        raise ClientException("Calling client from a process different to process in which library was initialised")
+    check_client_pid()
     handle = uda.idamGetAPI(signal.encode(), source.encode())
     cdef const char* err_msg
     cdef int err_code
@@ -124,8 +125,7 @@ def get_data(signal, source):
 
 
 def get_data_batch(signals, sources):
-    if _pid != os.getpid():
-        raise ClientException("Calling client from a process different to process in which library was initialised")
+    check_client_pid()
     assert len(signals) == len(sources)
     cdef const char** signals_array = <const char**>malloc(len(signals) * sizeof(char*))
     cdef const char** sources_array = <const char**>malloc(len(sources) * sizeof(char*))
@@ -313,8 +313,7 @@ cdef put_string(const char* instruction, const char* data):
 
 
 def put_data(instruction, data=None):
-    if _pid != os.getpid():
-        raise ClientException("Calling client from a process different to process in which library was initialised")
+    check_client_pid()
     if isinstance(data, np.ndarray):
         if np.PyArray_TYPE(data) not in (np.NPY_STRING, np.NPY_UNICODE):
             return put_ndarray(instruction, data)

@@ -29,6 +29,7 @@ cdef class TreeNode:
         return tree_node
 
     def _load_children(self):
+        check_client_pid()
         cdef int num_children = uda.getNodeChildrenCount(self._node)
         cdef uda.NTREE* child
         for i in range(num_children):
@@ -42,6 +43,7 @@ cdef class TreeNode:
         return self._children
 
     def name(self):
+        check_client_pid()
         cdef const char* name = uda.getNodeStructureName(self._node)
         return name.decode() if name is not NULL else ""
 
@@ -62,7 +64,7 @@ cdef class TreeNode:
         return to_python_c(type, rank, shape, point, data, <PyObject*>self._handle)
 
     cdef _import_data(self):
-        cdef uda.LOGMALLOCLIST* logmalloclist = uda.getIdamLogMallocList(self._handle)
+        cdef uda.LOGMALLOCLIST* logmalloclist = uda.getIdamLogMallocList(int(self._handle))
         cdef const char** anames = <const char**>uda.getNodeAtomicNames(logmalloclist, self._node)
 
         cdef int size = uda.getNodeAtomicCount(self._node)

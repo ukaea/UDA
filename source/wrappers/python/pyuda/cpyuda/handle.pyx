@@ -12,7 +12,9 @@ cdef class Handle:
         self._handle = handle
 
     def __int__(self):
+        check_client_pid()
         return self._handle
 
     def __dealloc__(self):
-        uda.udaFree(self._handle)
+        if _client_pid == pyuda_getpid():
+            uda.udaFree(self._handle)

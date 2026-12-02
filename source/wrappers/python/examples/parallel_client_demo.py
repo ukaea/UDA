@@ -1,46 +1,38 @@
+import argparse
+import multiprocessing
+
 import pyuda
-import multiprocessing as mp
-from enum import Enum, auto
-from collections import namedtuple
-
-ConnectionDetails = namedtuple('ConnectionDetails', ['name', 'port'])
-RequestData = namedtuple('RequestData', ['signal', 'source'])
-client = pyuda.Client()
-
-class Result(Enum):
-    SOME = auto()
-    ERROR = auto()
 
 
-def task(queue: mp.Queue, server: ConnectionDetails, request: RequestData):
-    # move client instantiation here to avoid errors
-    # client = pyuda.Client()
-    pyuda.Client.port = server.port
-    pyuda.Client.server = server.name
-
-    try:
-        result = client.get(*request)
-        queue.put((Result.SOME, result))
-    except Exception as e:
-        queue.put((Result.ERROR, e))
+def request_help(server, port):
+    pyuda.Client.server = server
+    pyuda.Client.port = port
+    client = pyuda.Client()
+    print(client.get('help::help()'))
 
 
 def main():
-    server = ConnectionDetails("uda2.mast.l", 56565)
-    request = RequestData("help::help()", "")
+    parser = argparse.ArgumentParser(description='Request UDA help from a spawned worker.')
+    parser.add_argument('server', help='UDA server hostname or IP address')
+    parser.add_argument('port', type=int, help='UDA server port')
+    parser.add_argument('--timeout', type=float, default=10, help='Worker timeout in seconds')
+    args = parser.parse_args()
 
-    # No error if start method is "spawn" or if client is only 
-    # instantiated in task (after fork)
-    mp.set_start_method('fork')
-    print("process start method is: " + mp.get_start_method())
+    context = multiprocessing.get_context('spawn')
+    worker = context.Process(target=request_help, args=(args.server, args.port))
+    worker.start()
+    try:
+        worker.join(args.timeout)
+        if worker.is_alive():
+            raise SystemExit(f'UDA worker timed out after {args.timeout:g} seconds')
+        if worker.exitcode != 0:
+            raise SystemExit(f'UDA worker exited with status {worker.exitcode}')
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        worker.close()
 
-    results_q = mp.Queue()
-    p = mp.Process(target=task, args=(results_q, server, request))
-    p.start()
-    item = results_q.get()
-    print(item)
-    p.join()
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

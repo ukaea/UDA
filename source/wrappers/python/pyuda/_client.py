@@ -46,14 +46,19 @@ class ClientMeta(type):
         cpyuda.set_server_host_name(value)
 
 
-def _target(server, port, queue):
-    Client.port = port
-    Client.server = server
+def _probe_connection(server, port):
     try:
+        Client.server = server
+        Client.port = port
         result = cpyuda.get_data("help::help()", "")
-        queue.put(result.is_string())
-    except cpyuda.ServerException as ex:
-        print("cpyuda.ServerException: %s" % ex)
+        return result.error_code() == 0 and result.is_string()
+    except cpyuda.UDAException:
+        return False
+
+
+def _send_connection_result(server, port, sender):
+    with sender:
+        sender.send(_probe_connection(server, port))
 
 
 class Client(with_metaclass(ClientMeta, object)):
@@ -66,8 +71,6 @@ class Client(with_metaclass(ClientMeta, object)):
     __metaclass__ = ClientMeta
 
     def __init__(self, debug_level=logging.ERROR):
-        cpyuda.set_pid()
-
         self.version = __version__
         assert self.version == cpyuda.get_build_version().decode(), "mismatching pyuda and c-library versions"
 
@@ -239,19 +242,48 @@ class Client(with_metaclass(ClientMeta, object)):
 
     @classmethod
     def test_connection(cls, timeout=1):
+        """Probe the configured endpoint in a fresh process, raising on timeout."""
         import multiprocessing
-        queue = multiprocessing.Queue()
-        p = multiprocessing.Process(target=_target, args=(cls.server, cls.port, queue))
-        p.start()
-        p.join(timeout)
-        if p.is_alive():
-            p.terminate()
-            p.join()
-            raise TimeoutError("Connection test timed out after %1.2f seconds"
-                               % timeout)
-        if queue.empty():
-            return False
-        return queue.get()
+        import subprocess
+
+        server, port = cls.server, cls.port
+        main = sys.modules['__main__']
+        if getattr(main, '__spec__', None) is None and (getattr(main, '__file__', None) or '').startswith('<'):
+            # Python cannot re-import a script read from stdin when spawning a worker.
+            try:
+                probe = subprocess.run(
+                    [sys.executable, '-c',
+                     'import sys; from pyuda._client import _probe_connection; '
+                     'sys.exit(0 if _probe_connection(sys.argv[1], int(sys.argv[2])) else 1)',
+                     server, str(port)],
+                    timeout=timeout,
+                )
+                return probe.returncode == 0
+            except subprocess.TimeoutExpired:
+                raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+
+        context = multiprocessing.get_context('spawn')
+        receiver, sender = context.Pipe(duplex=False)
+        with receiver, sender:
+            worker = context.Process(target=_send_connection_result, args=(server, port, sender))
+            worker.start()
+            sender.close()
+            try:
+                worker.join(timeout)
+                if worker.is_alive():
+                    raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout)
+                if worker.exitcode != 0:
+                    return False
+                # The worker sends only one boolean, which fits in the pipe before it exits.
+                try:
+                    return receiver.poll() and receiver.recv() is True
+                except EOFError:
+                    return False
+            finally:
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join()
+                worker.close()
 
     @classmethod
     def query_server_version(cls):
