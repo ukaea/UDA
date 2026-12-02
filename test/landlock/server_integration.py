@@ -16,7 +16,8 @@ def client(library, port):
     uda.getIdamErrorMsg.restype = ctypes.c_char_p
     handle = uda.idamGetAPIWithHost(b"help::help()", b"", b"127.0.0.1", int(port))
     if handle < 0 or uda.getIdamErrorCode(handle) != 0:
-        raise RuntimeError(f"plugin request failed: handle={handle}, error={uda.getIdamErrorMsg(handle)!r}")
+        message = uda.getIdamErrorMsg(handle)
+        raise RuntimeError(f"plugin request failed: handle={handle}, error={message.decode() if message else None!r}")
 
 
 def integration(server, library, plugin, disabled=False):
@@ -58,9 +59,9 @@ def integration(server, library, plugin, disabled=False):
             assert diagnostic.encode() in result.stdout, result.stdout
 
         def serve(settings):
-            """Run one client request against a server started with env plus settings."""
+            """Run one client request against a server started with env plus settings (None unsets a variable)."""
             clear_logs()
-            run_env = dict(env, **settings)
+            run_env = {key: value for key, value in dict(env, **settings).items() if value is not None}
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(1)
@@ -105,11 +106,23 @@ def integration(server, library, plugin, disabled=False):
         assert "Landlock disabled by UDA_LANDLOCK" in logs(), logs()
         assert "Landlock filesystem policy enforced" not in logs(), logs()
 
+        # A plugin library that Landlock blocks must be reported to the client, not sent as an empty success.
+        # UDA_PLUGIN_FAIL_ON_LOAD is unset (the default) so no load-time errors are queued for the request.
+        system = [path for path in ("/usr", "/lib", "/lib64", "/etc/ld.so.cache") if Path(path).exists()]
+        client_status, output, server_status = serve({"UDA_LANDLOCK_READONLY_PATHS": ":".join([str(configuration)] + system),
+                                                      "UDA_LANDLOCK_READWRITE_PATHS": str(scratch),
+                                                      "UDA_PLUGIN_FAIL_ON_LOAD": None})
+        assert client_status != 0, "request for an unloadable plugin succeeded:\n" + output
+        assert "Plugin HELP is registered but could not be loaded" in output, output + "\n" + logs()
+        assert Path(plugin).name in output, output
+        assert str(Path(plugin).parent) not in output, "server paths were sent to the client:\n" + output
+        assert str(Path(plugin)) in logs(), "the server log should name the full library path:\n" + logs()
+        assert server_status == 0, f"server exited {server_status} after an unloadable plugin request"
+
         # Libraries are readable, scratch is writable, and no paths grant execution.
         # Logs were opened before enforcement.
         # Include all UDA dependency libraries in the build tree, not just libuda_client.
-        readable = [str(configuration), str(build_root)]
-        readable += [path for path in ("/usr", "/lib", "/lib64", "/etc/ld.so.cache") if Path(path).exists()]
+        readable = [str(configuration), str(build_root)] + system
         client_status, output, server_status = serve({"UDA_LANDLOCK_READONLY_PATHS": ":".join(readable),
                                                       "UDA_LANDLOCK_READWRITE_PATHS": str(scratch)})
         assert client_status == 0, output + "\n" + logs()
