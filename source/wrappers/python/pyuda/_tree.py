@@ -71,9 +71,7 @@ class Tree(Data):
         return self._name
 
     def _import_children(self):
-        self._children = []
-        for child in self._cnode.children():
-            self._children.append(Tree(child))
+        self._children = [Tree(child) for child in self._cnode.children()]
 
     def __repr__(self):
         return "<Tree: {0}>".format(self._name)

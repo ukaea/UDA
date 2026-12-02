@@ -26,11 +26,13 @@ cdef class CapnpTreeNode:
     cdef new_(Handle handle, uda.TreeReader* tree, uda.NodeReader* node):
         cdef char* data
         cdef int num
+        cdef int handle_id
         tree_node = CapnpTreeNode()
         tree_node._handle = handle
         if tree == NULL:
-            data = uda.getIdamData(int(handle))
-            num = uda.getIdamDataNum(int(handle))
+            handle_id = checked_handle_id(handle)
+            data = uda.getIdamData(handle_id)
+            num = uda.getIdamDataNum(handle_id)
             tree_node._tree = uda.uda_capnp_deserialise(data, num)
             tree_node._node = uda.uda_capnp_read_root(tree_node._tree)
         else:

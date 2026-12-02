@@ -21,9 +21,6 @@ install(
   COMPONENT python-source
 )
 
-if( NOT DEFINED UDA_INSTALL_PYTHON_SOURCE_DIR )
-  set( UDA_INSTALL_PYTHON_SOURCE_DIR "python_installer" )
-endif()
 install(
   FILES examples/parallel_client_demo.py
   DESTINATION ${UDA_INSTALL_PYTHON_SOURCE_DIR}/examples

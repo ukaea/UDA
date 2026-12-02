@@ -18,17 +18,18 @@ cdef class Result:
     cdef dict _meta
 
     def __init__(self, Handle handle):
+        cdef int handle_id = checked_handle_id(handle)
         self._handle = handle
-        self._is_tree = 1 if uda.setIdamDataTree(int(handle)) != 0 else 0
+        self._is_tree = 1 if uda.setIdamDataTree(handle_id) != 0 else 0
         cdef uda.SIGNAL_DESC* signal_desc
         cdef uda.DATA_SOURCE* source
         self._meta = {}
-        if int(handle) >= 0 and uda.getIdamProperties(int(handle)).get_meta:
-            signal_desc = uda.getIdamSignalDesc(int(handle))
+        if handle_id >= 0 and uda.getIdamProperties(handle_id).get_meta:
+            signal_desc = uda.getIdamSignalDesc(handle_id)
             self._meta["signal_name"] = signal_desc.signal_name
             self._meta["signal_alias"] = signal_desc.signal_alias
 
-            source = uda.getIdamDataSource(int(handle))
+            source = uda.getIdamDataSource(handle_id)
             self._meta["path"] = source.path
             self._meta["filename"] = source.filename
             self._meta["format"] = source.format
@@ -37,33 +38,20 @@ cdef class Result:
             self._meta["pass_date"] = source.pass_date
 
     def error_message(self):
-        return uda.getIdamErrorMsg(int(self._handle))
+        return uda.getIdamErrorMsg(checked_handle_id(self._handle))
 
     def error_code(self):
-        return uda.getIdamErrorCode(int(self._handle))
+        return uda.getIdamErrorCode(checked_handle_id(self._handle))
 
     def rank(self):
-        cdef int rank = uda.getIdamRank(int(self._handle))
-        return rank
-
-    cdef int _size(self):
-        cdef int size = uda.getIdamDataNum(int(self._handle))
-        return size
-
-    cdef int _type(self, int data_type):
-        cdef int type
-        if data_type == DataType.DATA:
-            type = uda.getIdamDataType(int(self._handle))
-        else:
-            type = uda.getIdamErrorType(int(self._handle))
-        return type
+        return uda.getIdamRank(checked_handle_id(self._handle))
 
     def is_string(self):
-        cdef int type = uda.getIdamDataType(int(self._handle))
+        cdef int type = uda.getIdamDataType(checked_handle_id(self._handle))
         return type == 17
 
     def is_capnp(self):
-        cdef int type = uda.getIdamDataType(int(self._handle))
+        cdef int type = uda.getIdamDataType(checked_handle_id(self._handle))
         IF CAPNP:
             return type == 22
         ELSE:
@@ -77,27 +65,27 @@ cdef class Result:
         ELSE:
             raise NotImplementedError('UDA built without Capn Proto support.')
 
-    cdef const char* _get_data(self, int data_type):
-        cdef const char* data
-        if data_type == DataType.DATA:
-            data = uda.getIdamData(int(self._handle))
-        else:
-            data = uda.getIdamError(int(self._handle))
-        return data
-
     cdef _data(self, int data_type):
-        cdef const char* data = self._get_data(data_type)
+        cdef int handle_id = checked_handle_id(self._handle)
+        cdef const char* data
+        cdef int type
+        if data_type == DataType.DATA:
+            data = uda.getIdamData(handle_id)
+            type = uda.getIdamDataType(handle_id)
+        else:
+            data = uda.getIdamError(handle_id)
+            type = uda.getIdamErrorType(handle_id)
+
+        cdef int rank = uda.getIdamRank(handle_id)
         cdef int size
-        cdef int type = self._type(data_type)
-        cdef int rank = uda.getIdamRank(int(self._handle))
         cdef int i
         cdef np.npy_intp shape[1024]
         if rank == 0:
-            size = self._size()
+            size = uda.getIdamDataNum(handle_id)
             shape[0] = <np.npy_intp> size
         else:
             for i in range(rank):
-                size = uda.getIdamDimNum(int(self._handle), rank - 1 - i)
+                size = uda.getIdamDimNum(handle_id, rank - 1 - i)
                 shape[i] = <np.npy_intp> size
         arr = to_python_i(type, rank, shape, <void *>data)
         if isinstance(arr, np.ndarray):
@@ -112,19 +100,23 @@ cdef class Result:
         return self._data(DataType.ERRORS)
 
     def label(self):
-        return uda.getIdamDataLabel(int(self._handle)).decode(errors='replace') if int(self._handle) >= 0 else ""
+        cdef int handle_id = checked_handle_id(self._handle)
+        return uda.getIdamDataLabel(handle_id).decode(errors='replace') if handle_id >= 0 else ""
 
     def units(self):
-        return uda.getIdamDataUnits(int(self._handle)).decode(errors='replace') if int(self._handle) >= 0 else ""
+        cdef int handle_id = checked_handle_id(self._handle)
+        return uda.getIdamDataUnits(handle_id).decode(errors='replace') if handle_id >= 0 else ""
 
     def description(self):
-        return uda.getIdamDataDesc(int(self._handle)).decode(errors='replace') if int(self._handle) >= 0 else ""
+        cdef int handle_id = checked_handle_id(self._handle)
+        return uda.getIdamDataDesc(handle_id).decode(errors='replace') if handle_id >= 0 else ""
 
     def shape(self):
-        cdef int rank = uda.getIdamRank(int(self._handle))
+        cdef int handle_id = checked_handle_id(self._handle)
+        cdef int rank = uda.getIdamRank(handle_id)
         shape = numpy.zeros(rank, dtype=numpy.int32)
         for i in range(rank):
-            shape[i] = uda.getIdamDimNum(int(self._handle), rank - 1 - i)
+            shape[i] = uda.getIdamDimNum(handle_id, rank - 1 - i)
         return shape
 
     def dim(self, num, data_type):
@@ -134,24 +126,24 @@ cdef class Result:
         return bool(self._is_tree)
 
     def tree(self):
-        cdef uda.NTREE* root = uda.getIdamDataTree(int(self._handle))
+        cdef uda.NTREE* root = uda.getIdamDataTree(checked_handle_id(self._handle))
         return TreeNode.new_(self._handle, root)
 
     def meta(self):
         return self._meta
 
     def has_time_dim(self):
-        cdef int order = uda.getIdamOrder(int(self._handle))
+        cdef int order = uda.getIdamOrder(checked_handle_id(self._handle))
         return order >= 0
 
     def time_order(self):
-        cdef int order = uda.getIdamOrder(int(self._handle))
+        cdef int order = uda.getIdamOrder(checked_handle_id(self._handle))
         return order
 
     def time_dim(self, data_type):
-        cdef int order = uda.getIdamOrder(int(self._handle))
+        cdef int order = uda.getIdamOrder(checked_handle_id(self._handle))
         return Dim(self._handle, order, data_type)
 
     def data_block_size(self):
-        return uda.getIdamTotalDataBlockSize(int(self._handle))
+        return uda.getIdamTotalDataBlockSize(checked_handle_id(self._handle))
 

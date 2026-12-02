@@ -64,7 +64,7 @@ cdef class TreeNode:
         return to_python_c(type, rank, shape, point, data, <PyObject*>self._handle)
 
     cdef _import_data(self):
-        cdef uda.LOGMALLOCLIST* logmalloclist = uda.getIdamLogMallocList(int(self._handle))
+        cdef uda.LOGMALLOCLIST* logmalloclist = uda.getIdamLogMallocList(checked_handle_id(self._handle))
         cdef const char** anames = <const char**>uda.getNodeAtomicNames(logmalloclist, self._node)
 
         cdef int size = uda.getNodeAtomicCount(self._node)

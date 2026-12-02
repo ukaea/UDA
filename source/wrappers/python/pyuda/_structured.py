@@ -131,9 +131,7 @@ class StructuredData(StructuredDataImpl, TreeDisplayer):
         return self._name
 
     def _import_children(self):
-        self._children = []
-        for child in self._cnode.children():
-            self._children.append(StructuredData(child))
+        self._children = [StructuredData(child) for child in self._cnode.children()]
 
     def _check_name(self, name):
         name = name.translate(self._translation_table)
