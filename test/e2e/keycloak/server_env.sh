@@ -7,6 +7,8 @@
 # UDA_E2E_MODE selects the authentication posture:
 #   none   plain TCP, no OIDC       (baseline: proves the transport works)
 #   oidc   OIDC with a claim policy (the real subject of the tests)
+#   multi  OIDC with several identity providers, read from the TOML file named by
+#          UDA_E2E_AUTH_CONFIG (becomes UDA_SERVER_AUTH_CONFIG)
 
 UDA_INSTALL=${1:-${UDA_INSTALL:-}}
 if [ -z "$UDA_INSTALL" ] || [ ! -x "$UDA_INSTALL/bin/uda_server" ]; then
@@ -65,6 +67,23 @@ case "${UDA_E2E_MODE:-oidc}" in
     # service path, not an access control mechanism.
     export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
     # subject.id defaults to the token's email claim, as the AuthZEN reference server expects.
+    ;;
+  multi)
+    if [ -z "${UDA_E2E_AUTH_CONFIG:-}" ]; then
+        echo "server_env.sh: multi mode needs UDA_E2E_AUTH_CONFIG (a TOML auth config)" >&2
+        return 1 2>/dev/null || exit 1
+    fi
+    export UDA_SERVER_AUTHENTICATION=OIDC
+    # The providers and their policies come from the file. Setting any per-provider
+    # UDA_SERVER_OIDC_* variable as well is a configuration error, so none is set here.
+    export UDA_SERVER_AUTH_CONFIG=$UDA_E2E_AUTH_CONFIG
+    # Process-wide settings stay in the environment, as in oidc mode.
+    export UDA_SERVER_OIDC_ALLOW_HTTP=1
+    export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
+    # The server reads the file on every connection, after the sandbox is in place.
+    if [ -n "${UDA_LANDLOCK_READONLY_PATHS:-}" ]; then
+        export UDA_LANDLOCK_READONLY_PATHS="$UDA_SERVER_AUTH_CONFIG:$UDA_LANDLOCK_READONLY_PATHS"
+    fi
     ;;
   *)
     echo "server_env.sh: unknown UDA_E2E_MODE '${UDA_E2E_MODE}'" >&2

@@ -1,9 +1,8 @@
 #include "claim_policy.h"
 #include "claim_access.h"
+#include "string_utils.h"
 
-#include <algorithm>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 
 namespace uda {
@@ -15,22 +14,13 @@ namespace {
 
 ClaimOp parse_op(const std::string& s)
 {
-    std::string lower = s;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    const std::string lower = to_lower(s);
     if (lower == "exists")        return ClaimOp::Exists;
     if (lower == "equals")        return ClaimOp::Equals;
     if (lower == "contains")      return ClaimOp::Contains;
     if (lower == "contains_word") return ClaimOp::ContainsWord;
     if (lower == "contains_any")  return ClaimOp::ContainsAny;
     throw std::invalid_argument("Unknown claim op: " + s);
-}
-
-std::string trim(const std::string& s)
-{
-    const auto first = s.find_first_not_of(" \t");
-    if (first == std::string::npos) return "";
-    const auto last = s.find_last_not_of(" \t");
-    return s.substr(first, last - first + 1);
 }
 
 bool is_op_name(const std::string& s)
@@ -46,20 +36,8 @@ bool is_op_name(const std::string& s)
 // True for the schemes that put colons inside a claim name: http(s) URLs and URNs.
 bool is_uri_scheme(const std::string& s)
 {
-    std::string lower = s;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    const std::string lower = to_lower(s);
     return lower == "https" || lower == "http" || lower == "urn";
-}
-
-std::vector<std::string> split(const std::string& s, char delim)
-{
-    std::vector<std::string> result;
-    std::istringstream ss(s);
-    std::string token;
-    while (std::getline(ss, token, delim)) {
-        result.push_back(token);
-    }
-    return result;
 }
 
 bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& error)
@@ -112,10 +90,8 @@ bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& e
                 error = "Required claim '" + rule.path + "' is missing";
                 return false;
             }
-            const auto options = split(rule.value, ',');
-            for (const auto& raw : options) {
-                const auto opt = trim(raw);
-                if (!opt.empty() && claim_contains_element(*maybe_val, opt)) return true;
+            for (const auto& opt : split_list(rule.value)) {
+                if (claim_contains_element(*maybe_val, opt)) return true;
             }
             error = "Claim '" + rule.path + "' does not contain any of '" + rule.value + "'";
             return false;

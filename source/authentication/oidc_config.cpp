@@ -2,6 +2,7 @@
 
 #include "auth_error.h"
 #include "claim_policy.h"
+#include "string_utils.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -22,37 +23,6 @@ namespace uda {
 namespace authentication {
 
 namespace {
-
-// Case-insensitive; an unrecognised value keeps the (secure) default rather than
-// silently reading as false.
-bool parse_bool_env(const char* var, bool default_val)
-{
-    return uda::common::env_config::evaluate_bool_param(var, default_val);
-}
-
-std::string trim(const std::string& s)
-{
-    const auto first = s.find_first_not_of(" \t");
-    if (first == std::string::npos) return "";
-    const auto last = s.find_last_not_of(" \t");
-    return s.substr(first, last - first + 1);
-}
-
-// "RS256, ES256" is the natural spelling; the spaces are not part of the names, and empty
-// items are dropped.
-std::vector<std::string> split_csv(const std::string& s)
-{
-    std::vector<std::string> result;
-    std::istringstream ss(s);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-        token = trim(token);
-        if (!token.empty()) {
-            result.push_back(token);
-        }
-    }
-    return result;
-}
 
 // The environment variables that describe a provider. Any of these alongside
 // UDA_SERVER_AUTH_CONFIG is a conflict.
@@ -197,8 +167,8 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
     if (const auto algs = get_string_list(table, "allowed_algs", where, false)) {
         cfg.allowed_algs.clear();
         for (const auto& alg : *algs) {
-            if (!trim(alg).empty()) {
-                cfg.allowed_algs.push_back(trim(alg));
+            if (auto name = trim(alg); !name.empty()) {
+                cfg.allowed_algs.push_back(std::move(name));
             }
         }
         if (cfg.allowed_algs.empty()) {
@@ -287,14 +257,14 @@ OidcConfig OidcConfig::from_env()
     // A comma-separated list of algorithm names is the one list the environment carries. A
     // list of providers it does not: that needs the TOML file.
     if (const char* v = getenv("UDA_SERVER_OIDC_ALLOWED_ALGS")) {
-        cfg.allowed_algs = split_csv(v);
+        cfg.allowed_algs = split_list(v);
     }
     if (cfg.allowed_algs.empty()) {
         cfg.allowed_algs = {"RS256"};
     }
 
-    cfg.verify_issuer   = parse_bool_env("UDA_SERVER_OIDC_VERIFY_ISSUER", true);
-    cfg.verify_audience = parse_bool_env("UDA_SERVER_OIDC_VERIFY_AUDIENCE", !cfg.audience.empty());
+    cfg.verify_issuer   = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_VERIFY_ISSUER", true);
+    cfg.verify_audience = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_VERIFY_AUDIENCE", !cfg.audience.empty());
 
     if (const char* v = getenv("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS")) {
         int skew = atoi(v);

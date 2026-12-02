@@ -259,5 +259,6 @@ UDA_EXTERNAL_SERVER=1 UDA_HOST=uda.example.org UDA_PORT=56565 \
 ```
 
 It checks acceptance, refusal with the right codes, the audit records, and protocol
-compatibility. It needs the test realm for its tokens, so it suits a staging server rather
+compatibility. The multi-provider checks need a server the suite starts itself
+(`UDA_INSTALL`), so they are skipped in this mode. It needs the test realm for its tokens, so it suits a staging server rather
 than production.

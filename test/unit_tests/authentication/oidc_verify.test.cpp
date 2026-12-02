@@ -637,12 +637,16 @@ TEST_CASE("authenticate follows OIDC discovery when jwks_uri not set directly", 
 TEST_CASE("authenticate rejects discovery when issuer in doc mismatches config", "[oidc_verify]")
 {
     const auto& k = test_key();
-    const std::string token = TokenBuilder{}.build(k);
 
     OidcConfig cfg;
     // Use a unique issuer URL so this test's discovery URL is not already in the
     // process-global discovery cache from the "follows OIDC discovery" test above.
     cfg.issuer          = "https://bad-discovery.example.com";
+    // The token names the configured issuer, so it is the discovery document, not the
+    // token, that disagrees.
+    TokenBuilder builder;
+    builder.issuer = cfg.issuer;
+    const std::string token = builder.build(k);
     cfg.audience        = "test-audience";
     cfg.allowed_algs    = {"RS256"};
     cfg.verify_issuer   = true;

@@ -19,6 +19,8 @@ secret:
   ignored-paths:
     # Keycloak realm import: client secret and the two test users' passwords.
     - test/e2e/keycloak/uda-test-realm.json
+    # The second, partner realm for the multi-provider tests: its client secret and users.
+    - test/e2e/keycloak/uda-partner-realm.json
     # Obtains tokens from the realm above; defaults name the same test credentials.
     - test/e2e/keycloak/mint-token.sh
     # Bring-up for the rig; sets the throwaway Keycloak bootstrap admin password.

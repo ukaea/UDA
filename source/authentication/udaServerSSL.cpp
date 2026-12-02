@@ -58,6 +58,9 @@ using uda::authentication::first_env;
 using uda::authentication::AuthErrorCode;
 using uda::authentication::authErrorToUdaCode;
 using uda::authentication::get_peer_info;
+using uda::authentication::load_ca_certificates;
+using uda::authentication::log_openssl_errors;
+using uda::authentication::ssl_error_name;
 using uda::authentication::record_refused_request;
 using uda::authentication::RefusalReason;
 using uda::authentication::RefusalRecord;
@@ -67,7 +70,6 @@ using uda::authentication::TlsRefusalFields;
 static void initUdaServerSSL();
 static SslCtxPtr create_server_context();
 static void load_server_certificate(SSL_CTX* ctx);
-static void load_ca_certificates(SSL_CTX* ctx, const std::string& path);
 static void configure_server_tls_server_only(SSL_CTX* ctx);
 static void configure_server_tls_mutual(SSL_CTX* ctx);
 static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy);
@@ -77,35 +79,14 @@ void putUdaServerSSLSocket(int socket) { g_state.ssl_socket = socket; }
 
 bool getUdaServerSSLDisabled() { return g_state.ssl_disabled; }
 
-static const char* server_ssl_error_name(int err)
-{
-    switch (err) {
-        case SSL_ERROR_NONE:             return "SSL_ERROR_NONE";
-        case SSL_ERROR_ZERO_RETURN:      return "SSL_ERROR_ZERO_RETURN";
-        case SSL_ERROR_WANT_READ:        return "SSL_ERROR_WANT_READ";
-        case SSL_ERROR_WANT_WRITE:       return "SSL_ERROR_WANT_WRITE";
-        case SSL_ERROR_WANT_CONNECT:     return "SSL_ERROR_WANT_CONNECT";
-        case SSL_ERROR_WANT_ACCEPT:      return "SSL_ERROR_WANT_ACCEPT";
-        case SSL_ERROR_WANT_X509_LOOKUP: return "SSL_ERROR_WANT_X509_LOOKUP";
-        case SSL_ERROR_SYSCALL:          return "SSL_ERROR_SYSCALL";
-        case SSL_ERROR_SSL:              return "SSL_ERROR_SSL";
-        default:                         return "SSL_ERROR_UNKNOWN";
-    }
-}
-
 void reportServerSSLErrorCode(int rc)
 {
     const int err = SSL_get_error(g_state.ssl.get(), rc);
-    const char* msg = server_ssl_error_name(err);
+    const char* msg = ssl_error_name(err);
     addIdamError(UDA_CODE_ERROR_TYPE, "udaSSL", 999, msg);
     AUTH_LOG(UDA_LOG_ERROR, "Auth: SSL error: %s\n", msg);
 
-    char detail[256];
-    unsigned long ossl_err;
-    while ((ossl_err = ERR_get_error()) != 0) {
-        ERR_error_string_n(ossl_err, detail, sizeof(detail));
-        AUTH_LOG(UDA_LOG_ERROR, "Auth: SSL error detail: %s\n", detail);
-    }
+    log_openssl_errors();
 
     if (g_state.ssl != nullptr) {
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(g_state.ssl.get()));
@@ -207,18 +188,6 @@ static void load_server_certificate(SSL_CTX* ctx)
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: Server cert and key loaded and verified\n");
 }
 
-static void load_ca_certificates(SSL_CTX* ctx, const std::string& path)
-{
-    if (path.empty()) {
-        throw AuthError(AuthErrorCode::TlsConfigInvalid,
-            "No CA certificate path; set UDA_SERVER_TLS_CA_CERT");
-    }
-    if (SSL_CTX_load_verify_locations(ctx, path.c_str(), nullptr) < 1) {
-        throw AuthError(AuthErrorCode::TlsConfigInvalid,
-            "Failed to load CA certificates from: " + path);
-    }
-}
-
 static void configure_server_tls_server_only(SSL_CTX* ctx)
 {
     AUTH_LOG(UDA_LOG_INFO, "Auth: Configuring server TLS: server-only (client cert not required)\n");
@@ -234,7 +203,7 @@ static void configure_server_tls_mutual(SSL_CTX* ctx)
     const char* crlist = first_env({"UDA_SERVER_TLS_CA_CRL",  "UDA_SERVER_CA_TLS_CRL",  "UDA_SERVER_CA_SSL_CRL"});
 
     load_server_certificate(ctx);
-    load_ca_certificates(ctx, ca == nullptr ? "" : ca);
+    load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_SERVER_TLS_CA_CERT");
 
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
     SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
@@ -425,19 +394,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
     if ((rc = SSL_accept(g_state.ssl.get())) < 1) {
         const int ssl_err = SSL_get_error(g_state.ssl.get(), rc);
 
-        // Capture first OpenSSL error string before draining the queue.
-        char ssl_err_buf[256] = {};
-        unsigned long ossl_err = ERR_get_error();
-        if (ossl_err != 0) {
-            ERR_error_string_n(ossl_err, ssl_err_buf, sizeof(ssl_err_buf));
-            AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS error detail: %s\n", ssl_err_buf);
-            unsigned long next_err;
-            while ((next_err = ERR_get_error()) != 0) {
-                char tmp[256];
-                ERR_error_string_n(next_err, tmp, sizeof(tmp));
-                AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS error detail: %s\n", tmp);
-            }
-        }
+        log_openssl_errors();
 
         if (g_state.ssl != nullptr) {
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(g_state.ssl.get()));
@@ -456,7 +413,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
         } else {
             AUTH_LOG(UDA_LOG_ERROR,
                 "Auth: TLS handshake failed (%s mode=%s)\n",
-                server_ssl_error_name(ssl_err), tlsModeStr(getServerTlsMode()));
+                ssl_error_name(ssl_err), tlsModeStr(getServerTlsMode()));
         }
 
         if (errno != 0) {
@@ -465,7 +422,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
 
         refuse_tls((vr != X509_V_OK) ? classify_verify_result(vr)
                                       : RefusalReason::TlsHandshakeFailed,
-                   std::string("TLS handshake failed (") + server_ssl_error_name(ssl_err) + ")");
+                   std::string("TLS handshake failed (") + ssl_error_name(ssl_err) + ")");
     }
 
     AUTH_LOG(UDA_LOG_INFO, "Auth: TLS handshake succeeded (version=%s cipher=%s)\n",

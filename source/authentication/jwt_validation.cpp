@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
@@ -61,6 +62,50 @@ std::string fetch_jwks_cached(const std::string& uri,
     }
 
     return result;
+}
+
+// An issuer value from an unverified token, made safe to put in an error message and the
+// audit log: printable ASCII only, and bounded.
+std::string describe_untrusted_issuer(const std::string& iss)
+{
+    constexpr std::size_t max_len = 128;
+    std::string out;
+    for (const char c : iss) {
+        if (out.size() == max_len) {
+            out += "...";
+            break;
+        }
+        out += (c >= 0x20 && c < 0x7f) ? c : '?';
+    }
+    return out;
+}
+
+// jwt::decode throws its own exception types for a token that is not even structurally a
+// JWT (bad base64, wrong segment count). Those are token faults, not internal errors, so
+// they are classified here rather than escaping the AuthError family and surfacing to the
+// client as a generic 999.
+jwt::decoded_jwt<jwt::traits::nlohmann_json> decode_token(const std::string& token)
+{
+    try {
+        return jwt::decode(token);
+    } catch (const std::exception& e) {
+        throw AuthError(AuthErrorCode::TokenInvalid,
+            std::string("Token is not a well-formed JWT: ") + e.what());
+    }
+}
+
+// The token's iss, before its signature has been checked, or nullopt if it has none.
+// Only ever compared against configured issuers: never fetched from, never trusted.
+std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded)
+{
+    if (!decoded.has_issuer()) {
+        return std::nullopt;
+    }
+    try {
+        return decoded.get_issuer();
+    } catch (const std::exception&) {
+        throw AuthError(AuthErrorCode::TokenInvalid, "Token 'iss' claim is not a string");
+    }
 }
 
 } // namespace
@@ -168,18 +213,7 @@ public:
     // issuer key rotation transparent. Never logs or exposes the raw token.
     [[nodiscard]] PayloadType verify_token(const std::string& token) const
     {
-        // jwt::decode throws its own exception types for a token that is not even
-        // structurally a JWT (bad base64, wrong segment count). Those are token faults,
-        // not internal errors, so they are classified here rather than escaping the
-        // AuthError family and surfacing to the client as a generic 999.
-        const auto decoded = [&] {
-            try {
-                return jwt::decode(token);
-            } catch (const std::exception& e) {
-                throw AuthError(AuthErrorCode::TokenInvalid,
-                    std::string("Token is not a well-formed JWT: ") + e.what());
-            }
-        }();
+        const auto decoded = decode_token(token);
 
         // Without a key id the only usable key is a JWKS's sole key (some providers omit
         // kid when they publish just one). verify_with_jwks handles that case; refreshing
@@ -458,6 +492,22 @@ static PayloadType authenticate_impl(const std::string& token,
         cfg.issuer.c_str(), cfg.client_id.c_str(), cfg.audience.c_str(),
         cfg.verify_issuer, cfg.verify_audience, cfg.clock_skew_seconds);
 
+    // A token from another issuer is refused here, on its unverified iss, before discovery
+    // or the key set is fetched: its key id means nothing to this issuer, and looking it up
+    // would report the wrong fault. The issuer is checked again, against the verified
+    // claims, after the signature.
+    if (cfg.verify_issuer && !cfg.issuer.empty()) {
+        const auto iss = unverified_issuer(decode_token(token));
+        if (!iss) {
+            throw AuthError(AuthErrorCode::TokenBadIssuer, "Token has no issuer (iss) claim");
+        }
+        if (*iss != cfg.issuer) {
+            throw AuthError(AuthErrorCode::TokenBadIssuer,
+                "Token issuer '" + describe_untrusted_issuer(*iss) +
+                "' does not match the configured issuer '" + cfg.issuer + "'");
+        }
+    }
+
     const detail::TokenVerifier ctx(cfg, fetcher, cache);
     PayloadType payload = ctx.verify_token(token);
 
@@ -513,25 +563,6 @@ PayloadType authenticate(const std::string& token,
     return authenticate_impl(token, cfg, fetcher, cache);
 }
 
-namespace {
-
-// An issuer value from an unverified token, made safe to put in an error message and the
-// audit log: printable ASCII only, and bounded.
-std::string describe_untrusted_issuer(const std::string& iss)
-{
-    constexpr std::size_t max_len = 128;
-    std::string out;
-    for (const char c : iss) {
-        if (out.size() == max_len) {
-            out += "...";
-            break;
-        }
-        out += (c >= 0x20 && c < 0x7f) ? c : '?';
-    }
-    return out;
-}
-
-} // anonymous namespace
 
 const OidcConfig& select_provider(const AuthConfig& config, const std::string& token)
 {
@@ -543,31 +574,21 @@ const OidcConfig& select_provider(const AuthConfig& config, const std::string& t
         return config.providers.front();
     }
 
-    std::string iss;
-    try {
-        const auto decoded = jwt::decode(token);
-        if (!decoded.has_issuer()) {
-            throw AuthError(AuthErrorCode::TokenBadIssuer,
-                "Token has no issuer (iss) claim; this server trusts " +
-                std::to_string(config.providers.size()) + " identity providers and selects one by issuer");
-        }
-        iss = decoded.get_issuer();
-    } catch (const AuthError&) {
-        throw;
-    } catch (const std::exception& e) {
-        // Not a well-formed JWT, or an iss that is not a string.
-        throw AuthError(AuthErrorCode::TokenInvalid,
-            std::string("Token is not a well-formed JWT: ") + e.what());
+    const auto iss = unverified_issuer(decode_token(token));
+    if (!iss) {
+        throw AuthError(AuthErrorCode::TokenBadIssuer,
+            "Token has no issuer (iss) claim; this server trusts " +
+            std::to_string(config.providers.size()) + " identity providers and selects one by issuer");
     }
 
     for (const auto& provider : config.providers) {
-        if (provider.issuer == iss) {
+        if (provider.issuer == *iss) {
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: token issuer matches provider '%s'\n", provider.name.c_str());
             return provider;
         }
     }
     throw AuthError(AuthErrorCode::TokenBadIssuer,
-        "Token issuer '" + describe_untrusted_issuer(iss) + "' is not one of this server's trusted identity providers");
+        "Token issuer '" + describe_untrusted_issuer(*iss) + "' is not one of this server's trusted identity providers");
 }
 
 PayloadType authenticate(const std::string& token)

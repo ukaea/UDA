@@ -34,10 +34,12 @@ using uda::authentication::AuthError;
 using uda::authentication::first_env;
 using uda::authentication::AuthErrorCode;
 using uda::authentication::authErrorToUdaCode;
+using uda::authentication::load_ca_certificates;
+using uda::authentication::log_openssl_errors;
+using uda::authentication::ssl_error_name;
 
 static SslCtxPtr create_client_context();
 static void load_client_certificate(SSL_CTX* ctx, const HostData* host);
-static void load_ca_certificates(SSL_CTX* ctx, const std::string& path);
 static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host);
 static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host);
 static void connect_tls_connection(SSL_CTX* ctx);
@@ -110,22 +112,6 @@ SSL* getUdaClientSSL()
     return g_state.ssl.get();
 }
 
-static const char* ssl_error_name(int err)
-{
-    switch (err) {
-        case SSL_ERROR_NONE:             return "SSL_ERROR_NONE";
-        case SSL_ERROR_ZERO_RETURN:      return "SSL_ERROR_ZERO_RETURN";
-        case SSL_ERROR_WANT_READ:        return "SSL_ERROR_WANT_READ";
-        case SSL_ERROR_WANT_WRITE:       return "SSL_ERROR_WANT_WRITE";
-        case SSL_ERROR_WANT_CONNECT:     return "SSL_ERROR_WANT_CONNECT";
-        case SSL_ERROR_WANT_ACCEPT:      return "SSL_ERROR_WANT_ACCEPT";
-        case SSL_ERROR_WANT_X509_LOOKUP: return "SSL_ERROR_WANT_X509_LOOKUP";
-        case SSL_ERROR_SYSCALL:          return "SSL_ERROR_SYSCALL";
-        case SSL_ERROR_SSL:              return "SSL_ERROR_SSL";
-        default:                         return "SSL_ERROR_UNKNOWN";
-    }
-}
-
 void reportSSLErrorCode(int rc)
 {
     const int err = SSL_get_error(getUdaClientSSL(), rc);
@@ -133,12 +119,7 @@ void reportSSLErrorCode(int rc)
     UDA_ADD_ERROR(999, msg);
     AUTH_LOG(UDA_LOG_ERROR, "Auth: SSL error: %s\n", msg);
 
-    char detail[256];
-    unsigned long ossl_err;
-    while ((ossl_err = ERR_get_error()) != 0) {
-        ERR_error_string_n(ossl_err, detail, sizeof(detail));
-        AUTH_LOG(UDA_LOG_ERROR, "Auth: SSL error detail: %s\n", detail);
-    }
+    log_openssl_errors();
 
     if (getUdaClientSSL() != nullptr) {
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(getUdaClientSSL()));
@@ -266,19 +247,6 @@ static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
     X509_free(client_cert);
 }
 
-static void load_ca_certificates(SSL_CTX* ctx, const std::string& path)
-{
-    if (path.empty()) {
-        throw AuthError(AuthErrorCode::TlsConfigInvalid,
-            "No CA certificate path; set UDA_CLIENT_TLS_CA_CERT");
-    }
-    UDA_LOG(UDA_LOG_DEBUG, "CA SSL certificates: %s\n", path.c_str());
-    if (SSL_CTX_load_verify_locations(ctx, path.c_str(), nullptr) < 1) {
-        throw AuthError(AuthErrorCode::TlsConfigInvalid,
-            "Failed to load CA certificates from: " + path);
-    }
-}
-
 static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
 {
     const std::string empty;
@@ -286,7 +254,7 @@ static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
     const char* ca = first_env_or_host(
         {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
-    load_ca_certificates(ctx, ca == nullptr ? "" : ca);
+    load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
     SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
     UDA_LOG(UDA_LOG_DEBUG, "Server-only TLS context configured\n");
@@ -299,7 +267,7 @@ static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
     const char* ca = first_env_or_host(
         {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
-    load_ca_certificates(ctx, ca == nullptr ? "" : ca);
+    load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     load_client_certificate(ctx, host);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
     SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
@@ -380,13 +348,7 @@ static void connect_tls_connection(SSL_CTX* ctx)
     if ((rc = SSL_connect(g_state.ssl.get())) < 1) {
         const int ssl_err = SSL_get_error(g_state.ssl.get(), rc);
 
-        // Drain OpenSSL error queue for diagnostics
-        char ssl_err_buf[256];
-        unsigned long ossl_err;
-        while ((ossl_err = ERR_get_error()) != 0) {
-            ERR_error_string_n(ossl_err, ssl_err_buf, sizeof(ssl_err_buf));
-            AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS error detail: %s\n", ssl_err_buf);
-        }
+        log_openssl_errors();
 
         if (g_state.ssl != nullptr) {
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(g_state.ssl.get()));

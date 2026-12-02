@@ -7,6 +7,8 @@ set -euo pipefail
 #   ./mint-token.sh alice     # authorised: in the uda-user role and the /uda-users group
 #   ./mint-token.sh adam      # authenticated but NOT authorised: in neither
 #   ./mint-token.sh service   # client-credentials service account
+#   ./mint-token.sh pat       # uda-partner realm: has the partner-reader role
+#   ./mint-token.sh sam       # uda-partner realm: in that realm's /uda-users group, no role
 
 mode=${1:-alice}
 base_url=${KEYCLOAK_URL:-http://127.0.0.1:8080}
@@ -40,8 +42,18 @@ case "$mode" in
   service)
     grant_args=(--data-urlencode grant_type=client_credentials)
     ;;
+  pat|sam)
+    # The second identity provider: a separate realm, so a separate issuer and keys.
+    realm=${KEYCLOAK_PARTNER_REALM:-uda-partner}
+    client_secret=${KEYCLOAK_PARTNER_CLIENT_SECRET:-partner-test-secret}
+    grant_args=(
+      --data-urlencode grant_type=password
+      --data-urlencode "username=$mode"
+      --data-urlencode "password=$mode-test-password"
+    )
+    ;;
   *)
-    printf 'Usage: %s [alice|adam|service]\n' "$0" >&2
+    printf 'Usage: %s [alice|adam|service|pat|sam]\n' "$0" >&2
     exit 2
     ;;
 esac

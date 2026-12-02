@@ -4,7 +4,7 @@ Everything in `test/unit_tests/authentication` is offline: generated keys, injec
 mock HTTP fetchers. That is the right shape for unit tests, but it cannot catch a
 mismatch between what UDA expects and what a real identity provider actually issues.
 
-This suite closes that gap. It runs a disposable Keycloak with a fixed realm, mints real
+This suite closes that gap. It runs a disposable Keycloak with two fixed realms, mints real
 tokens, and puts them through UDA's real verification code.
 
 Everything here binds to loopback and uses fixed, well-known test credentials. It is for a
@@ -73,6 +73,29 @@ That matters for two reasons:
 
 There is also a `service` client-credentials account for the non-interactive case.
 
+## The partner realm
+
+A second realm, `uda-partner`, is a second identity provider: a different issuer with its
+own signing keys. It exists for the multi-provider tests, where one server trusts both
+realms through an auth config file (`UDA_SERVER_AUTH_CONFIG`), each with its own claim
+policy.
+
+| | pat | sam |
+| --- | --- | --- |
+| Realm role | `partner-reader` | — |
+| Group | — | `/uda-users` |
+| Partner policy (`realm_access.roles:contains:partner-reader`) | accepted | refused |
+
+sam is the trap. Its `/uda-users` group, in the partner realm, has the same name as the
+group the *site* realm's policy requires. A server that matched a token to the wrong
+provider, or applied the wrong provider's policy, would let sam in. The suite asserts that
+it does not.
+
+```sh
+./mint-token.sh pat
+./mint-token.sh sam
+```
+
 ## Minting tokens by hand
 
 ```sh
@@ -122,7 +145,29 @@ running and poke at it.
 layers the test overrides on top, which is how a deployment layers `machine.d` config over
 the defaults. `--mode none` starts the same server with no authentication, which is the
 baseline to reach for when something fails and you need to know whether the transport or
-the auth is at fault.
+the auth is at fault. `--mode multi` reads its providers from the TOML file named by
+`UDA_E2E_AUTH_CONFIG`, as a deployment does with `UDA_SERVER_AUTH_CONFIG`:
+
+```sh
+cat > /tmp/auth.toml <<'TOML'
+[[oidc.provider]]
+name            = "site"
+issuer          = "http://127.0.0.1:8080/realms/uda-test"
+audience        = "uda"
+required_claims = ["groups:contains:/uda-users"]
+
+[[oidc.provider]]
+name            = "partner"
+issuer          = "http://127.0.0.1:8080/realms/uda-partner"
+audience        = "uda"
+required_claims = ["realm_access.roles:contains:partner-reader"]
+TOML
+UDA_E2E_AUTH_CONFIG=/tmp/auth.toml ./run_server.sh --install /path/to/install --mode multi
+```
+
+On a Landlock build, `server_env.sh` also adds the install's libraries and the auth
+config file to the sandbox's read-only paths, since both may lie outside what the
+installed `udaserver.cfg` grants.
 
 Then, from another terminal:
 
@@ -161,6 +206,21 @@ The offline tests verify tokens. This group verifies a system:
   connection erase its predecessor's evidence, and this assertion is what would catch that
   regressing
 - that a successful connection leaves no refusal record
+- that a token from an issuer the server is not configured for is refused with 707
+
+### What the multi-provider group proves
+
+A second server, configured from a TOML file that trusts both realms:
+
+- a token from either realm is accepted, and each is held to its own realm's policy —
+  sam, who would pass the site policy, is refused by the partner one
+- the file is read for every connection: removing the partner provider refuses pat on
+  issuer (707) on the next connection, while alice is unaffected
+- a mistake in the file refuses every token (701), and the server log names the file,
+  line and key
+
+This group needs `UDA_INSTALL`, because it rewrites the config between connections; it is
+skipped against an external server.
 
 ## The authorisation service
 

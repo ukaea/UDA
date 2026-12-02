@@ -409,6 +409,34 @@ TEST_CASE("an unverified issuer only chooses; the chosen provider's keys still d
                        AuthErrorCode::TokenInvalid);
 }
 
+TEST_CASE("a single provider refuses another issuer's token before fetching anything", "[multi_provider]")
+{
+    // A genuine token from an issuer this server does not trust. Its key id means nothing
+    // here, so it must be refused on issuer (707), not reported as an unknown key (704),
+    // and without discovery or a key-set fetch on its behalf.
+    const auto config = AuthConfig::from_toml(R"(
+[[oidc.provider]]
+issuer   = "https://idp-a.example.com/realms/uda"
+jwks_uri = "https://idp-a.example.com/jwks"
+audience = "test-audience"
+)", "auth.toml");
+    JwksCache cache(300);
+    int fetches = 0;
+    const HttpFetcher counting = [&](const std::string& url) {
+        ++fetches;
+        return two_provider_fetcher()(url);
+    };
+
+    const std::string foreign = token_from(ISSUER_B, key_b());
+    require_auth_error([&] { (void)authenticate(foreign, select_provider(config, foreign), counting, cache); },
+                       AuthErrorCode::TokenBadIssuer);
+    CHECK(fetches == 0);
+
+    // The provider's own tokens are unaffected.
+    const std::string own = token_from(ISSUER_A, key_a());
+    CHECK(authenticate(own, select_provider(config, own), counting, cache).at("iss") == ISSUER_A);
+}
+
 TEST_CASE("each provider applies its own claim policy", "[multi_provider]")
 {
     const auto config = AuthConfig::from_toml(TWO_PROVIDERS, "auth.toml");

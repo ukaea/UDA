@@ -275,13 +275,22 @@ How a token is matched to a provider:
   unverified `iss` only chooses among issuers you have configured; a token claiming one
   issuer but signed by another's key is refused. Discovery and keys are only ever fetched
   from configured URLs, never from a URL the token supplies.
-- A token whose issuer is not configured is refused with 707 (`TOKEN_BAD_ISSUER`).
+- A token whose issuer is not configured is refused with 707 (`TOKEN_BAD_ISSUER`), with
+  one provider or several, before any discovery document or key set is fetched for it.
 
 The file is checked strictly. An unknown key (a misspelt `required_claims`, say), a value
 of the wrong type, a malformed claim rule, a provider with no claim policy, or two
 providers with the same issuer is a configuration error naming the file and line, and the
 server refuses every token until it is fixed. The file is read for each connection, so a
 change takes effect on the next one.
+
+On a Linux server built with Landlock, the file is read after the sandbox is in place, so
+it must be readable under the sandbox policy. The shipped policy grants UDA's
+configuration directory (`/etc/uda` with the `SYSTEM` layout, the install's `etc`
+otherwise), so a file kept there needs nothing more. Kept anywhere else, add it to
+`UDA_LANDLOCK_READONLY_PATHS`, or the server refuses every token with 701 and logs that
+the file cannot be read. The same applies to the TLS certificate, key, CA and CRL files.
+See [server sandboxing](/UDA/server_sandboxing).
 
 Subject identifiers are only unique within an issuer. A plugin that identifies users on a
 server with more than one provider should key on `iss` and `sub` together, not `sub`

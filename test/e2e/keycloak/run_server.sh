@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start a UDA server for the e2e tests, under the inetd shim.
 #
-#   ./run_server.sh --install <prefix> [--port 56570] [--mode oidc|none]
+#   ./run_server.sh --install <prefix> [--port 56570] [--mode oidc|none|multi]
 #
 # Runs in the foreground; Ctrl-C to stop. The matrix script starts it in the background.
 set -euo pipefail
@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$install_dir" ]; then
-    echo "usage: $0 --install <prefix> [--port N] [--mode oidc|none]" >&2
+    echo "usage: $0 --install <prefix> [--port N] [--mode oidc|none|multi]" >&2
     exit 2
 fi
 

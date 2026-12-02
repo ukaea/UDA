@@ -15,6 +15,8 @@ set -uo pipefail
 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:8080}
 REALM=${KEYCLOAK_REALM:-uda-test}
 ISSUER="${KEYCLOAK_URL%/}/realms/${REALM}"
+# A second realm is a second identity provider: its own issuer and its own signing keys.
+PARTNER_ISSUER="${KEYCLOAK_URL%/}/realms/${KEYCLOAK_PARTNER_REALM:-uda-partner}"
 AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -80,6 +82,20 @@ ADAM_TOKEN=$("$HERE/mint-token.sh" adam 2>/dev/null) && ok "adam can obtain a to
 
 SERVICE_TOKEN=$("$HERE/mint-token.sh" service 2>/dev/null) && ok "the service account can obtain a token" \
     || no "the service account can obtain a token"
+
+# The second identity provider. pat holds that realm's partner-reader role; sam does not,
+# but is in a group of that realm named /uda-users — the name the first realm's policy
+# looks for. A server that applied the wrong provider's policy would let sam in.
+PAT_TOKEN=$("$HERE/mint-token.sh" pat 2>/dev/null) && ok "pat can obtain a token from the partner realm" \
+    || no "pat can obtain a token from the partner realm"
+SAM_TOKEN=$("$HERE/mint-token.sh" sam 2>/dev/null) && ok "sam can obtain a token from the partner realm" \
+    || no "sam can obtain a token from the partner realm"
+if [ "$(jwt_payload "$PAT_TOKEN" | jq -r .iss)" = "$PARTNER_ISSUER" ] \
+   && [ "$(jwt_payload "$ALICE_TOKEN" | jq -r .iss)" = "$ISSUER" ]; then
+    ok "the two realms issue tokens under different issuers"
+else
+    no "the two realms issue tokens under different issuers"
+fi
 
 # A deliberately incorrect credential. It is generated here rather than written as a
 # literal: the value is irrelevant — the whole point is that the IdP rejects it — and a
@@ -276,6 +292,33 @@ stop_server() {
 }
 trap stop_server EXIT
 
+# start_server <mode> <port> <logdir>: start one for this run, and wait for the listener
+# rather than sleeping a fixed amount. Extra environment for server_env.sh is inherited.
+start_server() {
+    UDA_E2E_LOGDIR="$3" "$HERE/run_server.sh" \
+        --install "$UDA_INSTALL" --port "$2" --mode "$1" \
+        > "$3/server.out" 2>&1 &
+    SERVER_PID=$!
+    for _ in $(seq 1 30); do
+        if nc -z "$SERVER_HOST" "$2" 2>/dev/null; then break; fi
+        sleep 0.2
+    done
+}
+
+# expect_refusal <code> <description> <token>: the request is refused with that code.
+expect_refusal() {
+    local out rc
+    out=$(UDA_AUTH_TOKEN="$3" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+    if [ $rc -eq 2 ] && grep -q "code=$1" <<<"$out"; then ok "$2"; else no "$2" "$out"; fi
+}
+
+# expect_accepted <description> <token>: the request completes.
+expect_accepted() {
+    local out rc
+    out=$(UDA_AUTH_TOKEN="$2" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+    if [ $rc -eq 0 ]; then ok "$1"; else no "$1" "$out"; fi
+}
+
 # Two ways to get a server:
 #   UDA_EXTERNAL_SERVER=1  one is already running and managed elsewhere — launchd, systemd
 #                          socket activation, a container. Point UDA_HOST/UDA_PORT at it.
@@ -298,16 +341,7 @@ fi
 if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
 
     if [ "$OWN_SERVER" = "1" ]; then
-        UDA_E2E_LOGDIR="$LOGDIR" "$HERE/run_server.sh" \
-            --install "$UDA_INSTALL" --port "$SERVER_PORT" --mode oidc \
-            > "$LOGDIR/server.out" 2>&1 &
-        SERVER_PID=$!
-
-        # Wait for the listener rather than sleeping a fixed amount.
-        for _ in $(seq 1 30); do
-            if nc -z "$SERVER_HOST" "$SERVER_PORT" 2>/dev/null; then break; fi
-            sleep 0.2
-        done
+        start_server oidc "$SERVER_PORT" "$LOGDIR"
     fi
 
     export UDA_HOST=$SERVER_HOST
@@ -358,6 +392,10 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         else
             no "a malformed token is refused with code 704" "$out"
         fi
+
+        # This server is configured for one provider. A genuine token from another one is
+        # refused on its issuer, before its keys are ever looked up.
+        expect_refusal 707 "a token from an issuer the server does not trust is refused with 707" "$PAT_TOKEN"
 
         # Many requests on one connection. This is the path where the client block, bearer
         # token included, is re-sent and re-decoded per request.
@@ -484,6 +522,75 @@ else
     skipit "no UDA server available"
     skipit "  either UDA_INSTALL=<prefix built with -DENABLE_AUTH=ON> to start one here,"
     skipit "  or UDA_EXTERNAL_SERVER=1 with UDA_HOST/UDA_PORT for one already running"
+fi
+
+# ---------------------------------------------------------------------------
+group "Multiple identity providers (UDA_SERVER_AUTH_CONFIG)"
+
+# A second server, configured from a TOML file that trusts both realms, each with its
+# own claim policy. Only when this script starts the servers: it rewrites the file.
+if [ "$OWN_SERVER" = "1" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
+    MULTI_PORT=$((SERVER_PORT + 1))
+    MULTI_DIR=$(mktemp -d "${TMPDIR:-/tmp}/uda-e2e-multi.XXXXXX")
+    AUTH_CONFIG="$MULTI_DIR/auth.toml"
+
+    site_provider() {
+        cat <<TOML
+[[oidc.provider]]
+name            = "site"
+issuer          = "$ISSUER"
+audience        = "uda"
+required_claims = ["groups:contains:/uda-users"]
+TOML
+    }
+    partner_provider() {
+        cat <<TOML
+
+[[oidc.provider]]
+name            = "partner"
+issuer          = "$PARTNER_ISSUER"
+audience        = "uda"
+required_claims = ["realm_access.roles:contains:partner-reader"]
+TOML
+    }
+    # Rewritten in place (not replaced), so the file the sandbox was given stays the same one.
+    { site_provider; partner_provider; } > "$AUTH_CONFIG"
+
+    UDA_E2E_AUTH_CONFIG="$AUTH_CONFIG" start_server multi "$MULTI_PORT" "$MULTI_DIR"
+    export UDA_PORT=$MULTI_PORT
+
+    if nc -z "$SERVER_HOST" "$MULTI_PORT" 2>/dev/null; then
+        expect_accepted "alice (site realm) is accepted" "$ALICE_TOKEN"
+        expect_accepted "pat (partner realm) is accepted" "$PAT_TOKEN"
+        expect_refusal 705 "adam is refused by the site realm's policy (705)" "$ADAM_TOKEN"
+        # sam's groups claim satisfies the site policy; only the partner policy refuses it.
+        expect_refusal 705 "sam is refused by the partner realm's own policy, not the site's (705)" "$SAM_TOKEN"
+
+        # The file is read for every connection, so a change applies to the next one.
+        site_provider > "$AUTH_CONFIG"
+        expect_refusal 707 "with the partner provider removed, pat is refused on issuer (707)" "$PAT_TOKEN"
+        expect_accepted "and alice is still accepted" "$ALICE_TOKEN"
+
+        { site_provider; echo 'requried_claims = []'; } > "$AUTH_CONFIG"
+        expect_refusal 701 "a config file with an unknown key refuses every token (701)" "$ALICE_TOKEN"
+        if grep -q "auth.toml:[0-9]*:[0-9]*: .*unknown key 'requried_claims'" "$MULTI_DIR"/*.log 2>/dev/null; then
+            ok "the server log names the file, line and key"
+        else
+            no "the server log names the file, line and key"
+        fi
+    else
+        no "the multi-provider server is reachable" "nothing listening on ${SERVER_HOST}:${MULTI_PORT}"
+        printf '       server output:\n'; sed 's/^/       /' "$MULTI_DIR/server.out" | head -10
+    fi
+
+    stop_server
+    if [ "${UDA_E2E_KEEP_LOGS:-0}" = "1" ]; then
+        printf '  logs kept in %s\n' "$MULTI_DIR"
+    else
+        rm -rf "$MULTI_DIR"
+    fi
+else
+    skipit "multiple identity providers — needs UDA_INSTALL, so this script starts its own server"
 fi
 
 # ---------------------------------------------------------------------------
