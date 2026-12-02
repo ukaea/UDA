@@ -32,6 +32,7 @@ _properties = {
     "filecache": ("FILE_CACHE", False),
     "dbonly": ("DB_ONLY", False),
     "idletimeout": ("IDLE_TIMEOUT", False),
+    "nodimcompression": ("NO_DIM_COMPRESSION", False),
 }
 
 if PY_MAJOR_VERSION >= 3.0:

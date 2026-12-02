@@ -383,19 +383,9 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
         auto dim = &(data_block->dims[dim_id]);                // the original dimension to be subset
 
-        if (dim->compressed) {
-            uncompressDim(dim);
-            dim->compressed = 0;                    // Can't preserve this status after the subset has been applied
-            dim->method = 0;
-
-            free(dim->sams);
-            free(dim->offs);
-            free(dim->ints);
-
-            dim->udoms = 0;
-            dim->sams = nullptr;        // Avoid double freeing of Heap
-            dim->offs = nullptr;
-            dim->ints = nullptr;
+        // Can't preserve the compressed status after the subset has been applied
+        if (int expand_err = expandDim(dim)) {
+            UDA_THROW_ERROR(expand_err, "Unable to uncompress the dimension before subsetting");
         }
 
         //----------------------------------------------------------------------------------------------------------------------------

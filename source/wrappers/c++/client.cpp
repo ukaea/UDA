@@ -37,6 +37,7 @@ void uda::Client::setProperty(Property prop, bool value)
         case PROP_ALTDATA:   name = "altdata"; break;
         case PROP_DB_ONLY:   name = "dbonly"; break;
         case PROP_IDLE_TIMEOUT:   name = "idletimeout"; break;
+        case PROP_NO_DIM_COMPRESSION: name = "nodimcompression"; break;
 
         case PROP_TIMEOUT:
         case PROP_ALTRANK:
@@ -74,6 +75,7 @@ void uda::Client::setProperty(Property prop, int value)
         case PROP_ALTDATA:
         case PROP_DB_ONLY:
         case PROP_IDLE_TIMEOUT:
+        case PROP_NO_DIM_COMPRESSION:
             throw InvalidUseException("Cannot set integer value for boolean property");
 
         case PROP_TIMEOUT:
@@ -118,6 +120,7 @@ int uda::Client::property(Property prop)
         case PROP_ALTRANK:   return udaGetProperty("altrank");
         case PROP_DB_ONLY:   return udaGetProperty("dbonly");
         case PROP_IDLE_TIMEOUT:   return udaGetProperty("idletimeout");
+        case PROP_NO_DIM_COMPRESSION: return udaGetProperty("nodimcompression");
 
         default:
             throw UDAException("Unknown property");

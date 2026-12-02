@@ -1,222 +1,379 @@
 #include "compressDim.h"
 
-#include <cfloat>
-#include <cstdlib>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+#include <vector>
 
 #include <clientserver/udaTypes.h>
 
+#include "udaDefines.h"
 #include "udaErrors.h"
 
 namespace {
 
-template <typename T>
-struct Precision {
-    static T precision;
-};
+// Largest integer magnitude that survives a round trip through the double-typed dim0/diff wire fields.
+constexpr double MAX_EXACT_INT = 9007199254740992.0; // 2^53
 
-template <typename T> T Precision<T>::precision = 0;
-template <> float Precision<float>::precision = FLT_EPSILON;
-template <> double Precision<double>::precision = DBL_EPSILON;
+// Shortest dimension worth compressing.
+constexpr int MIN_COMPRESS_LENGTH = 3;
 
+// How far either side of the mean step to search, in ulps, for a step that reproduces the data exactly.
+// The producer's step and the mean (last - first) / (n - 1) usually differ by an ulp or two.
+constexpr int STEP_SEARCH_ULPS = 4;
+
+// Precision the linear models are evaluated in: the dimension's own type for floating point data
+// (so float time bases built in float arithmetic are reproduced), double for integer data.
 template <typename T>
-int compress(DIMS* ddim)
+using eval_t = std::conditional_t<std::is_floating_point_v<T>, T, double>;
+
+// Round the product to the evaluation type before the addition. The volatile store stops the compiler
+// contracting a*b+c into a fused multiply-add (clang does this by default, gcc where the target has FMA),
+// so this evaluates identically on every platform and matches producers that compute t0 + i*dt.
+template <typename E>
+E linear_unfused(E origin, E step, E index)
 {
-    T* dim_data = (T*)ddim->dim;
-    if (dim_data == nullptr) {
+    volatile E product = index * step;
+    return origin + product;
+}
+
+// Explicitly fused, correctly rounded on every platform: matches producers that used fma, and is the most
+// accurate evaluation of a model with no original data to match (multi-domain methods 1 and 3).
+template <typename E>
+E linear_fused(E origin, E step, E index)
+{
+    return std::fma(index, step, origin);
+}
+
+template <typename T, typename E>
+T to_type(E value)
+{
+    if constexpr (std::is_integral_v<T>) {
+        return static_cast<T>(std::round(value));
+    } else {
+        return static_cast<T>(value);
+    }
+}
+
+template <typename T>
+T evaluate(int method, double dim0, double diff, int i)
+{
+    using E = eval_t<T>;
+    const auto origin = static_cast<E>(dim0);
+    const auto step = static_cast<E>(diff);
+    const auto index = static_cast<E>(i);
+    return method == UDA_DIM_METHOD_LINEAR_FMA
+           ? to_type<T>(linear_fused(origin, step, index))
+           : to_type<T>(linear_unfused(origin, step, index));
+}
+
+// Bitwise equality, so that compression is lossless for signed zeros as well as values.
+template <typename T>
+bool identical(T a, T b)
+{
+    return std::memcmp(&a, &b, sizeof(T)) == 0;
+}
+
+template <typename T>
+bool model_exact(const T* x, int n, int method, double origin, double step)
+{
+    for (int i = 0; i < n; ++i) {
+        if (!identical(evaluate<T>(method, origin, step, i), x[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reproduce the decoder shipped in clients older than UDA_PROTOCOL_VERSION_LOSSLESS_DIMS:
+// cumulative addition in the native type of a step truncated to that type.
+template <typename T>
+bool legacy_decoder_exact(const T* x, int n, double origin, double step)
+{
+    if (std::is_unsigned_v<T> && step < 0.0) {
+        return false; // the legacy decoder converts a negative double to an unsigned type (undefined)
+    }
+    const T diff = static_cast<T>(step);
+    T value = static_cast<T>(origin);
+    if (!identical(value, x[0])) {
+        return false;
+    }
+    for (int i = 1; i < n; ++i) {
+        value = static_cast<T>(value + diff);
+        if (!identical(value, x[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Candidate steps: the mean step, then neighbours outwards one ulp at a time (floating point only).
+template <typename T>
+std::vector<double> candidate_steps(const T* x, int n)
+{
+    if constexpr (std::is_integral_v<T>) {
+        // Signed 64-bit difference: no unsigned wrap-around on descending sequences.
+        return { static_cast<double>(static_cast<int64_t>(x[1]) - static_cast<int64_t>(x[0])) };
+    } else {
+        using E = eval_t<T>;
+        const auto mean = static_cast<E>(
+                (static_cast<double>(x[n - 1]) - static_cast<double>(x[0])) / static_cast<double>(n - 1));
+        std::vector<double> steps = { static_cast<double>(mean) };
+        E up = mean;
+        E down = mean;
+        for (int k = 0; k < STEP_SEARCH_ULPS; ++k) {
+            up = std::nextafter(up, std::numeric_limits<E>::infinity());
+            down = std::nextafter(down, -std::numeric_limits<E>::infinity());
+            steps.push_back(static_cast<double>(up));
+            steps.push_back(static_cast<double>(down));
+        }
+        return steps;
+    }
+}
+
+template <typename T>
+int compress(DIMS* ddim, bool legacy_client)
+{
+    const T* x = reinterpret_cast<const T*>(ddim->dim);
+    const int n = ddim->dim_n;
+
+    if (n < MIN_COMPRESS_LENGTH) {
         return 1;
     }
 
-    int ndata = ddim->dim_n;
-
-    //no need to compress if the data is already compressed or if there are less or equal to 2 elements
-    if (ndata <= 3 || ddim->compressed == 1) {
-        // prevent divide by 0 errors or accessing out-of-range memory
-        return 1;
-    }
-    T prev_diff = dim_data[1] - dim_data[0];
-    double mean_diff = (dim_data[ndata - 1] - dim_data[0]) / (ndata - 1);
-    T precision = Precision<T>::precision;
-
-    bool constant = true;
-    for (int i = 1; i < ndata; i++) {
-        T diff = dim_data[i] - dim_data[i - 1];
-        // avoid trying to compress data where delta is very small
-        if (diff < 5 * precision)
-        {
-            constant = false;
-            break;
+    for (int i = 0; i < n; ++i) {
+        if constexpr (std::is_integral_v<T>) {
+            if (std::fabs(static_cast<double>(x[i])) > MAX_EXACT_INT) {
+                return 1;
+            }
+        } else {
+            if (!std::isfinite(x[i])) {
+                return 1;
+            }
         }
+    }
 
-        T abs_diff = diff < prev_diff ? (prev_diff - diff) : (diff - prev_diff);
-        if (abs_diff > precision) {
-            constant = false;
-            break;
+    const auto origin = static_cast<double>(x[0]);
+
+    // Lossless: compress only when the decoder the receiving client runs reproduces every element exactly.
+    // Legacy clients only understand method 0, which they decode by cumulative addition.
+    const int modern_methods[] = { UDA_DIM_METHOD_LINEAR, UDA_DIM_METHOD_LINEAR_FMA };
+    const int n_methods = (legacy_client || std::is_integral_v<T>) ? 1 : 2;  // models coincide for integers
+
+    for (double step : candidate_steps(x, n)) {
+        if (step == 0.0) {
+            continue;
         }
-        prev_diff = diff;
+        for (int m = 0; m < n_methods; ++m) {
+            const int method = modern_methods[m];
+            const bool exact = legacy_client
+                               ? legacy_decoder_exact(x, n, origin, step)
+                               : model_exact(x, n, method, origin, step);
+            if (exact) {
+                ddim->compressed = 1;
+                ddim->method = method;
+                ddim->dim0 = origin;
+                ddim->diff = step;
+                return 0;
+            }
+        }
     }
 
-    if (!constant) {
-        ddim->compressed = 0;
-        return 1;        // Data not regular
+    return 1;
+}
+
+// Check a compression model against the array length before any memory is written:
+// these fields arrive off the wire.
+int validate_model(const DIMS* ddim)
+{
+    const int n = ddim->dim_n;
+
+    switch (ddim->method) {
+        case UDA_DIM_METHOD_LINEAR:
+        case UDA_DIM_METHOD_LINEAR_FMA:
+            return 0;
+        case 1: {
+            if (ddim->udoms > 0 && (ddim->sams == nullptr || ddim->offs == nullptr || ddim->ints == nullptr)) {
+                return UNCOMPRESS_INVALID_MODEL;
+            }
+            int64_t total = 0;
+            for (unsigned int i = 0; i < ddim->udoms; ++i) {
+                if (ddim->sams[i] < 0) {
+                    return UNCOMPRESS_INVALID_MODEL;
+                }
+                total += ddim->sams[i];
+            }
+            return total == n ? 0 : UNCOMPRESS_INVALID_MODEL;
+        }
+        case 2:
+            return (ddim->udoms == static_cast<unsigned int>(n) && ddim->offs != nullptr)
+                   ? 0 : UNCOMPRESS_INVALID_MODEL;
+        case 3:
+            return (ddim->udoms == static_cast<unsigned int>(n) && ddim->offs != nullptr && ddim->ints != nullptr)
+                   ? 0 : UNCOMPRESS_INVALID_MODEL;
+        default:
+            return UNCOMPRESS_UNKNOWN_METHOD;
     }
-
-    ddim->compressed = 1;
-    ddim->dim0 = dim_data[0];
-    ddim->diff = mean_diff;     // Average difference
-    ddim->method = 0;           // Default Decompression Method
-
-    return 0;
 }
 
 template <typename T>
 int decompress(DIMS* ddim)
 {
-    int ndata = ddim->dim_n;
+    if (int err = validate_model(ddim)) {
+        return err;
+    }
+
+    const int n = ddim->dim_n;
 
     if (ddim->dim == nullptr) {
-        if ((ddim->dim = (char*)malloc(ndata * sizeof(T))) == nullptr) {
+        if ((ddim->dim = (char*)malloc(static_cast<size_t>(n) * sizeof(T))) == nullptr) {
             return UNCOMPRESS_ALLOCATING_HEAP;
         }
     }
-    T* dim_data = (T*)ddim->dim;
-
-    T d0 = (T)ddim->dim0;        // Default Compression Method
-    T diff = (T)ddim->diff;
-    int count = 0;
+    T* out = reinterpret_cast<T*>(ddim->dim);
+    const T* offs = reinterpret_cast<const T*>(ddim->offs);
+    const T* ints = reinterpret_cast<const T*>(ddim->ints);
 
     switch (ddim->method) {
-        case 0:
-            dim_data[0] = d0;
-            for (int i = 1; i < ndata; i++) {
-                dim_data[i] = dim_data[i - 1] + diff;
+        case UDA_DIM_METHOD_LINEAR:
+        case UDA_DIM_METHOD_LINEAR_FMA:
+            for (int i = 0; i < n; ++i) {
+                out[i] = evaluate<T>(ddim->method, ddim->dim0, ddim->diff, i);
             }
             break;
-        case 1:
-            for (unsigned int i = 0; i < ddim->udoms; i++) {
-                for (int j = 0; j < *(ddim->sams + i); j++) {
-                    dim_data[count++] = *((T*)ddim->offs + i) + (T)j * *((T*)ddim->ints + i);
+        case 1: {
+            int k = 0;
+            for (unsigned int d = 0; d < ddim->udoms; ++d) {
+                for (int j = 0; j < ddim->sams[d]; ++j) {
+                    out[k++] = evaluate<T>(UDA_DIM_METHOD_LINEAR_FMA, offs[d], ints[d], j);
                 }
             }
             break;
+        }
         case 2:
-            for (unsigned int i = 0; i < ddim->udoms; i++) {
-                dim_data[i] = *((T*)ddim->offs + i);
+            for (int i = 0; i < n; ++i) {
+                out[i] = offs[i];
             }
             break;
         case 3:
-            for (unsigned int i = 0; i < ddim->udoms; i++) {
-                dim_data[i] = *((T*)ddim->offs) + (T)i * *((T*)ddim->ints);
+            for (int i = 0; i < n; ++i) {
+                out[i] = evaluate<T>(UDA_DIM_METHOD_LINEAR_FMA, offs[0], ints[0], i);
             }
             break;
+        default:
+            break; // rejected by validate_model
     }
 
     return 0;
 }
 
-} // anon namespace
+template <typename T> struct Compress {
+    static int call(DIMS* d, bool legacy_client) { return compress<T>(d, legacy_client); }
+};
 
-/**
- * UDA Naive Dimensional Data Compressor
- *
- * @param ddim      Dimensional Data
- * @return          0 if no problems found
- *                  1 if no data compression performed
- *
- * Out:             DIMS* ->dim0            Starting value
- *                  DIMS* ->diff            Value increment
- *                  DIMS* ->method          0 for naive compression
- *                  DIMS* ->compressed      1 if compression performed
- *
- * Notes: If the dimensional data is regular it can be compressed into three numbers: A starting value, a step value
- * and the number of data points. The first two of these are cast as doubles to preserve the highest level of accuracy.
- */
-int compressDim(DIMS* ddim)
+template <typename T> struct Decompress {
+    static int call(DIMS* d, bool) { return decompress<T>(d); }
+};
+
+template <template <typename> class F>
+int dispatch(DIMS* ddim, bool legacy_client, int unsupported)
 {
-    if (!ddim || !ddim->dim || ddim->compressed) {
-        // No Data or Already Compressed or Functionality disabled
-        return 1;
-    }
-
     switch (ddim->data_type) {
-        case UDA_TYPE_CHAR:
-            return compress<char>(ddim);
-        case UDA_TYPE_SHORT:
-            return compress<short>(ddim);
-        case UDA_TYPE_INT:
-            return compress<int>(ddim);
-        case UDA_TYPE_LONG:
-            return compress<long>(ddim);
-//        case UDA_TYPE_LONG64:
-//            return compress<int64_t>(ddim);
-        case UDA_TYPE_FLOAT:
-            return compress<float>(ddim);
-        case UDA_TYPE_DOUBLE:
-            return compress<double>(ddim);
-        case UDA_TYPE_UNSIGNED_CHAR:
-            return compress<unsigned char>(ddim);
-        case UDA_TYPE_UNSIGNED_SHORT:
-            return compress<unsigned short>(ddim);
-        case UDA_TYPE_UNSIGNED_INT:
-            return compress<unsigned int>(ddim);
-        case UDA_TYPE_UNSIGNED_LONG:
-            return compress<unsigned long>(ddim);
-//        case UDA_TYPE_UNSIGNED_LONG64:
-//            return compress<uint64_t>(ddim);
-        default:
-            ddim->compressed = 0;
-            return 1;
+        case UDA_TYPE_CHAR:             return F<char>::call(ddim, legacy_client);
+        case UDA_TYPE_SHORT:            return F<short>::call(ddim, legacy_client);
+        case UDA_TYPE_INT:              return F<int>::call(ddim, legacy_client);
+        case UDA_TYPE_LONG:             return F<long>::call(ddim, legacy_client);
+        case UDA_TYPE_LONG64:           return F<int64_t>::call(ddim, legacy_client);
+        case UDA_TYPE_FLOAT:            return F<float>::call(ddim, legacy_client);
+        case UDA_TYPE_DOUBLE:           return F<double>::call(ddim, legacy_client);
+        case UDA_TYPE_UNSIGNED_CHAR:    return F<unsigned char>::call(ddim, legacy_client);
+        case UDA_TYPE_UNSIGNED_SHORT:   return F<unsigned short>::call(ddim, legacy_client);
+        case UDA_TYPE_UNSIGNED_INT:     return F<unsigned int>::call(ddim, legacy_client);
+        case UDA_TYPE_UNSIGNED_LONG:    return F<unsigned long>::call(ddim, legacy_client);
+        case UDA_TYPE_UNSIGNED_LONG64:  return F<uint64_t>::call(ddim, legacy_client);
+        default:                        return unsupported;
     }
 }
 
-/**
- * UDA Dimensional Data Decompressor
- *
- * @param ddim      Dimensional Data
- * @return          0 if no Problems Found
- *                  Error Code if a Problem Occurred
- *
- * Out:             DIMS* ->dim             Un-Compressed Dimensional Data
- *                  DIMS* ->compressed      Unchanged (necessary)
- *
- * Note: XML based data correction also uses the compression models: New models
- * must also have corrections applied.
- */
+} // anon namespace
+
+int compressDimForProtocol(DIMS* ddim, int protocolVersion)
+{
+    if (!ddim || !ddim->dim || ddim->compressed) {
+        return 1;
+    }
+
+    const bool legacy_client = protocolVersion < UDA_PROTOCOL_VERSION_LOSSLESS_DIMS;
+    if (legacy_client
+        && (ddim->data_type == UDA_TYPE_LONG64 || ddim->data_type == UDA_TYPE_UNSIGNED_LONG64)) {
+        return 1; // legacy clients cannot decompress 64-bit dimensions
+    }
+
+    return dispatch<Compress>(ddim, legacy_client, 1);
+}
+
+int compressDim(DIMS* ddim)
+{
+    return compressDimForProtocol(ddim, UDA_PROTOCOL_VERSION_LOSSLESS_DIMS);
+}
+
 int uncompressDim(DIMS* ddim)
 {
     if (!ddim || ddim->compressed == 0) {
-        return 0;    // Nothing to Uncompress!
+        return 0;
     }
-    if (ddim->dim_n == 0) {
-        return 0;    // Nothing to Uncompress!
+    if (ddim->dim_n <= 0) {
+        return ddim->dim_n == 0 ? 0 : UNCOMPRESS_INVALID_MODEL;
     }
 
-    switch (ddim->data_type) {
-        case UDA_TYPE_CHAR:
-            return decompress<char>(ddim);
-        case UDA_TYPE_SHORT:
-            return decompress<short>(ddim);
-        case UDA_TYPE_INT:
-            return decompress<int>(ddim);
-        case UDA_TYPE_LONG:
-            return decompress<long>(ddim);
-//        case UDA_TYPE_LONG64:
-//            return decompress<int64_t>(ddim);
-        case UDA_TYPE_FLOAT:
-            return decompress<float>(ddim);
-        case UDA_TYPE_DOUBLE:
-            return decompress<double>(ddim);
-        case UDA_TYPE_UNSIGNED_CHAR:
-            return decompress<unsigned char>(ddim);
-        case UDA_TYPE_UNSIGNED_SHORT:
-            return decompress<unsigned short>(ddim);
-        case UDA_TYPE_UNSIGNED_INT:
-            return decompress<unsigned int>(ddim);
-        case UDA_TYPE_UNSIGNED_LONG:
-            return decompress<unsigned long>(ddim);
-//        case UDA_TYPE_UNSIGNED_LONG64:
-//            return decompress<uint64_t>(ddim);
-        default:
-            return UNKNOWN_DATA_TYPE;
+    return dispatch<Decompress>(ddim, false, UNKNOWN_DATA_TYPE);
+}
+
+int expandDim(DIMS* ddim)
+{
+    if (!ddim || ddim->compressed == 0) {
+        return 0;
     }
+
+    if (int err = uncompressDim(ddim)) {
+        return err;
+    }
+
+    ddim->compressed = 0;
+    ddim->method = 0;
+    ddim->udoms = 0;
+
+    free(ddim->sams);
+    free(ddim->offs);
+    free(ddim->ints);
+    ddim->sams = nullptr;
+    ddim->offs = nullptr;
+    ddim->ints = nullptr;
+
+    return 0;
+}
+
+int prepareDimsForSend(DATA_BLOCK* data_block, int protocolVersion)
+{
+    if (!data_block) {
+        return 0;
+    }
+
+    const bool no_compression = (data_block->client_block.clientFlags & CLIENTFLAG_NO_DIM_COMPRESSION) != 0;
+
+    for (unsigned int i = 0; i < data_block->rank; i++) {
+        DIMS* dim = &data_block->dims[i];
+        if (no_compression) {
+            if (int err = expandDim(dim)) {
+                return err;
+            }
+        } else {
+            compressDimForProtocol(dim, protocolVersion);     // Minimise Data Transfer if Regular
+        }
+    }
+
+    return 0;
 }

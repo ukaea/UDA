@@ -792,8 +792,12 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                 }
 
                 for (unsigned int i = 0; i < data_block->rank; i++) {            // Expand Compressed Regular Vector
-                    err = uncompressDim(&(data_block->dims[i]));    // Allocate Heap as required
-                    err = 0; // Need to Test for Error Condition!
+                    if ((err = uncompressDim(&(data_block->dims[i]))) != 0) {    // Allocate Heap as required
+                        break;
+                    }
+                }
+                if (err != 0) {
+                    break;
                 }
 
                 if (!xdr_data_dim3(xdrs, data_block)) {
@@ -872,8 +876,8 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                     }
                 }
 
-                for (unsigned int i = 0; i < data_block->rank; i++) {
-                    compressDim(&(data_block->dims[i]));        // Minimise Data Transfer if Regular
+                if ((err = prepareDimsForSend(data_block, protocolVersion)) != 0) {
+                    break;
                 }
 
                 if (!xdr_data_dim1(xdrs, data_block)) {

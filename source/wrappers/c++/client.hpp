@@ -112,7 +112,8 @@ enum Property
     PROP_ALTDATA,
     PROP_ALTRANK,
     PROP_DB_ONLY,
-    PROP_IDLE_TIMEOUT
+    PROP_IDLE_TIMEOUT,
+    PROP_NO_DIM_COMPRESSION
 };
 
 enum ErrorCodes

@@ -599,6 +599,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
 
             protocol_id = UDA_PROTOCOL_DATA_BLOCK_LIST;
 
+            // The protocol layer reads client requested transmission properties from the data block
+            data_block.client_block = client_block;
+
             if ((err = protocol(server_output, protocol_id, XDR_SEND, nullptr, logmalloclist, userdefinedtypelist,
                                 &data_block, protocolVersion, &log_struct_list, &io_data, private_flags,
                                 malloc_source)) != 0) {

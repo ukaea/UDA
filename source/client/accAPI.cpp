@@ -484,6 +484,7 @@ void udaSetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags |= CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags |= CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags |= CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->flags |= CLIENTFLAG_NO_DIM_COMPRESSION;
     }
 }
 
@@ -521,6 +522,7 @@ int udaGetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) return (int)(client_flags->flags & CLIENTFLAG_FILECACHE);
         if (STR_IEQUALS(property, "dbOnly")) return (int)(client_flags->flags & CLIENTFLAG_DB_ONLY);
         if (STR_IEQUALS(property, "idleTimeout")) return (int)(client_flags->flags & CLIENTFLAG_IDLE_TIMEOUT);
+        if (STR_IEQUALS(property, "noDimCompression")) return (int)(client_flags->flags & CLIENTFLAG_NO_DIM_COMPRESSION);
     }
     return 0;
 }
@@ -552,15 +554,16 @@ void udaResetProperty(const char* property)
     } else {
         if (STR_IEQUALS(property, "verbose")) udaSetLogLevel(UDA_LOG_NONE);
         if (STR_IEQUALS(property, "debug")) udaSetLogLevel(UDA_LOG_NONE);
-        if (STR_IEQUALS(property, "altData")) client_flags->flags &= !CLIENTFLAG_ALTDATA;
+        if (STR_IEQUALS(property, "altData")) client_flags->flags &= ~CLIENTFLAG_ALTDATA;
         if (STR_IEQUALS(property, "altRank")) client_flags->alt_rank = 0;
-        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= !CLIENTFLAG_REUSELASTHANDLE;
+        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= ~CLIENTFLAG_REUSELASTHANDLE;
         if (STR_IEQUALS(property, "freeAndReuseLastHandle")) {
-            client_flags->flags &= !CLIENTFLAG_FREEREUSELASTHANDLE;
+            client_flags->flags &= ~CLIENTFLAG_FREEREUSELASTHANDLE;
         }
-        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= !CLIENTFLAG_FILECACHE;
-        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= !CLIENTFLAG_DB_ONLY;
-        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= !CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= ~CLIENTFLAG_FILECACHE;
+        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= ~CLIENTFLAG_DB_ONLY;
+        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= ~CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->flags &= ~CLIENTFLAG_NO_DIM_COMPRESSION;
     }
 }
 

@@ -45,8 +45,8 @@
 //--------------------------------------------------------------------------------------
 // static globals
 
-constexpr int server_version = 10;
-static int protocol_version = 10;
+constexpr int server_version = 11;
+static int protocol_version = 11;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
@@ -319,6 +319,12 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
                 data_block.data_type = UDA_TYPE_UNSIGNED_CHAR;
             }
         }
+    }
+
+    // The protocol layer reads client requested transmission properties (e.g. CLIENTFLAG_NO_DIM_COMPRESSION)
+    // from each data block. udaGetData does not copy the client block on every return path, so ensure it here.
+    for (int i = 0; i < data_block_list->count; ++i) {
+        data_block_list->data[i].client_block = *client_block;
     }
 
     if ((err = protocol2(server_output, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, log_malloc_list,

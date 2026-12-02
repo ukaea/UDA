@@ -41,7 +41,7 @@
 #if !defined(FATCLIENT) || !defined(NOLIBMEMCACHED)
 //static int protocol_version = 9;
 #endif
-int client_version = 10;          // previous version
+int client_version = 11;          // 11: lossless dimension compression (UDA_PROTOCOL_VERSION_LOSSLESS_DIMS)
 
 //----------------------------------------------------------------------------------------------------------------------
 // FATCLIENT objects shared with server code
