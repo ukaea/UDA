@@ -55,6 +55,8 @@ typedef struct ClientFlags {
 
     int user_timeout;
     int alt_rank;
+
+    int no_dim_compression;  // (Server Side) Send dimension arrays uncompressed: CLIENT_BLOCK::compressDim = 0
 } CLIENT_FLAGS;
 
 LIBRARY_API int idamClient(REQUEST_BLOCK* request_block, int* indices);

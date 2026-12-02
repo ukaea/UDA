@@ -43,6 +43,7 @@ else:
 def set_property(prop_name, value):
     if prop_name.lower() not in _properties:
         raise ValueError('invalid property ' + prop_name)
+    prop_name = prop_name.lower()
     if _properties[prop_name][1]:
         prop_string = prop_name + '=' + str(value)
         uda.udaSetProperty(prop_string.encode())
@@ -55,6 +56,7 @@ def set_property(prop_name, value):
 def get_property(prop_name):
     if prop_name.lower() not in _properties:
         raise ValueError('invalid property ' + prop_name)
+    prop_name = prop_name.lower()
     prop = uda.udaGetProperty(prop_name.encode())
     if _properties[prop_name][1]:
         return prop

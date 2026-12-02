@@ -378,7 +378,7 @@ TEST_CASE("expandDim discards the compression model", "[compressDim]")
     REQUIRE(dim.values<int>() == std::vector<int>{4, 2, 0});
 }
 
-TEST_CASE("prepareDimsForSend honours the client opt-out", "[compressDim]")
+TEST_CASE("Client compressDim choice is applied before and during send", "[compressDim]")
 {
     std::vector<double> regular = {0.0, 0.5, 1.0, 1.5};
 
@@ -386,6 +386,7 @@ TEST_CASE("prepareDimsForSend honours the client opt-out", "[compressDim]")
     DIMS dims[2]{};
     data_block->rank = 2;
     data_block->dims = dims;
+    data_block->client_block.compressDim = COMPRESS_DIM;
 
     // dims[0]: a regular array the server would normally compress
     dims[0].data_type = UDA_TYPE_DOUBLE;
@@ -400,22 +401,96 @@ TEST_CASE("prepareDimsForSend honours the client opt-out", "[compressDim]")
     dims[1].dim0 = 0.0;
     dims[1].diff = 1.0;
 
-    SECTION("default compresses") {
-        REQUIRE(prepareDimsForSend(data_block, UDA_PROTOCOL_VERSION_LOSSLESS_DIMS) == 0);
+    SECTION("default: plugin model validated, regular array compressed") {
+        REQUIRE(prepareDimsForClient(data_block) == 0);
+        REQUIRE(dims[1].compressed == 1);
+        compressDimsForSend(data_block, UDA_PROTOCOL_VERSION_LOSSLESS_DIMS);
         REQUIRE(dims[0].compressed == 1);
         REQUIRE(dims[1].compressed == 1);
     }
-    SECTION("opt-out sends plain arrays") {
-        data_block->client_block.clientFlags = CLIENTFLAG_NO_DIM_COMPRESSION;
-        REQUIRE(prepareDimsForSend(data_block, UDA_PROTOCOL_VERSION_LOSSLESS_DIMS) == 0);
+    SECTION("compressDim = 0: plain arrays only") {
+        data_block->client_block.compressDim = 0;
+        REQUIRE(prepareDimsForClient(data_block) == 0);
+        compressDimsForSend(data_block, UDA_PROTOCOL_VERSION_LOSSLESS_DIMS);
         REQUIRE(dims[0].compressed == 0);
         REQUIRE(dims[1].compressed == 0);
         REQUIRE(dims[1].dim != nullptr);
         const int* idx = reinterpret_cast<const int*>(dims[1].dim);
         REQUIRE(std::vector<int>(idx, idx + 4) == std::vector<int>{0, 1, 2, 3});
     }
+    SECTION("invalid plugin model is reported before sending, either way") {
+        dims[1].method = 2;          // explicit values, but no offs array
+        dims[1].udoms = 4;
+        REQUIRE(prepareDimsForClient(data_block) == UNCOMPRESS_INVALID_MODEL);
+        data_block->client_block.compressDim = 0;
+        REQUIRE(prepareDimsForClient(data_block) == UNCOMPRESS_INVALID_MODEL);
+        REQUIRE(dims[1].compressed == 1);    // left untouched on failure
+    }
 
     free(dims[0].dim);
     free(dims[1].dim);
     free(data_block);
+}
+
+TEST_CASE("Models producing values outside the dimension type are rejected", "[compressDim]")
+{
+    Dim dim;
+    dim.d.compressed = 1;
+    dim.d.method = UDA_DIM_METHOD_LINEAR;
+
+    SECTION("non-finite origin") {
+        dim.d.data_type = UDA_TYPE_DOUBLE;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = NAN;
+        dim.d.diff = 1.0;
+        REQUIRE(validateDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("non-finite step") {
+        dim.d.data_type = UDA_TYPE_INT;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = 0.0;
+        dim.d.diff = INFINITY;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("integer end point past the type's maximum") {
+        dim.d.data_type = UDA_TYPE_SHORT;
+        dim.d.dim_n = 100;
+        dim.d.dim0 = 32000.0;
+        dim.d.diff = 10.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("negative values for an unsigned type") {
+        dim.d.data_type = UDA_TYPE_UNSIGNED_INT;
+        dim.d.dim_n = 5;
+        dim.d.dim0 = 2.0;
+        dim.d.diff = -1.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("descending unsigned that stays in range is valid") {
+        dim.d.data_type = UDA_TYPE_UNSIGNED_INT;
+        dim.d.dim_n = 5;
+        dim.d.dim0 = 4.0;
+        dim.d.diff = -1.0;
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(dim.values<unsigned int>() == std::vector<unsigned int>{4, 3, 2, 1, 0});
+    }
+    SECTION("origin outside float range") {
+        dim.d.data_type = UDA_TYPE_FLOAT;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = 1e300;
+        dim.d.diff = 1.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("integer domain end point past the type's maximum") {
+        dim.d.data_type = UDA_TYPE_CHAR;
+        dim.d.dim_n = 3;
+        dim.d.method = 3;
+        dim.d.udoms = 3;
+        dim.d.offs = static_cast<char*>(malloc(1));
+        dim.d.ints = static_cast<char*>(malloc(1));
+        dim.d.offs[0] = 120;
+        dim.d.ints[0] = 5;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
 }

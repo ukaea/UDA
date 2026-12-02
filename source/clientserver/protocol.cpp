@@ -268,6 +268,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                         for (unsigned int i = 0; i < data_block->rank; i++) {            // Expand Compressed Regular Vector
                             if ((err = uncompressDim(&(data_block->dims[i]))) != 0) {    // Allocate Heap as required
+                                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Unable to uncompress received dimension data");
                                 break;
                             }
                         }
@@ -344,9 +345,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             }
                         }
 
-                        if ((err = prepareDimsForSend(data_block, protocolVersion)) != 0) {
-                            break;
-                        }
+                        compressDimsForSend(data_block, protocolVersion);        // Minimise Data Transfer if Regular
 
                         if (!xdr_data_dim1(xdrs, data_block)) {
                             err = UDA_PROTOCOL_ERROR_63;

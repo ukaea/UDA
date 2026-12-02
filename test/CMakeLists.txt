@@ -15,6 +15,17 @@ elseif( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME CompressDims_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compress_dims/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( CompressDims_server_integration PROPERTIES TIMEOUT 60 )
+  endif()
+endif()
+
 if( NO_WRAPPERS )
   message( WARNING "C++ wrapper not built - skipping wrapper tests" )
   return()

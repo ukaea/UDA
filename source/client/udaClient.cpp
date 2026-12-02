@@ -93,6 +93,7 @@ void updateClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags, unsi
     str->timeout = client_flags->user_timeout;
     str->clientFlags = client_flags->flags;
     str->altRank = client_flags->alt_rank;
+    str->compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     str->get_datadble = client_flags->get_datadble;
     str->get_dimdble = client_flags->get_dimdble;
     str->get_timedble = client_flags->get_timedble;
@@ -201,6 +202,7 @@ void copyClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags)
     str->timeout = client_flags->user_timeout;
     str->clientFlags = client_flags->flags;
     str->altRank = client_flags->alt_rank;
+    str->compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     str->get_datadble = client_flags->get_datadble;
     str->get_dimdble = client_flags->get_dimdble;
     str->get_timedble = client_flags->get_timedble;

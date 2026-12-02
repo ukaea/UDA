@@ -10,6 +10,7 @@
 #include <string>
 #include <stdexcept>
 
+#include <clientserver/compressDim.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -178,6 +179,22 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
                unsigned int* total_datablock_size)
 {
     //----------------------------------------------------------------------------
+    // Apply the client's transmission properties to the dimensions before anything is sent, so that a failure
+    // (e.g. an invalid plugin compression model) is reported through the server block rather than truncating
+    // the data record. udaGetData does not copy the client block into the data block on every return path,
+    // and the protocol layer reads it from there.
+
+    for (int i = 0; i < data_block_list->count; ++i) {
+        DATA_BLOCK* data_block = &data_block_list->data[i];
+        data_block->client_block = *client_block;
+        if (int dim_err = prepareDimsForClient(data_block)) {
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
+                         client_block->compressDim ? "Invalid compressed dimension model supplied by the data source"
+                                                   : "Unable to expand compressed dimension data");
+        }
+    }
+
+    //----------------------------------------------------------------------------
     // Gather Server Error State
 
     // Update Server State with Error Stack
@@ -319,12 +336,6 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
                 data_block.data_type = UDA_TYPE_UNSIGNED_CHAR;
             }
         }
-    }
-
-    // The protocol layer reads client requested transmission properties (e.g. CLIENTFLAG_NO_DIM_COMPRESSION)
-    // from each data block. udaGetData does not copy the client block on every return path, so ensure it here.
-    for (int i = 0; i < data_block_list->count; ++i) {
-        data_block_list->data[i].client_block = *client_block;
     }
 
     if ((err = protocol2(server_output, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, log_malloc_list,

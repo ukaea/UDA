@@ -7,3 +7,10 @@ add_executable( test_compress_dim compress_dim.test.cpp ${CMAKE_SOURCE_DIR}/sour
 target_include_directories( test_compress_dim PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_compress_dim PRIVATE Catch2::Catch2WithMain )
 add_test( NAME TestCompressDim COMMAND test_compress_dim )
+
+if( TARGET client-shared )
+  add_executable( test_client_block_xdr client_block_xdr.test.cpp )
+  target_include_directories( test_client_block_xdr PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_client_block_xdr PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestClientBlockXdr COMMAND test_client_block_xdr )
+endif()

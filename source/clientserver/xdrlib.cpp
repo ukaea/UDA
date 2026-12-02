@@ -14,6 +14,7 @@
 #include <structures/struct.h>
 #include <clientserver/protocol.h>
 
+#include "compressDim.h"
 #include "printStructs.h"
 #include "errorLog.h"
 #include "stringUtils.h"
@@ -208,6 +209,12 @@ bool_t xdr_client(XDR* xdrs, CLIENT_BLOCK* str, int protocolVersion)
         rc = rc && WrapXDRString(xdrs, (char *)str->uid2, STRING_LENGTH);
 #endif
 
+    }
+
+    // compressDim is not passed prior to version 11: older clients keep the server default (compression enabled)
+
+    if (protocolVersion >= UDA_PROTOCOL_VERSION_LOSSLESS_DIMS) {
+        rc = rc && xdr_int(xdrs, &str->compressDim);
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "protocolVersion %d\n", protocolVersion);

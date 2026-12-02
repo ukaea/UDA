@@ -63,16 +63,30 @@ LIBRARY_API int uncompressDim(DIMS* ddim);
 LIBRARY_API int expandDim(DIMS* ddim);
 
 /*---------------------------------------------------------------
-* Prepare a data block's dimensions for transmission.
+* Check a compressed dimension's model is consistent with its length and type without expanding it.
 *
-* If the client set CLIENTFLAG_NO_DIM_COMPRESSION (via data_block->client_block) every dimension is expanded,
-* including dimensions a plugin supplied already compressed. Otherwise regular dimensions are compressed in a
-* form the receiving protocol version decodes exactly.
+* Returns:  0 if the dimension is not compressed or its model is valid
+*           Error code otherwise (UNCOMPRESS_INVALID_MODEL, UNCOMPRESS_UNKNOWN_METHOD, UNKNOWN_DATA_TYPE)
+*--------------------------------------------------------------*/
+LIBRARY_API int validateDim(DIMS* ddim);
+
+/*---------------------------------------------------------------
+* Server side, before anything is sent to the client: apply the client's dimension compression choice
+* (data_block->client_block.compressDim). If compression is disabled every compressed dimension, including those
+* a plugin supplied compressed, is expanded; otherwise compressed models are validated. Doing this before the
+* server block is sent lets any failure be reported to the client as an error instead of a truncated record.
 *
 * Returns:  0 if no problems found
-*           Error code from expandDim otherwise
+*           Error code from expandDim or validateDim otherwise
 *--------------------------------------------------------------*/
-LIBRARY_API int prepareDimsForSend(DATA_BLOCK* data_block, int protocolVersion);
+LIBRARY_API int prepareDimsForClient(DATA_BLOCK* data_block);
+
+/*---------------------------------------------------------------
+* Protocol layer: compress regular dimensions for transmission, in a form the receiving protocol version decodes
+* exactly, unless data_block->client_block.compressDim is zero. Cannot fail: dimensions that cannot be compressed
+* are sent as arrays.
+*--------------------------------------------------------------*/
+LIBRARY_API void compressDimsForSend(DATA_BLOCK* data_block, int protocolVersion);
 
 #ifdef __cplusplus
 }

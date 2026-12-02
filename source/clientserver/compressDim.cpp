@@ -10,7 +10,6 @@
 
 #include <clientserver/udaTypes.h>
 
-#include "udaDefines.h"
 #include "udaErrors.h"
 
 namespace {
@@ -48,13 +47,49 @@ E linear_fused(E origin, E step, E index)
     return std::fma(index, step, origin);
 }
 
+// Exclusive upper bound and inclusive lower bound of an integer type, as doubles (exact powers of two).
+template <typename T>
+double int_upper_exclusive()
+{
+    return std::ldexp(1.0, std::numeric_limits<T>::digits);
+}
+
+template <typename T>
+double int_lower()
+{
+    return static_cast<double>(std::numeric_limits<T>::lowest());
+}
+
 template <typename T, typename E>
 T to_type(E value)
 {
     if constexpr (std::is_integral_v<T>) {
-        return static_cast<T>(std::round(value));
+        // Clamp so the conversion is always defined; validate_model rejects models that leave the type's range.
+        const double rounded = std::round(static_cast<double>(value));
+        if (!(rounded >= int_lower<T>())) {
+            return std::numeric_limits<T>::lowest();
+        }
+        if (rounded >= int_upper_exclusive<T>()) {
+            return std::numeric_limits<T>::max();
+        }
+        return static_cast<T>(rounded);
     } else {
         return static_cast<T>(value);
+    }
+}
+
+// Can a model value be converted to T without leaving T's range?
+template <typename T>
+bool representable(double value)
+{
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    if constexpr (std::is_integral_v<T>) {
+        const double rounded = std::round(value);
+        return rounded >= int_lower<T>() && rounded < int_upper_exclusive<T>();
+    } else {
+        return std::fabs(value) <= static_cast<double>(std::numeric_limits<T>::max());
     }
 }
 
@@ -185,34 +220,51 @@ int compress(DIMS* ddim, bool legacy_client)
     return 1;
 }
 
-// Check a compression model against the array length before any memory is written:
-// these fields arrive off the wire.
+// Check a compression model before any memory is written: these fields arrive off the wire or from plugins.
+// The model must be consistent with the dimension length, and every value it produces must be representable
+// in the dimension's type (linear models reach their extremes at the end points).
+template <typename T>
 int validate_model(const DIMS* ddim)
 {
     const int n = ddim->dim_n;
+    const T* offs = reinterpret_cast<const T*>(ddim->offs);
+    const T* ints = reinterpret_cast<const T*>(ddim->ints);
+
+    auto linear_in_range = [](double origin, double step, int count) {
+        // The step need not be a value of T (e.g. a negative step for an unsigned type), but it must be finite,
+        // and within range of the floating point type it is converted to for evaluation.
+        const bool step_ok = std::is_integral_v<T> ? std::isfinite(step) : representable<T>(step);
+        if (!representable<T>(origin) || !step_ok) {
+            return false;
+        }
+        return count <= 0 || representable<T>(origin + static_cast<double>(count - 1) * step);
+    };
 
     switch (ddim->method) {
         case UDA_DIM_METHOD_LINEAR:
         case UDA_DIM_METHOD_LINEAR_FMA:
-            return 0;
+            return linear_in_range(ddim->dim0, ddim->diff, n) ? 0 : UNCOMPRESS_INVALID_MODEL;
         case 1: {
-            if (ddim->udoms > 0 && (ddim->sams == nullptr || ddim->offs == nullptr || ddim->ints == nullptr)) {
+            if (ddim->udoms > 0 && (ddim->sams == nullptr || offs == nullptr || ints == nullptr)) {
                 return UNCOMPRESS_INVALID_MODEL;
             }
             int64_t total = 0;
-            for (unsigned int i = 0; i < ddim->udoms; ++i) {
-                if (ddim->sams[i] < 0) {
+            for (unsigned int d = 0; d < ddim->udoms; ++d) {
+                if (ddim->sams[d] < 0
+                    || !linear_in_range(static_cast<double>(offs[d]), static_cast<double>(ints[d]), ddim->sams[d])) {
                     return UNCOMPRESS_INVALID_MODEL;
                 }
-                total += ddim->sams[i];
+                total += ddim->sams[d];
             }
             return total == n ? 0 : UNCOMPRESS_INVALID_MODEL;
         }
         case 2:
-            return (ddim->udoms == static_cast<unsigned int>(n) && ddim->offs != nullptr)
-                   ? 0 : UNCOMPRESS_INVALID_MODEL;
+            return (ddim->udoms == static_cast<unsigned int>(n) && offs != nullptr) ? 0 : UNCOMPRESS_INVALID_MODEL;
         case 3:
-            return (ddim->udoms == static_cast<unsigned int>(n) && ddim->offs != nullptr && ddim->ints != nullptr)
+            if (ddim->udoms != static_cast<unsigned int>(n) || offs == nullptr || ints == nullptr) {
+                return UNCOMPRESS_INVALID_MODEL;
+            }
+            return linear_in_range(static_cast<double>(offs[0]), static_cast<double>(ints[0]), n)
                    ? 0 : UNCOMPRESS_INVALID_MODEL;
         default:
             return UNCOMPRESS_UNKNOWN_METHOD;
@@ -222,7 +274,7 @@ int validate_model(const DIMS* ddim)
 template <typename T>
 int decompress(DIMS* ddim)
 {
-    if (int err = validate_model(ddim)) {
+    if (int err = validate_model<T>(ddim)) {
         return err;
     }
 
@@ -276,6 +328,10 @@ template <typename T> struct Compress {
 
 template <typename T> struct Decompress {
     static int call(DIMS* d, bool) { return decompress<T>(d); }
+};
+
+template <typename T> struct Validate {
+    static int call(DIMS* d, bool) { return validate_model<T>(d); }
 };
 
 template <template <typename> class F>
@@ -356,24 +412,42 @@ int expandDim(DIMS* ddim)
     return 0;
 }
 
-int prepareDimsForSend(DATA_BLOCK* data_block, int protocolVersion)
+int validateDim(DIMS* ddim)
+{
+    if (!ddim || ddim->compressed == 0) {
+        return 0;
+    }
+    if (ddim->dim_n <= 0) {
+        return ddim->dim_n == 0 ? 0 : UNCOMPRESS_INVALID_MODEL;
+    }
+
+    return dispatch<Validate>(ddim, false, UNKNOWN_DATA_TYPE);
+}
+
+int prepareDimsForClient(DATA_BLOCK* data_block)
 {
     if (!data_block) {
         return 0;
     }
 
-    const bool no_compression = (data_block->client_block.clientFlags & CLIENTFLAG_NO_DIM_COMPRESSION) != 0;
-
     for (unsigned int i = 0; i < data_block->rank; i++) {
         DIMS* dim = &data_block->dims[i];
-        if (no_compression) {
-            if (int err = expandDim(dim)) {
-                return err;
-            }
-        } else {
-            compressDimForProtocol(dim, protocolVersion);     // Minimise Data Transfer if Regular
+        const int err = data_block->client_block.compressDim ? validateDim(dim) : expandDim(dim);
+        if (err != 0) {
+            return err;
         }
     }
 
     return 0;
+}
+
+void compressDimsForSend(DATA_BLOCK* data_block, int protocolVersion)
+{
+    if (!data_block || !data_block->client_block.compressDim) {
+        return;
+    }
+
+    for (unsigned int i = 0; i < data_block->rank; i++) {
+        compressDimForProtocol(&data_block->dims[i], protocolVersion);     // Minimise Data Transfer if Regular
+    }
 }
