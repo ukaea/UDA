@@ -210,6 +210,19 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
     out=$(verdict "$ADAM_TOKEN" 'groups:contains:/uda-observers' uda); rc=$?
     [ $rc -eq 0 ] && ok "an observer policy ACCEPTS adam" || no "an observer policy ACCEPTS adam" "$out"
 
+    # contains_word is another name for contains: on an array claim it matches a whole
+    # element. Matching words in the array's JSON text would accept "uda-users" for
+    # ["/uda-users"]; matching elements does not.
+    out=$(verdict "$ALICE_TOKEN" 'groups:contains_word:/uda-users' uda); rc=$?
+    [ $rc -eq 0 ] && ok "contains_word ACCEPTS alice on a whole group element" \
+        || no "contains_word ACCEPTS alice on a whole group element" "$out"
+    out=$(verdict "$ALICE_TOKEN" 'groups:contains_word:uda-users' uda); rc=$?
+    if [ $rc -eq 2 ] && grep -q "CLAIM_POLICY_FAILED" <<<"$out"; then
+        ok "contains_word REFUSES part of an element (uda-users is not /uda-users)"
+    else
+        no "contains_word REFUSES part of an element (uda-users is not /uda-users)" "$out"
+    fi
+
     # Audience, configuration and malformed-token handling through the same path.
     out=$(verdict "$ALICE_TOKEN" "$ROLE_POLICY" wrong-audience); rc=$?
     if [ $rc -eq 2 ] && grep -q "TOKEN_BAD_AUDIENCE" <<<"$out"; then
@@ -622,6 +635,59 @@ TOML
     fi
 else
     skipit "multiple identity providers — needs UDA_INSTALL, so this script starts its own server"
+fi
+
+# ---------------------------------------------------------------------------
+group "Server configuration from the environment"
+
+# One server per setting, each started with a single bad or unreachable value on top of the
+# oidc posture. The variables are read for every connection, so each is checked through a
+# real request.
+if [ "$OWN_SERVER" = "1" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
+    ENV_PORT=$((SERVER_PORT + 2))
+    ENV_DIR=$(mktemp -d "${TMPDIR:-/tmp}/uda-e2e-env.XXXXXX")
+    export UDA_PORT=$ENV_PORT
+
+    # with_server <VAR=value> <check...>: run one check against a server started with VAR set.
+    with_server() {
+        local setting=$1; shift
+        # The server takes its environment when it starts, so the setting is only needed
+        # until then.
+        export "${setting?}"
+        start_server oidc "$ENV_PORT" "$ENV_DIR"
+        unset "${setting%%=*}"
+        if server_reachable "$ENV_PORT"; then
+            "$@"
+        else
+            no "a server with $setting is reachable" "nothing listening on ${SERVER_HOST}:${ENV_PORT}"
+        fi
+        stop_server
+    }
+
+    # Values that the environment loader used to replace with a default are now refused.
+    with_server UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS=60s \
+        expect_refusal 701 "a clock skew that is not a whole number of seconds refuses every token (701)" "$ALICE_TOKEN"
+    with_server UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS=3601 \
+        expect_refusal 701 "a clock skew above the 3600 s maximum refuses every token (701)" "$ALICE_TOKEN"
+    with_server UDA_SERVER_OIDC_POLICY=bogus \
+        expect_refusal 701 "an unknown UDA_SERVER_OIDC_POLICY refuses every token (701)" "$ALICE_TOKEN"
+
+    # An identity provider that cannot be reached is told apart from one that answers badly.
+    with_server UDA_SERVER_OIDC_JWKS_URI=http://127.0.0.1:1/jwks \
+        expect_refusal 709 "an unreachable key endpoint is refused with 709 IDP_UNREACHABLE" "$ALICE_TOKEN"
+    if grep -q '"reason_code":"OIDC_IDP_UNREACHABLE"' "$ENV_DIR/refused_requests.log" 2>/dev/null; then
+        ok "the unreachable identity provider is recorded as OIDC_IDP_UNREACHABLE"
+    else
+        no "the unreachable identity provider is recorded as OIDC_IDP_UNREACHABLE"
+    fi
+
+    if [ "${UDA_E2E_KEEP_LOGS:-0}" = "1" ]; then
+        printf '  logs kept in %s\n' "$ENV_DIR"
+    else
+        rm -rf "$ENV_DIR"
+    fi
+else
+    skipit "server configuration — needs UDA_INSTALL, so this script starts its own server"
 fi
 
 # ---------------------------------------------------------------------------

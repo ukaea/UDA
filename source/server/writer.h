@@ -48,10 +48,11 @@ int server_write(void* iohandle, char* buf, int count);
 */
 int server_read(void* iohandle, char* buf, int count);
 
-// Whether server_read has received any bytes on this (plain TCP) connection. A client that
-// hangs up without sending anything (a TCP health check, or a client that decides not to send
-// its token) is not a malformed request, and is not recorded as a refusal. Not tracked for
-// TLS, where a completed handshake already means the client sent data.
+// Whether any bytes have arrived from the client on this connection, through server_read or
+// the TLS reader. A client that hangs up without sending anything (a TCP health check, or a
+// client that decides not to send its token) is not a malformed request, and is not recorded
+// as a refusal.
+void serverNoteBytesReceived();
 bool serverReceivedAnyBytes();
 
 #endif // UDA_SERVER_WRITER_H

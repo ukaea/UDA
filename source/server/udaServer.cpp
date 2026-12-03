@@ -1137,7 +1137,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                              malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
-            if (getServerTlsMode() == TlsMode::Off && !serverReceivedAnyBytes()) {
+            if (!serverReceivedAnyBytes()) {
                 // The client connected and hung up without sending anything: a TCP health
                 // check, or a client that refused to send its token in cleartext (710). Nothing
                 // was refused, so there is nothing for the audit log.

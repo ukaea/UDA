@@ -7,7 +7,9 @@
 #include "tls_policy.h"
 
 #include <ctime>
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <initializer_list>
 #include <memory>
 #include <openssl/asn1.h>
@@ -72,7 +74,7 @@ static SslCtxPtr create_server_context();
 static void load_server_certificate(SSL_CTX* ctx);
 static void configure_server_tls_server_only(SSL_CTX* ctx);
 static void configure_server_tls_mutual(SSL_CTX* ctx);
-static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy);
+static bool accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy);
 static X509_CRL* loadUdaServerSSLCrl(const char* crlist);
 
 void putUdaServerSSLSocket(int socket) { g_state.ssl_socket = socket; }
@@ -375,12 +377,29 @@ static RefusalRecord tls_refusal_record(RefusalReason reason,
     throw AuthError(code, msg);
 }
 
-static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
+// True when the client closed the connection without sending a byte. Waits, as SSL_accept
+// would, for the first data or the close.
+static bool client_closed_without_sending(int fd)
+{
+    char byte;
+    ssize_t rc;
+    while ((rc = recv(fd, &byte, 1, MSG_PEEK)) < 0 && errno == EINTR) {}
+    return rc == 0;
+}
+
+// Returns false, without a refusal record, when the client hung up before starting the
+// handshake: a TCP health check, not a failed TLS client. Throws AuthError on a real failure.
+static bool accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
 {
     int rc;
 
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: Initiating TLS accept (peer cert policy: %s)\n",
              policy == PeerCertPolicy::Required ? "required" : "not-required");
+
+    if (client_closed_without_sending(g_state.ssl_socket)) {
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: client closed the connection before the TLS handshake\n");
+        return false;
+    }
 
     g_state.ssl.reset(SSL_new(ctx));
     if (g_state.ssl == nullptr) {
@@ -467,6 +486,7 @@ static void accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
     }
 
     g_state.ssl_ok = true;
+    return true;
 }
 
 // -------------------------------------------------------------------------
@@ -502,15 +522,16 @@ int startUdaServerSSL()
                 return 0;
             case TlsMode::ServerOnly:
                 configure_server_tls_server_only(g_state.ctx.get());
-                accept_tls_connection(g_state.ctx.get(), policy);
-                return 0;
+                break;
             case TlsMode::Mutual:
                 configure_server_tls_mutual(g_state.ctx.get());
-                accept_tls_connection(g_state.ctx.get(), policy);
-                return 0;
+                break;
         }
-
-        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unsupported server TLS mode");
+        if (!accept_tls_connection(g_state.ctx.get(), policy)) {
+            // Nobody to report to and nothing refused: the server just closes.
+            return authErrorToUdaCode(AuthErrorCode::TlsHandshakeFailed);
+        }
+        return 0;
 
     } catch (const AuthError& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS start failed [%d]: %s\n",
@@ -699,6 +720,9 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
     // WANT_READ (nothing decrypted yet) is the only reason to retry.
     } while (blocked);
 
+    if (rc > 0) {
+        serverNoteBytesReceived();
+    }
     return rc;
 }
 

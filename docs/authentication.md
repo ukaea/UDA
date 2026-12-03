@@ -418,6 +418,10 @@ line in `<logdir>/refused_requests.log`. This is the record of refusals that `ac
 (completed requests) and `auth.log` (diagnostics) do not cover, and it is the only place
 the precise reason for a server-side TLS rejection appears.
 
+A connection that closes without sending anything is not a refusal and is not recorded:
+a load balancer's TCP health check, for example, or a client that declined to send its
+token over cleartext (710). The server notes it in `auth.log` at debug level only.
+
 The file is opened in append mode and is not affected by `UDA_LOG`. Each record is
 written in a single append, so server processes handling concurrent connections cannot
 interleave.
