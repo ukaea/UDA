@@ -257,13 +257,13 @@ TreeReader* uda_capnp_deserialise(const char* bytes, size_t size)
 {
     capnp::ReaderOptions options = {};
     options.traversalLimitInWords = std::numeric_limits<uint64_t>::max() / 8;
-    auto message_reader = std::make_shared<PackedMessageStreamReader>(bytes, size, options);
-    auto root = message_reader->getRoot<TreeNode>();
-    auto tree = new TreeReader{ message_reader, nullptr };
+    auto tree = std::make_unique<TreeReader>();
+    tree->message_reader = std::make_shared<PackedMessageStreamReader>(bytes, size, options);
+    auto root = tree->message_reader->getRoot<TreeNode>();
     tree->nodes.emplace_back(std::make_unique<NodeReader>(NodeReader{ root }));
     tree->root = tree->nodes.back().get();
 
-    return tree;
+    return tree.release();
 }
 
 TreeBuilder* uda_capnp_new_tree()

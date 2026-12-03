@@ -1,0 +1,86 @@
+name: Memory diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [ASan, Cppcheck, Valgrind]
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config python3 \
+            libboost-program-options-dev libssl-dev libtirpc-dev libxml2-dev \
+            liblzma-dev libspdlog-dev capnproto libcapnp-dev
+          case "${{ matrix.check }}" in
+            Cppcheck) sudo apt-get install -y cppcheck ;;
+            Valgrind) sudo apt-get install -y valgrind ;;
+          esac
+          # Match the Cap'n Proto package workaround in the regular Ubuntu build.
+          sudo sed -i 's/if (yes)  # WITH_LIBATOMIC/if (no)  # WITH_LIBATOMIC/' \
+            /usr/lib/"$(gcc -print-multiarch)"/cmake/CapnProto/CapnProtoConfig.cmake
+
+      - name: Configure and build
+        id: build
+        run: |
+          mkdir -p reports
+          flags=()
+          if [[ "${{ matrix.check }}" == ASan ]]; then
+            sanitizer="-fsanitize=address -fno-omit-frame-pointer"
+            flags+=("-DCMAKE_C_FLAGS=$sanitizer" "-DCMAKE_CXX_FLAGS=$sanitizer")
+          fi
+          /usr/bin/cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_SHARED_LIBS=ON -DENABLE_CAPNP=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DNO_PYTHON_WRAPPER=ON -DNO_JAVA_WRAPPER=ON -DNO_IDL_WRAPPER=ON \
+            "${flags[@]}" 2>&1 | tee reports/configure.log
+          /usr/bin/cmake --build build --parallel 4 --target server-exe uda_cli help_plugin testplugin_plugin \
+            2>&1 | tee reports/build.log
+
+      - name: AddressSanitizer and LeakSanitizer
+        if: matrix.check == 'ASan'
+        env:
+          # UDA links common objects into several libraries, duplicating same-size globals.
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:detect_odr_violation=1
+        run: python3 scripts/ci/run-memory-workload.py build reports/asan
+
+      - name: Cppcheck
+        if: matrix.check == 'Cppcheck'
+        run: |
+          cppcheck --project=build/compile_commands.json --file-filter='source/*' -I/usr/include \
+            --enable=warning,performance,portability --relative-paths="$PWD" \
+            --xml --xml-version=2 -j 4 > reports/cppcheck-progress.log 2> reports/cppcheck.xml
+
+      - name: Massif heap profile
+        if: matrix.check == 'Valgrind'
+        run: |
+          python3 scripts/ci/run-memory-workload.py build reports/massif --tool massif
+          ms_print reports/massif/massif.out > reports/massif/heap-profile.txt
+
+      - name: Memcheck leak and access checks
+        if: ${{ !cancelled() && matrix.check == 'Valgrind' && steps.build.outcome == 'success' }}
+        run: |
+          python3 scripts/ci/run-memory-workload.py build reports/memcheck --tool memcheck
+
+      - name: Upload diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: memory-diagnostics-${{ matrix.check }}
+          path: reports/

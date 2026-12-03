@@ -29,9 +29,12 @@ struct NodeBuilder;
 struct TreeReader;
 struct NodeReader;
 
+// The caller owns the serialised buffer and releases its data with free().
 BUFFER uda_capnp_serialise(TreeBuilder* tree);
+// Keep bytes alive until the returned reader is freed with uda_capnp_free_tree_reader().
 TreeReader* uda_capnp_deserialise(const char* bytes, size_t size);
 
+// Root and child nodes are owned by their tree and are valid until the tree is freed.
 NodeReader* uda_capnp_read_root(TreeReader* tree);
 size_t uda_capnp_num_children(NodeReader* node);
 NodeReader* uda_capnp_read_child(TreeReader* tree, NodeReader* node, const char* name);
@@ -45,10 +48,12 @@ bool uda_capnp_read_is_eos(NodeReader* node);
 size_t uda_capnp_read_slice_size(NodeReader* node, size_t slice_num);
 bool uda_capnp_read_data(NodeReader* node, size_t slice_num, char* data);
 
+// Release the returned builder with uda_capnp_free_tree_builder().
 TreeBuilder* uda_capnp_new_tree();
 void uda_capnp_free_tree_builder(TreeBuilder* tree);
 void uda_capnp_free_tree_reader(TreeReader* tree);
 
+// Root and child nodes are owned by their tree and are valid until the tree is freed.
 NodeBuilder* uda_capnp_get_root(TreeBuilder* tree);
 void uda_capnp_set_node_name(NodeBuilder* node, const char* name);
 

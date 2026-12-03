@@ -167,7 +167,8 @@ IF CAPNP:
             cbool has_value
             size_t value
 
-        TreeReader* uda_capnp_deserialise(char* bytes, size_t size);
+        TreeReader* uda_capnp_deserialise(const char* bytes, size_t size);
+        void uda_capnp_free_tree_reader(TreeReader* tree);
 
         NodeReader* uda_capnp_read_root(TreeReader* tree);
         size_t uda_capnp_num_children(NodeReader* node);

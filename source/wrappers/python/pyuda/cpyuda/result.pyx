@@ -73,7 +73,7 @@ cdef class Result:
 
     def capnp_tree(self):
         IF CAPNP:
-            return CapnpTreeNode.new_(self._handle, NULL, NULL)
+            return CapnpTreeNode.from_handle(self._handle)
         ELSE:
             raise NotImplementedError('UDA built without Capn Proto support.')
 

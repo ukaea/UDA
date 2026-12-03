@@ -6,10 +6,18 @@ cimport numpy as np
 np.import_array()
 
 
-cdef class CapnpTreeNode:
-
+cdef class _CapnpTree:
+    # The handle keeps the packed bytes alive while any node holds the reader.
     cdef Handle _handle
     cdef uda.TreeReader* _tree
+
+    def __dealloc__(self):
+        uda.uda_capnp_free_tree_reader(self._tree)
+
+
+cdef class CapnpTreeNode:
+
+    cdef _CapnpTree _owner
     cdef uda.NodeReader* _node
     cdef list _children
     cdef int _children_init
@@ -23,27 +31,27 @@ cdef class CapnpTreeNode:
         self._data = None
 
     @staticmethod
-    cdef new_(Handle handle, uda.TreeReader* tree, uda.NodeReader* node):
-        cdef char* data
-        cdef int num
+    cdef from_handle(Handle handle):
+        cdef _CapnpTree owner = _CapnpTree()
+        owner._handle = handle
+        cdef const char* data = uda.getIdamData(int(handle))
+        cdef int num = uda.getIdamDataNum(int(handle))
+        owner._tree = uda.uda_capnp_deserialise(data, num)
+        return CapnpTreeNode.new_(owner, uda.uda_capnp_read_root(owner._tree))
+
+    @staticmethod
+    cdef new_(_CapnpTree owner, uda.NodeReader* node):
         tree_node = CapnpTreeNode()
-        tree_node._handle = handle
-        if tree == NULL:
-            data = uda.getIdamData(int(handle))
-            num = uda.getIdamDataNum(int(handle))
-            tree_node._tree = uda.uda_capnp_deserialise(data, num)
-            tree_node._node = uda.uda_capnp_read_root(tree_node._tree)
-        else:
-            tree_node._tree = tree
-            tree_node._node = node
+        tree_node._owner = owner
+        tree_node._node = node
         return tree_node
 
     def _load_children(self):
         cdef size_t num_children = uda.uda_capnp_num_children(self._node)
         cdef uda.NodeReader* child
         for i in range(num_children):
-            child = uda.uda_capnp_read_child_n(self._tree, self._node, i)
-            self._children.append(CapnpTreeNode.new_(self._handle, self._tree, child))
+            child = uda.uda_capnp_read_child_n(self._owner._tree, self._node, i)
+            self._children.append(CapnpTreeNode.new_(self._owner, child))
 
     def children(self):
         if not self._children_init:
@@ -75,8 +83,8 @@ cdef class CapnpTreeNode:
 
         cdef int np_type = uda_type_to_numpy_type(type)
         self._data = np.PyArray_SimpleNew(<int>rank, np_shape, np_type)
-        np.PyArray_SetBaseObject(self._data, self._handle)
-        Py_INCREF(self._handle)
+        np.PyArray_SetBaseObject(self._data, self._owner._handle)
+        Py_INCREF(self._owner._handle)
 
         free(np_shape)
 
