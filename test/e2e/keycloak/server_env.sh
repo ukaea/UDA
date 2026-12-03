@@ -54,7 +54,7 @@ case "${UDA_E2E_MODE:-oidc}" in
     ;;
   oidc)
     export UDA_SERVER_AUTHENTICATION=OIDC
-    export UDA_SERVER_OIDC_ISSUER=${KEYCLOAK_ISSUER:-http://127.0.0.1:8080/realms/uda-test}
+    export UDA_SERVER_OIDC_ISSUER=${KEYCLOAK_ISSUER:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}/realms/uda-test}
     export UDA_SERVER_OIDC_AUDIENCE=uda
     export UDA_SERVER_OIDC_REQUIRED_CLAIMS=${UDA_E2E_POLICY:-'groups:contains:/uda-users'}
     # This rig serves plain HTTP on loopback and carries tokens over plain TCP.
@@ -65,7 +65,7 @@ case "${UDA_E2E_MODE:-oidc}" in
     # HELP::authorise() asks this AuthZEN PDP for a decision, with a claim from the
     # verified token as the subject. It is a demonstration of the claim-to-authorisation-
     # service path, not an access control mechanism.
-    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
+    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
     # subject.id defaults to the token's email claim, as the AuthZEN reference server expects.
     ;;
   multi)

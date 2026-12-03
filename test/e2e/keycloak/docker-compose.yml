@@ -5,6 +5,9 @@
 #   ./run_matrix.sh
 #   docker compose down
 #
+# If 8080 or 8765 is taken on this machine, export KEYCLOAK_PORT and/or AUTHZ_PORT for all
+# three commands: the scripts derive their URLs from the same variables.
+#
 # Everything here is bound to loopback and uses fixed, well-known test credentials.
 # It is for a developer machine or a CI runner. Never expose it.
 
@@ -13,7 +16,7 @@ services:
     build: .
     container_name: uda-test-keycloak
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-test-password
@@ -30,7 +33,7 @@ services:
     image: python:3.12-slim
     container_name: uda-test-authz
     ports:
-      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:${AUTHZ_PORT:-8765}:8765"
     volumes:
       - ./authz_server.py:/srv/authz_server.py:ro
     environment:

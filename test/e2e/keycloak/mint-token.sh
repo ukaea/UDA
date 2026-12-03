@@ -11,7 +11,7 @@ set -euo pipefail
 #   ./mint-token.sh sam       # uda-partner realm: in that realm's /uda-users group, no role
 
 mode=${1:-alice}
-base_url=${KEYCLOAK_URL:-http://127.0.0.1:8080}
+base_url=${KEYCLOAK_URL:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}}
 realm=${KEYCLOAK_REALM:-uda-test}
 client_id=${KEYCLOAK_CLIENT_ID:-uda-client}
 client_secret=${KEYCLOAK_CLIENT_SECRET:-uda-test-secret}

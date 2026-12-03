@@ -15,6 +15,14 @@
 
 int serverSocket = 0;
 
+// The server is one process per connection, so one flag covers the connection.
+static bool g_received_any_bytes = false;
+
+bool serverReceivedAnyBytes()
+{
+    return g_received_any_bytes;
+}
+
 void setSelectParms(int fd, fd_set* rfds, struct timeval* tv, int* server_tot_block_time)
 {
     FD_ZERO(rfds);    // Initialise the File Descriptor set
@@ -96,6 +104,8 @@ int server_read(void* iohandle, char* buf, int count)
 
     if (!rc) {
         rc = -1;
+    } else if (rc > 0) {
+        g_received_any_bytes = true;
     }
 
     return rc;

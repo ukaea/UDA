@@ -39,6 +39,7 @@
 #include "udaLegacyServer.h"
 #include "initPluginList.h"
 #include "landlock.h"
+#include "writer.h"
 
 #ifdef SECURITYENABLED
 #  include <security/serverAuthentication.h>
@@ -1136,7 +1137,12 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                              malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
-            {
+            if (getServerTlsMode() == TlsMode::Off && !serverReceivedAnyBytes()) {
+                // The client connected and hung up without sending anything: a TCP health
+                // check, or a client that refused to send its token in cleartext (710). Nothing
+                // was refused, so there is nothing for the audit log.
+                UDA_LOG(UDA_LOG_DEBUG, "client closed the connection without sending a client block\n");
+            } else {
                 using namespace uda::authentication;
                 auto rec = client_refusal(RefusalStage::ClientBlock, RefusalReason::ClientBlockMalformed,
                     err, "CLIENT_BLOCK XDR decode failure (Protocol 10)", client_block->version);

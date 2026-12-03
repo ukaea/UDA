@@ -12,12 +12,15 @@
 
 set -uo pipefail
 
-KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:8080}
+KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}}
 REALM=${KEYCLOAK_REALM:-uda-test}
 ISSUER="${KEYCLOAK_URL%/}/realms/${REALM}"
 # A second realm is a second identity provider: its own issuer and its own signing keys.
 PARTNER_ISSUER="${KEYCLOAK_URL%/}/realms/${KEYCLOAK_PARTNER_REALM:-uda-partner}"
-AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:8765}
+AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
+# The token minting and the server under test must agree with the checks here.
+export KEYCLOAK_URL AUTHZ_URL
+export KEYCLOAK_ISSUER=${KEYCLOAK_ISSUER:-$ISSUER}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 pass=0; fail=0; skip=0
@@ -294,15 +297,32 @@ trap stop_server EXIT
 
 # start_server <mode> <port> <logdir>: start one for this run, and wait for the listener
 # rather than sleeping a fixed amount. Extra environment for server_env.sh is inherited.
+#
+# Readiness is the shim's banner, which it prints once it is listening. Probing the port
+# would itself be a connection: the server would refuse it as a malformed client block and
+# put a record in refused_requests.log for every start.
+SERVER_READY=0
 start_server() {
     UDA_E2E_LOGDIR="$3" "$HERE/run_server.sh" \
         --install "$UDA_INSTALL" --port "$2" --mode "$1" \
         > "$3/server.out" 2>&1 &
     SERVER_PID=$!
+    SERVER_READY=0
     for _ in $(seq 1 30); do
-        if nc -z "$SERVER_HOST" "$2" 2>/dev/null; then break; fi
+        if grep -q '^uda inetd shim:' "$3/server.out" 2>/dev/null; then SERVER_READY=1; break; fi
+        kill -0 "$SERVER_PID" 2>/dev/null || break
         sleep 0.2
     done
+}
+
+# server_reachable <port>: a server started here is known from its banner; an external one
+# can only be probed.
+server_reachable() {
+    if [ "$OWN_SERVER" = "1" ]; then
+        [ "$SERVER_READY" = "1" ]
+    else
+        nc -z "$SERVER_HOST" "$1" 2>/dev/null
+    fi
 }
 
 # expect_refusal <code> <description> <token>: the request is refused with that code.
@@ -352,7 +372,7 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
     fi
 
-    if nc -z "$SERVER_HOST" "$SERVER_PORT" 2>/dev/null; then
+    if server_reachable "$SERVER_PORT"; then
         # Without the opt-in, a client must not send a token over cleartext at all.
         if [ "${UDA_ALLOW_TOKEN_WITHOUT_TLS:-}" = "1" ]; then
             out=$(env -u UDA_ALLOW_TOKEN_WITHOUT_TLS UDA_AUTH_TOKEN="$ALICE_TOKEN" \
@@ -500,6 +520,17 @@ sys.exit(0)" 2>/dev/null; then
             else
                 ok "a successful connection leaves no refusal record"
             fi
+
+            # Every connection this script makes is a real client, so none should arrive
+            # malformed. One that does is usually a port probe counted as a refusal.
+            if [ "$OWN_SERVER" = "1" ]; then
+                if grep -q '"reason_code":"CLIENT_BLOCK_MALFORMED"' "$REFUSALS"; then
+                    no "no connection is recorded as a malformed client block" \
+                       "$(grep -c CLIENT_BLOCK_MALFORMED "$REFUSALS") records"
+                else
+                    ok "no connection is recorded as a malformed client block"
+                fi
+            fi
         else
             no "refused_requests.log was created" "not found in $LOGDIR"
         fi
@@ -559,7 +590,7 @@ TOML
     UDA_E2E_AUTH_CONFIG="$AUTH_CONFIG" start_server multi "$MULTI_PORT" "$MULTI_DIR"
     export UDA_PORT=$MULTI_PORT
 
-    if nc -z "$SERVER_HOST" "$MULTI_PORT" 2>/dev/null; then
+    if server_reachable "$MULTI_PORT"; then
         expect_accepted "alice (site realm) is accepted" "$ALICE_TOKEN"
         expect_accepted "pat (partner realm) is accepted" "$PAT_TOKEN"
         expect_refusal 705 "adam is refused by the site realm's policy (705)" "$ADAM_TOKEN"

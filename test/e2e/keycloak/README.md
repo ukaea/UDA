@@ -35,6 +35,21 @@ docker compose down
 through it, and asserts on the audit log. Without one, the token and claim-policy groups
 still run and the connection group reports SKIP.
 
+Configure the build with `-DCMAKE_INSTALL_PREFIX` set to the same directory you pass as
+`UDA_INSTALL`. The installed `udaserver.cfg` names its paths from the prefix the build was
+*configured* with, so `cmake --install --prefix <elsewhere>` gives a server that cannot find
+its plugin configuration, and every connection test fails with "No such file or directory".
+
+The rig listens on 8080 (Keycloak) and 8765 (authorisation service). If either is taken,
+choose others and export them for every command:
+
+```sh
+export KEYCLOAK_PORT=18080 AUTHZ_PORT=18765
+docker compose up -d --build
+UDA_INSTALL=/path/to/install ./run_matrix.sh
+docker compose down
+```
+
 `run_matrix.sh --list` shows the scenario groups without running them.
 
 The claim-policy scenarios need `uda_token_check`, which is built as part of any
