@@ -686,7 +686,7 @@ UDA_DIAGNOSTICS udaPluginDiagnostics(IDAM_PLUGIN_INTERFACE* plugin_interface)
 namespace {
 
 // Logging context for a nested call: forwards to the caller's sink, identifying the called plugin.
-// Lives on udaCallPlugin()'s stack, so is valid for exactly the duration of the call.
+// Lives on call_plugin()'s stack, so is valid for exactly the duration of the call.
 struct NestedLogContext {
     UDA_LOG_SINK_FUNCTION caller_function;
     void* caller_context;
@@ -716,7 +716,7 @@ void add_call_error(IDAM_PLUGIN_INTERFACE* plugin_interface, int code, const std
 template <typename Step>
 int run_step(IDAM_PLUGIN_INTERFACE* plugin_interface, Step step)
 {
-    auto scratch = std::make_unique<UDA_ERROR_STACK>();     // On the heap: an error stack is tens of kB
+    auto scratch = std::make_unique<UDA_ERROR_STACK>();
     UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
     diag.error_context = scratch.get();
 
@@ -728,10 +728,9 @@ int run_step(IDAM_PLUGIN_INTERFACE* plugin_interface, Step step)
 }
 
 // The registered plugin for a parsed request, or nullptr (with an error recorded) if there is none
-const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, REQUEST_DATA* request, const char* signal)
+const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugin_list,
+                               REQUEST_DATA* request, const char* signal)
 {
-    const PLUGINLIST* plugin_list = plugin_interface->pluginList;
-
     request->request = findPluginRequestByFormat(request->format, plugin_list);
     if (request->request == REQUEST_READ_UNKNOWN) {
         add_call_error(plugin_interface, 999, std::string("Plugin not found for request: ") + signal);
@@ -746,14 +745,13 @@ const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, REQUEST_
     return &plugin_list->plugin[id];
 }
 
-} // namespace
-
-int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
+// Call the plugin for signal, looked up in plugin_list, on behalf of the plugin that was given plugin_interface
+int call_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugin_list, const char* signal)
 {
     if (plugin_interface == nullptr) {
         return 999;
     }
-    if (plugin_interface->pluginList == nullptr || signal == nullptr) {
+    if (plugin_list == nullptr || signal == nullptr) {
         add_call_error(plugin_interface, 999, "No plugin list or request available for the plugin call");
         return 999;
     }
@@ -769,7 +767,7 @@ int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
     strcpy(request.signal, signal);
 
     int err = run_step(plugin_interface, [&](const UDA_DIAGNOSTICS* diag) {
-        return udaMakeRequestData(diag, &request, *plugin_interface->pluginList, plugin_interface->environment);
+        return udaMakeRequestData(diag, &request, *plugin_list, plugin_interface->environment);
     });
     if (err != 0) {
         udaPluginAddErrorF(plugin_interface, UDA_CODE_ERROR_TYPE, "callPlugin", err,
@@ -779,7 +777,7 @@ int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
 
     // 2. Find the plugin, and the interface version to give it: never newer than the one this plugin was given
 
-    const PLUGIN_DATA* plugin = find_plugin(plugin_interface, &request, signal);
+    const PLUGIN_DATA* plugin = find_plugin(plugin_interface, plugin_list, &request, signal);
     if (plugin == nullptr) {
         return 999;
     }
@@ -787,9 +785,7 @@ int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
     unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, caller_version);
     if (version == 0) {
         char msg[STRING_LENGTH];
-        snprintf(msg, STRING_LENGTH,
-                 "Plugin %s is registered for interface version %d but this host supports up to version %d",
-                 plugin->format, plugin->interfaceVersion, UDA_PLUGIN_INTERFACE_VERSION);
+        udaPluginVersionRefusal(plugin, msg, STRING_LENGTH);
         add_call_error(plugin_interface, 999, msg);
         return 999;
     }
@@ -797,8 +793,9 @@ int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
     // 3. Call it with a copy of this interface: the called plugin shares the data block, environment and log, but
     //    starts with an empty error stack so that only its own records are merged back
 
-    auto child_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>(*plugin_interface);   // On the heap: tens of kB
+    auto child_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>(*plugin_interface);
     child_interface->request_data = &request;
+    child_interface->pluginList = plugin_list;
     child_interface->error_stack.nerrors = 0;
     child_interface->interfaceVersion = version;
 
@@ -844,21 +841,19 @@ int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
     return 0;
 }
 
-int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUGIN_INTERFACE* old_plugin_interface)
+} // namespace
+
+int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
 {
-    if (old_plugin_interface == nullptr) {
+    if (plugin_interface == nullptr) {
         return 999;
     }
+    return call_plugin(plugin_interface, plugin_interface->pluginList, signal);
+}
+
+int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUGIN_INTERFACE* old_plugin_interface)
+{
     // The parent interface is always a writable host object (the child already writes to its data_block); the
     // const qualifier is historical. Errors from the child are merged into the parent's error_stack.
-    auto plugin_interface = const_cast<IDAM_PLUGIN_INTERFACE*>(old_plugin_interface);
-    if (pluginlist == old_plugin_interface->pluginList) {
-        return udaCallPlugin(plugin_interface, signal);
-    }
-    // Caller supplied a different plugin list: honour it for this call only
-    const PLUGINLIST* saved = plugin_interface->pluginList;
-    plugin_interface->pluginList = pluginlist;
-    int err = udaCallPlugin(plugin_interface, signal);
-    plugin_interface->pluginList = saved;
-    return err;
+    return call_plugin(const_cast<IDAM_PLUGIN_INTERFACE*>(old_plugin_interface), pluginlist, signal);
 }

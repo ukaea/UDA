@@ -35,7 +35,9 @@ LIBRARY_API int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface,
  * the same codes but their error details and log messages are dropped (libuda_plugins has no error stack or logger
  * of its own), so the client only sees the server's generic "Request failed with error code N" message.
  */
+UDA_PLUGIN_DEPRECATED("use udaCheckAllowedPath(plugin_interface, ...)")
 LIBRARY_API int check_allowed_path(const char* expanded_path);
+UDA_PLUGIN_DEPRECATED("use udaOpenDownloadableFile(plugin_interface, ...)")
 LIBRARY_API int open_downloadable_file(const char* expanded_path, FILE** file);
 
 #ifdef __cplusplus

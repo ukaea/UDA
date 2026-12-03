@@ -307,13 +307,9 @@ void freeActions(ACTIONS* actions)
     // Free Heap Memory From ACTION Structures
     void* cptr;
 
-    UDA_LOG(UDA_LOG_DEBUG, "freeActions: Enter\n");
-    UDA_LOG(UDA_LOG_DEBUG, "freeDataBlock: Number of Actions = %d \n", actions->nactions);
-
     if (actions->nactions == 0) return;
 
     for (int i = 0; i < actions->nactions; i++) {
-        UDA_LOG(UDA_LOG_DEBUG, "freeDataBlock: freeing action Type = %d \n", actions->action[i].actionType);
 
         switch (actions->action[i].actionType) {
 
@@ -385,7 +381,6 @@ void freeActions(ACTIONS* actions)
     actions->nactions = 0;
     actions->action = nullptr;
 
-    UDA_LOG(UDA_LOG_DEBUG, "freeActions: Exit\n");
 }
 
 // Copy an Action Structure and Drop Pointers to ACTION & DIMENSION Structures (ensures a single Heap free later)

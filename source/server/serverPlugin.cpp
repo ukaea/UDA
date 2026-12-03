@@ -49,7 +49,6 @@ void resetPlugins(const PLUGINLIST* plugin_list)
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
-    // On the heap: the interface holds a whole error stack (tens of kB)
     auto idam_plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
     for (int i = 0; i < plugin_list->count; i++) {
         const PLUGIN_DATA* plugin = &plugin_list->plugin[i];

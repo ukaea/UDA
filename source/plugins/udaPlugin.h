@@ -177,7 +177,7 @@ do { int uda_plugin_err_ = (CODE); \
 
 #define UDA_PLUGIN_RAISE_ERROR_F(PLUGIN_INTERFACE, FMT, ...) \
 do { char uda_plugin_fmsg_[STRING_LENGTH]; \
-    snprintf(uda_plugin_fmsg_, STRING_LENGTH, FMT, __VA_ARGS__); \
+    snprintf(uda_plugin_fmsg_, STRING_LENGTH, FMT, ##__VA_ARGS__); \
     UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, uda_plugin_fmsg_); } while (0)
 
 // Look up a required argument, raising an error from the current function if it is not given. TYPE names the
@@ -197,35 +197,15 @@ do { if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), Q
 } } while (0)
 
 //--------------------------------------------------------------------------------------------------------------------
-// Legacy error macros, kept for existing plugins: new code should use the UDA_PLUGIN_* macros above.
+// Deprecated error macros, kept for existing plugins until 3.0: new code should use the UDA_PLUGIN_* macros above.
 //
-// These don't name the plugin interface, so by default they record into library-global error state, which may not
-// be the instance the server reads (e.g. on macOS or Windows where each library has its own copy); the server then
-// reports a fallback error carrying only the return code. As a migration aid, defining UDA_PLUGIN_INTERFACE_VAR (the
-// name of the IDAM_PLUGIN_INTERFACE* in scope) before including this header routes them, and the FIND_REQUIRED_*
-// macros, through that interface instead.
+// They don't name the plugin interface, so they record into library-global error state. For a plugin that links
+// libuda_plugins_legacy (pkg-config uda-plugins, or uda_plugin(LEGACY_API ...)), the server collects that state after
+// each call; otherwise they are not declared (UDA_NO_LEGACY_PLUGIN_API).
 //
 // Each is a plain { } block, as it always has been, so existing uses with or without a trailing semicolon compile.
 
-#ifdef UDA_PLUGIN_INTERFACE_VAR
-
-#define RAISE_PLUGIN_ERROR_AND_EXIT(MSG, plugin_interface_ptr) { UDA_PLUGIN_RAISE_ERROR(plugin_interface_ptr, MSG); }
-#define RAISE_PLUGIN_ERROR(MSG) { UDA_PLUGIN_RAISE_ERROR(UDA_PLUGIN_INTERFACE_VAR, MSG); }
-#define RAISE_PLUGIN_ERROR_F(MSG, FMT, ...) \
-{ UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
-    udaPluginAddError(UDA_PLUGIN_INTERFACE_VAR, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-    return 999; }
-#define RAISE_PLUGIN_ERROR_AND_EXIT_F(plugin_interface_ptr, MSG, FMT, ...) \
-{ UDA_PLUGIN_LOG(plugin_interface_ptr, UDA_LOG_ERROR, FMT, __VA_ARGS__); \
-    udaPluginAddError(plugin_interface_ptr, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-    return 999; }
-#define RAISE_PLUGIN_ERROR_EX(MSG, CODE) \
-{ UDA_PLUGIN_LOG(UDA_PLUGIN_INTERFACE_VAR, UDA_LOG_ERROR, "%s", MSG); \
-    udaPluginAddError(UDA_PLUGIN_INTERFACE_VAR, UDA_CODE_ERROR_TYPE, __func__, 999, MSG); \
-    CODE; \
-    return 999; }
-
-#else
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 
 #define RAISE_PLUGIN_ERROR_AND_EXIT(MSG, plugin_interface_ptr) \
 { int UNIQUE_VAR(err) = 999; \
@@ -260,8 +240,6 @@ addIdamError(UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), MSG); \
 CODE; \
 return UNIQUE_VAR(err); }
 
-#endif // UDA_PLUGIN_INTERFACE_VAR
-
 #define FIND_REQUIRED_VALUE(NAME_VALUE_LIST, VARIABLE, TYPE) \
 if (!find##TYPE##Value(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))) { \
     RAISE_PLUGIN_ERROR("Required argument '" QUOTE(VARIABLE) "' not given"); \
@@ -283,6 +261,8 @@ if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(
 #define FIND_REQUIRED_INT_ARRAY(NAME_VALUE_LIST, VARIABLE)      FIND_REQUIRED_ARRAY(NAME_VALUE_LIST, VARIABLE, Int)
 #define FIND_REQUIRED_FLOAT_ARRAY(NAME_VALUE_LIST, VARIABLE)    FIND_REQUIRED_ARRAY(NAME_VALUE_LIST, VARIABLE, Float)
 #define FIND_REQUIRED_DOUBLE_ARRAY(NAME_VALUE_LIST, VARIABLE)    FIND_REQUIRED_ARRAY(NAME_VALUE_LIST, VARIABLE, Double)
+
+#endif // UDA_NO_GLOBAL_DIAGNOSTICS
 
 #define FIND_INT_VALUE(NAME_VALUE_LIST, VARIABLE)       findIntValue(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))
 #define FIND_LONG_VALUE(NAME_VALUE_LIST, VARIABLE)       findLongIntValue(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))

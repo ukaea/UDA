@@ -190,7 +190,6 @@ int BytesPlugin::max_interface_version(IDAM_PLUGIN_INTERFACE* plugin_interface)
 int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
 {
     const ENVIRONMENT* environment = plugin_interface->environment;
-    int err = 0;
 
     //----------------------------------------------------------------------
     // Block Access to External Users
@@ -213,7 +212,7 @@ int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
 
     UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "File Name  : %s \n", path.c_str());
 
-    return err;
+    return 0;
 }
 
 int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)

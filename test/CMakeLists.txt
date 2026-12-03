@@ -22,28 +22,36 @@ endif()
 
 enable_testing()
 
-# Plugin support / plugin libraries must not embed the client or server logger and error-stack state, and only plugins
-# that opt in with LINK_CLIENT may depend on the client library (see cmake/checkPluginSymbols.cmake)
+# Plugin support / plugin libraries must not embed the client or server logger and error-stack state, only plugins
+# that opt in with LINK_CLIENT may depend on the client library, and none may depend on the server library
+# (see cmake/checkPluginSymbols.cmake)
 if( BUILD_SHARED_LIBS AND NOT WIN32 AND NOT MINGW AND TARGET plugins-shared )
   if( APPLE )
     find_program( LINK_GUARD_DEPS_TOOL otool )
   else()
     find_program( LINK_GUARD_DEPS_TOOL readelf )
   endif()
-  # Every plugin built with uda_plugin() is checked: it records each plugin by whether it uses LINK_CLIENT
+  # Every plugin built with uda_plugin() is checked: it records each plugin by whether it uses LINK_CLIENT or
+  # LEGACY_API (the deprecated API in libuda_plugins_legacy, which is checked as a library that must stand alone)
   get_property( STATELESS_PLUGINS GLOBAL PROPERTY UDA_STATELESS_PLUGIN_TARGETS )
   get_property( CLIENT_PLUGINS GLOBAL PROPERTY UDA_CLIENT_PLUGIN_TARGETS )
+  get_property( LEGACY_PLUGINS GLOBAL PROPERTY UDA_LEGACY_PLUGIN_TARGETS )
   set( LINK_GUARD_STATELESS_LIBS $<TARGET_FILE:plugins-shared> )
   foreach( GUARD_PLUGIN ${STATELESS_PLUGINS} )
     list( APPEND LINK_GUARD_STATELESS_LIBS $<TARGET_FILE:${GUARD_PLUGIN}> )
   endforeach()
   set( LINK_GUARD_LIBS ${LINK_GUARD_STATELESS_LIBS} )
-  foreach( GUARD_PLUGIN ${CLIENT_PLUGINS} )
+  foreach( GUARD_PLUGIN ${CLIENT_PLUGINS} ${LEGACY_PLUGINS} )
     list( APPEND LINK_GUARD_LIBS $<TARGET_FILE:${GUARD_PLUGIN}> )
   endforeach()
+  set( LINK_GUARD_LEGACY_LIB )
+  if( TARGET plugins-legacy-shared )
+    set( LINK_GUARD_LEGACY_LIB $<TARGET_FILE:plugins-legacy-shared> )
+  endif()
   add_test( NAME plugin_link_guard
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DDEPS_TOOL=${LINK_GUARD_DEPS_TOOL} "-DLIBS=${LINK_GUARD_LIBS}"
-      "-DSTATELESS_LIBS=${LINK_GUARD_STATELESS_LIBS}" -P ${CMAKE_SOURCE_DIR}/cmake/checkPluginSymbols.cmake )
+      "-DSTATELESS_LIBS=${LINK_GUARD_STATELESS_LIBS}" "-DLEGACY_LIB=${LINK_GUARD_LEGACY_LIB}"
+      -P ${CMAKE_SOURCE_DIR}/cmake/checkPluginSymbols.cmake )
 endif()
 
 find_package( Boost )

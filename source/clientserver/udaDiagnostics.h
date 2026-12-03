@@ -59,9 +59,10 @@ LIBRARY_API int udaEnsureErrorRecorded(UDA_ERROR_STACK* error_stack, int code, c
 //--------------------------------------------------------
 // Diagnostics contexts
 
-// Log sink: receives one formatted message (of any length). `level` is a LOG_LEVEL value and `file` is the source
-// file as given by __FILE__ (the sink decides how to show it). The message pointer and context are only valid for the
-// duration of the call.
+// Log sink: receives one formatted message (of any length) without a trailing newline: udaDiagLogV() removes one if
+// the format ended with it, and the sink that finally writes the line adds it back. `level` is a LOG_LEVEL value and
+// `file` is the source file as given by __FILE__ (the sink decides how to show it). The message pointer and context
+// are only valid for the duration of the call.
 typedef void (*UDA_LOG_SINK_FUNCTION)(void* context, int level, const char* file, int line, const char* message);
 
 // Error sink: records one error. Returns 0 if recorded, nonzero if it was dropped (e.g. the stack is full).
@@ -81,10 +82,6 @@ LIBRARY_API UDA_ERROR udaMakeError(int type, const char* location, int code, con
 
 // Error sink that appends to the UDA_ERROR_STACK passed as its context (see udaAddErrorToStack()).
 LIBRARY_API int udaErrorStackSink(void* error_stack, int type, const char* location, int code, const char* message);
-
-// A context that records errors onto `error_stack` and logs through `log_function` (either may be NULL).
-LIBRARY_API UDA_DIAGNOSTICS udaStackDiagnostics(UDA_ERROR_STACK* error_stack, UDA_LOG_SINK_FUNCTION log_function,
-                                                void* log_context, int log_level);
 
 LIBRARY_API int udaDiagAddError(const UDA_DIAGNOSTICS* diag, int type, const char* location, int code,
                                 const char* message);

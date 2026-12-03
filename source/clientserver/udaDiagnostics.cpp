@@ -112,18 +112,6 @@ int udaErrorStackSink(void* error_stack, int type, const char* location, int cod
     return udaAddErrorToStack(static_cast<UDA_ERROR_STACK*>(error_stack), type, location, code, message);
 }
 
-UDA_DIAGNOSTICS udaStackDiagnostics(UDA_ERROR_STACK* error_stack, UDA_LOG_SINK_FUNCTION log_function,
-                                    void* log_context, int log_level)
-{
-    UDA_DIAGNOSTICS diag = {};
-    diag.error_function = error_stack != nullptr ? udaErrorStackSink : nullptr;
-    diag.error_context = error_stack;
-    diag.log_function = log_function;
-    diag.log_context = log_context;
-    diag.log_level = log_level;
-    return diag;
-}
-
 int udaDiagAddError(const UDA_DIAGNOSTICS* diag, int type, const char* location, int code, const char* message)
 {
     if (diag == nullptr || diag->error_function == nullptr) {
@@ -163,6 +151,10 @@ void udaDiagLogV(const UDA_DIAGNOSTICS* diag, int level, const char* file, int l
     std::string msg((size_t)length + 1, '\0');
     vsnprintf(&msg[0], msg.size(), fmt, args);
     msg.resize((size_t)length);
+    // Sinks receive the message without a trailing newline: the writer at the end of the chain adds one
+    if (!msg.empty() && msg.back() == '\n') {
+        msg.pop_back();
+    }
 
     diag->log_function(diag->log_context, level, file, line, msg.c_str());
 }

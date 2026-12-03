@@ -36,6 +36,9 @@ install(
 
 file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/server/plugins.d" )
 
+# Before the plugin directories, which test it (see libuda_plugins_legacy below)
+option( UDA_LEGACY_PLUGIN_API "Build libuda_plugins_legacy, the deprecated plugin API (removed in 3.0)" ON )
+
 if( DEFINED BUILD_PLUGINS )
   foreach( PLUGIN IN ITEMS ${BUILD_PLUGINS} )
     add_subdirectory( ${PLUGIN} )
@@ -43,6 +46,7 @@ if( DEFINED BUILD_PLUGINS )
 else()
   add_subdirectory( bytes )
   add_subdirectory( help )
+  add_subdirectory( legacytest )
   add_subdirectory( template )
   add_subdirectory( testplugin )
   add_subdirectory( uda )
@@ -115,5 +119,30 @@ install( FILES ${HEADER_FILES}
   DESTINATION ${UDA_INSTALL_INCLUDEDIR}/plugins
   COMPONENT development
 )
+
+########################################################################################################################
+# libuda_plugins_legacy: the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, makeRequestData(),
+# ...) for plugins that have not moved to the plugin interface. To be removed in 3.0. It holds an error stack and log
+# hook of its own, which the server reaches through legacy/legacyPluginHooks.h, and links only libuda_plugins.
+
+if( UDA_LEGACY_PLUGIN_API )
+  add_library( plugins-legacy-static STATIC legacy/legacyPluginApi.cpp )
+  set( PLUGINS_LEGACY_TARGETS plugins-legacy-static )
+  if( BUILD_SHARED_LIBS )
+    add_library( plugins-legacy-shared SHARED legacy/legacyPluginApi.cpp )
+    list( APPEND PLUGINS_LEGACY_TARGETS plugins-legacy-shared )
+  endif()
+  foreach( target ${PLUGINS_LEGACY_TARGETS} )
+    target_include_directories( ${target} PRIVATE ${CMAKE_SOURCE_DIR}/source )
+    target_compile_definitions( ${target} PRIVATE SERVERBUILD )
+    target_link_libraries( ${target} PRIVATE ${LINK_LIB} Boost::boost )
+  endforeach()
+  target_link_libraries( plugins-legacy-static PRIVATE plugins-static )
+  uda_install_library( plugins-legacy-static ${PROJECT_NAME}_plugins_legacy )
+  if( BUILD_SHARED_LIBS )
+    target_link_libraries( plugins-legacy-shared PRIVATE plugins-shared )
+    uda_install_library( plugins-legacy-shared ${PROJECT_NAME}_plugins_legacy RUNTIME_COMPONENT plugins )
+  endif()
+endif()
 
 

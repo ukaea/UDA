@@ -23,11 +23,15 @@ LIBRARY_API int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairL
 LIBRARY_API void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path);
 LIBRARY_API void freeNameValueList(NAMEVALUELIST* nameValueList);
 
-#ifndef UDA_COMMON_BUILD
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 // Legacy forms: report through the calling library's own error stack and logger (udaGlobalDiagnostics())
+UDA_PLUGIN_DEPRECATED("use udaMakeRequestBlock(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int make_request_block(REQUEST_BLOCK* request_block, PLUGINLIST pluginList, const ENVIRONMENT* environment);
+UDA_PLUGIN_DEPRECATED("use udaMakeRequestData(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment);
+UDA_PLUGIN_DEPRECATED("use udaNameValuePairs(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip);
+UDA_PLUGIN_DEPRECATED("use udaExpandEnvironmentVariables(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void expand_environment_variables(char* path);
 #endif
 

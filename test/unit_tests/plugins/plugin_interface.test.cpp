@@ -2,13 +2,19 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
+#include <clientserver/udaTypes.h>
+#include <server/serverSubsetData.h>
+#include <structures/struct.h>
 #include <plugins/udaPlugin.h>
 #include <server/pluginInterface.h>
 
@@ -236,7 +242,7 @@ TEST_CASE( "udaPluginDiagnostics records on the interface and logs through the h
     REQUIRE( std::string(f.parent->error_stack.idamerror[0].msg) == "helper failed" );
     REQUIRE( captured.count == 1 );
     REQUIRE( captured.level == UDA_LOG_WARN );
-    REQUIRE( captured.message == "trace 5\n" );
+    REQUIRE( captured.message == "trace 5" );    // sinks receive messages without the trailing newline
 
     SECTION( "a version 1 interface has no host log sink" ) {
         f.parent->interfaceVersion = 1;
@@ -348,4 +354,114 @@ TEST_CASE( "Subset wildcards and padded indices parse", "[plugin_interface][subs
     REQUIRE( request.datasubset.stride[1].value == 2 );
 
     REQUIRE( f.parent->error_stack.nerrors == 0 );
+}
+
+//--------------------------------------------------------------------------------------------------------------------
+// Index-range subsetting ([start:end:stride]) applied to a data block
+
+namespace {
+
+// A rank 1 int data block holding 0..n-1, with a double dimension holding the same values
+struct SubsetFixture {
+    DATA_BLOCK data_block = {};
+    LOGMALLOCLIST logmalloclist = {};
+    UDA_ERROR_STACK errors = {};
+    UDA_DIAGNOSTICS diag = {};
+
+    explicit SubsetFixture(int n)
+    {
+        initDataBlock(&data_block);
+        initLogMallocList(&logmalloclist);
+        data_block.rank = 1;
+        data_block.order = -1;
+        data_block.data_n = n;
+        data_block.data_type = UDA_TYPE_INT;
+        auto data = (int*)malloc(n * sizeof(int));
+        auto dim = (double*)malloc(n * sizeof(double));
+        for (int i = 0; i < n; ++i) {
+            data[i] = i;
+            dim[i] = i;
+        }
+        data_block.data = (char*)data;
+        data_block.dims = (DIMS*)malloc(sizeof(DIMS));
+        initDimBlock(&data_block.dims[0]);
+        data_block.dims[0].dim_n = n;
+        data_block.dims[0].data_type = UDA_TYPE_DOUBLE;
+        data_block.dims[0].dim = (char*)dim;
+        diag.error_function = udaErrorStackSink;
+        diag.error_context = &errors;
+    }
+
+    ~SubsetFixture()
+    {
+        freeDataBlock(&data_block);
+        freeMallocLogList(&logmalloclist);
+    }
+
+    // Apply [start:end:stride] to dimension 0; an unset bound is given as INT_MIN
+    int subset(long start, long end, long stride)
+    {
+        ACTION action = {};
+        initAction(&action);
+        action.actionType = UDA_SUBSET_TYPE;
+        SUBSET& subset = action.subset;
+        subset.nbound = 1;
+        subset.dimid[0] = 0;
+        subset.isindex[0] = true;
+        strcpy(subset.operation[0], ":");
+        subset.lbindex[0] = { start != INT_MIN, start };
+        subset.ubindex[0] = { end != INT_MIN, end };
+        subset.stride[0] = { stride != INT_MIN, stride };
+        return udaServerSubsetData(&diag, &data_block, action, &logmalloclist);
+    }
+
+    std::vector<int> values() const
+    {
+        auto data = (const int*)data_block.data;
+        return std::vector<int>(data, data + data_block.data_n);
+    }
+};
+
+} // namespace
+
+TEST_CASE( "Index-range subsetting selects the expected elements", "[plugin_interface][subset]" )
+{
+    SECTION( "a stride that does not divide the range keeps the last partial step" ) {
+        SubsetFixture f(10);
+        REQUIRE( f.subset(0, 10, 3) == 0 );
+        REQUIRE( f.values() == std::vector<int>{ 0, 3, 6, 9 } );
+        REQUIRE( f.data_block.dims[0].dim_n == 4 );
+    }
+
+    SECTION( "an end beyond the dimension is clamped to it" ) {
+        SubsetFixture f(10);
+        REQUIRE( f.subset(7, 20, INT_MIN) == 0 );
+        REQUIRE( f.values() == std::vector<int>{ 7, 8, 9 } );
+    }
+
+    SECTION( "a negative start counts from the end" ) {
+        SubsetFixture f(10);
+        REQUIRE( f.subset(-2, INT_MIN, INT_MIN) == 0 );
+        REQUIRE( f.values() == std::vector<int>{ 8, 9 } );
+    }
+}
+
+TEST_CASE( "Invalid index ranges fail with an error instead of being misread", "[plugin_interface][subset]" )
+{
+    SubsetFixture f(10);
+
+    SECTION( "zero stride" ) {
+        REQUIRE( f.subset(0, 10, 0) == 999 );
+        REQUIRE( has_error(f.errors, "stride must not be zero") );
+    }
+
+    SECTION( "start beyond the dimension" ) {
+        REQUIRE( f.subset(12, INT_MIN, INT_MIN) == 999 );
+        REQUIRE( has_error(f.errors, "start is outside the dimension") );
+    }
+
+    SECTION( "start after end" ) {
+        REQUIRE( f.subset(5, 2, INT_MIN) == 999 );
+        REQUIRE( has_error(f.errors, "start must be before end") );
+    }
 }

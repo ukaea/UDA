@@ -3,22 +3,25 @@
 # 1. LIBS (libuda_plugins and every built-in plugin) must not define the client/server logger,
 #    error-stack or server entry points: each defining library would hold its own copy of that state (a separate
 #    instance on macOS and Windows), so errors and diagnostics recorded through it never reach the server.
-# 2. STATELESS_LIBS (libuda_plugins and plugins that do not opt in with LINK_CLIENT) must not even
+# 2. STATELESS_LIBS (libuda_plugins and plugins that opt in to neither LINK_CLIENT nor LEGACY_API) must not even
 #    reference the library-global logger or error stack, and must not depend on libuda_client: they report only
 #    through the plugin interface or an explicit UDA_DIAGNOSTICS context.
+# 3. LEGACY_LIB (libuda_plugins_legacy, if built) provides the deprecated plugin API and so defines those names
+#    itself, but must depend on neither libuda_client nor libuda_server.
+# 4. Nothing checked here may depend on libuda_server.
 #
 # Usage: cmake -DNM=<nm> -DDEPS_TOOL=<otool|readelf> -DLIBS="<lib1>;..." -DSTATELESS_LIBS="<lib1>;..."
-#              -P checkPluginSymbols.cmake
+#              [-DLEGACY_LIB=<lib>] -P checkPluginSymbols.cmake
 
 set( FORBIDDEN_DEFINED
-  udaLog udaSetLogLevel udaGetLogLevel udaSetLogFile udaCloseLogging
+  udaLog udaLogLine udaSetLogLevel udaGetLogLevel udaSetLogFile udaCloseLogging
   addIdamError concatUdaError closeUdaError initUdaErrorStack udaNumErrors udaGlobalDiagnostics
   udaServerPlugin udaGetData udaProvenancePlugin getServerEnvironment initPluginList freePluginList
   udaCreatePluginInterface udaFreePluginInterface
 )
 
 set( FORBIDDEN_REFERENCED
-  udaLog udaSetLogLevel udaGetLogLevel udaSetLogFile udaCloseLogging
+  udaLog udaLogLine udaSetLogLevel udaGetLogLevel udaSetLogFile udaCloseLogging
   addIdamError concatUdaError closeUdaError initUdaErrorStack udaNumErrors udaGlobalDiagnostics printIdamErrorStack
 )
 
@@ -36,6 +39,22 @@ endif()
 
 set( FAILED FALSE )
 
+# Fails if LIB depends on any of the named UDA libraries
+function( check_dependencies LIB )
+  execute_process( COMMAND ${DEPS_TOOL} ${DEPS_ARGS} ${LIB} OUTPUT_VARIABLE DEPS RESULT_VARIABLE RC )
+  if( NOT RC EQUAL 0 )
+    message( SEND_ERROR "Failed to read the dependencies of ${LIB}" )
+    set( FAILED TRUE PARENT_SCOPE )
+    return()
+  endif()
+  foreach( DEP ${ARGN} )
+    if( DEPS MATCHES "${DEP}" )
+      message( SEND_ERROR "${LIB} depends on ${DEP}" )
+      set( FAILED TRUE PARENT_SCOPE )
+    endif()
+  endforeach()
+endfunction()
+
 foreach( LIB ${LIBS} )
   execute_process( COMMAND ${NM} ${NM_DEFINED_ARGS} ${LIB} OUTPUT_VARIABLE SYMBOLS RESULT_VARIABLE RC )
   if( NOT RC EQUAL 0 )
@@ -49,6 +68,7 @@ foreach( LIB ${LIBS} )
       set( FAILED TRUE )
     endif()
   endforeach()
+  check_dependencies( ${LIB} libuda_server )
 endforeach()
 
 foreach( LIB ${STATELESS_LIBS} )
@@ -66,16 +86,12 @@ foreach( LIB ${STATELESS_LIBS} )
       set( FAILED TRUE )
     endif()
   endforeach()
-
-  execute_process( COMMAND ${DEPS_TOOL} ${DEPS_ARGS} ${LIB} OUTPUT_VARIABLE DEPS RESULT_VARIABLE RC )
-  if( NOT RC EQUAL 0 )
-    message( SEND_ERROR "Failed to read the dependencies of ${LIB}" )
-    set( FAILED TRUE )
-  elseif( DEPS MATCHES "libuda_client" )
-    message( SEND_ERROR "${LIB} depends on libuda_client: only plugins built with LINK_CLIENT may" )
-    set( FAILED TRUE )
-  endif()
+  check_dependencies( ${LIB} libuda_client )
 endforeach()
+
+if( LEGACY_LIB )
+  check_dependencies( ${LEGACY_LIB} libuda_client libuda_server )
+endif()
 
 if( FAILED )
   message( FATAL_ERROR "Plugin link guard failed" )

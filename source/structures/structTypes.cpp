@@ -1,7 +1,7 @@
 // User defined type registration, type sizes and the malloc log.
 //
 // Split out of struct.cpp so that it can be built into libuda_plugins for plugins to use: nothing here records
-// errors, and any remaining debug traces compile to nothing in that build (UDA_COMMON_BUILD).
+// errors or logs (UDA_LOG is not available in that build, UDA_COMMON_BUILD).
 
 #include "struct.h"
 
@@ -1109,10 +1109,6 @@ USERDEFINEDTYPE* findUserDefinedType(USERDEFINEDTYPELIST* userdefinedtypelist, c
 {
     // Return the Structure Definition of a Named User Defined Structure
 
-    UDA_LOG(UDA_LOG_DEBUG, "findUserDefinedType: [%s]\n", name);
-    UDA_LOG(UDA_LOG_DEBUG, "ref_id: %d\n", ref_id);
-    UDA_LOG(UDA_LOG_DEBUG, "listCount: %d\n", userdefinedtypelist->listCount);
-
     if (name == nullptr) return nullptr;
 
     if (ref_id > 0 && name[0] != '\0') {
@@ -1128,7 +1124,6 @@ USERDEFINEDTYPE* findUserDefinedType(USERDEFINEDTYPELIST* userdefinedtypelist, c
     if (ref_id == 0 && name[0] != '\0') {
 
         for (int i = 0; i < userdefinedtypelist->listCount; i++) {
-            UDA_LOG(UDA_LOG_DEBUG, "[%2d]: [%s]\n", i, userdefinedtypelist->userdefinedtype[i].name);
             if (!strcmp(userdefinedtypelist->userdefinedtype[i].name, name)) {
                 return (&userdefinedtypelist->userdefinedtype[i]);
             }

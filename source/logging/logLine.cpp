@@ -27,14 +27,15 @@ std::string timestamp()
     auto now = std::chrono::system_clock::now();
     std::time_t seconds = std::chrono::system_clock::to_time_t(now);
     auto micros = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count() % 1000000;
-    std::tm local = {};
+    // UTC, as the trailing Z says (earlier versions wrote local time with a Z)
+    std::tm utc = {};
 #ifdef _WIN32
-    localtime_s(&local, &seconds);
+    gmtime_s(&utc, &seconds);
 #else
-    localtime_r(&seconds, &local);
+    gmtime_r(&seconds, &utc);
 #endif
     char date[32];
-    strftime(date, sizeof(date), "%Y:%m:%dT%H:%M:%S", &local);
+    strftime(date, sizeof(date), "%Y:%m:%dT%H:%M:%S", &utc);
     char result[48];
     snprintf(result, sizeof(result), "%s.%06dZ", date, (int)micros);
     return result;

@@ -8,10 +8,13 @@ Name: UDA
 Description: The Universal Data Access library
 URL: https://ukaea.github.io/UDA/
 Version: @PROJECT_VERSION@
-Cflags: -I${includedir}
-# libuda_plugins is the whole plugin support library: plugins report through the plugin interface and must not link
-# the server, or the client unless they use the client API (add uda-client for that).
-Libs: -L${libdir} -luda_plugins
+# UDA_PLUGIN_BUILD marks the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...) with compiler
+# warnings. Define UDA_NO_LEGACY_PLUGIN_API to check that a plugin no longer uses it.
+Cflags: -I${includedir} @UDA_PC_PLUGINS_CFLAGS@
+# libuda_plugins is the plugin support library: plugins report through the plugin interface and must not link the
+# server, or the client unless they use the client API (add uda-client for that). libuda_plugins_legacy provides the
+# deprecated plugin API until 3.0.
+Libs: -L${libdir} @UDA_PC_PLUGINS_LIBS@
 Requires: @UDA_PC_REQUIRES@
 Requires.private: @UDA_PC_REQUIRES_PRIVATE@
 Libs.private: @UDA_PC_LIBS_PRIVATE@

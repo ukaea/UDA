@@ -48,7 +48,7 @@ typedef struct IdamPluginInterface {    // Standard Plugin interface
     const PLUGINLIST* pluginList;       // List of data readers, filters, models, and servers
     UDA_ERROR_STACK error_stack;
     // ---- Interface version 2: only read these when interfaceVersion >= 2 ----
-    // Host logging sink, called synchronously with a fully formatted message (no trailing newline is required).
+    // Host logging sink, called synchronously with a fully formatted message without a trailing newline.
     // The message and log_context are only valid for the duration of the call: plugins must not retain them.
     UDA_LOG_SINK_FUNCTION log_function;     // NULL => plugin logging is a no-op
     void* log_context;                      // Host-owned context passed to log_function
@@ -77,7 +77,7 @@ typedef struct PluginData {
     // so the returned data are not suitable for caching on the client.
     // This is used to inform the client how to manage the returned data
     unsigned short interfaceVersion;    // Maximum interface version the plugin supports (registration config
-                                        // column 5; 0 or missing => 1)
+                                        // line, sixth field; 0 or missing => 1)
     void* pluginHandle;                 // Plugin Library handle
     PLUGINFUNP idamPlugin;              // Plugin function address
 } PLUGIN_DATA;
@@ -101,6 +101,15 @@ static inline unsigned short udaNegotiatePluginInterfaceVersion(const PLUGIN_DAT
         return 0;
     }
     return (unsigned short)(registered < caller_version ? registered : caller_version);
+}
+
+/**
+ * The error message for a plugin that udaNegotiatePluginInterfaceVersion() refused (returned 0).
+ */
+static inline void udaPluginVersionRefusal(const PLUGIN_DATA* plugin, char* msg, size_t size)
+{
+    snprintf(msg, size, "Plugin %s is registered for interface version %d but this server supports up to version %d",
+             plugin->format, (int)plugin->interfaceVersion, UDA_PLUGIN_INTERFACE_VERSION);
 }
 
 #ifdef __cplusplus

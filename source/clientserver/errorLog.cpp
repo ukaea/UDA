@@ -1,5 +1,6 @@
 #include "errorLog.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -128,6 +129,25 @@ void closeUdaError()
     initUdaErrorStack();
 }
 
+void udaMoveErrorsFromStack(UDA_ERROR_STACK* source)
+{
+    if (source == nullptr) {
+        return;
+    }
+    auto same = [](const UDA_ERROR& a, const UDA_ERROR& b) {
+        return a.type == b.type && a.code == b.code && strcmp(a.location, b.location) == 0 && strcmp(a.msg, b.msg) == 0;
+    };
+    // Copied as they are: re-adding them with addIdamError() would append the strerror() text to system errors again
+    unsigned int count = source->nerrors < UDA_MAX_ERRORS ? source->nerrors : UDA_MAX_ERRORS;
+    for (unsigned int i = 0; i < count; ++i) {
+        const UDA_ERROR& error = source->idamerror[i];
+        if (std::none_of(udaerrorstack.begin(), udaerrorstack.end(), [&](const UDA_ERROR& e) { return same(e, error); })) {
+            udaerrorstack.push_back(error);
+        }
+    }
+    source->nerrors = 0;
+}
+
 void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err)
 {
     concatUdaError(&server_block->idamerrorstack);
@@ -157,7 +177,7 @@ int global_error_sink(void*, int type, const char* location, int code, const cha
 
 void global_log_sink(void*, int level, const char* file, int line, const char* message)
 {
-    udaLogLine((LOG_LEVEL)level, file, line, "%s", message);
+    udaLogLine((LOG_LEVEL)level, file, line, "%s\n", message);
 }
 
 } // namespace

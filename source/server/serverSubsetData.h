@@ -17,8 +17,9 @@ extern "C" {
 LIBRARY_API int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, const ACTION& action,
                                     LOGMALLOCLIST* logmalloclist);
 
-#ifndef UDA_COMMON_BUILD
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 // Legacy form: reports through the calling library's own error stack and logger
+UDA_PLUGIN_DEPRECATED("use udaServerSubsetData(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int serverSubsetData(DATA_BLOCK *data_block, const ACTION& action, LOGMALLOCLIST* logmalloclist);
 #endif
 

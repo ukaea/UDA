@@ -22,18 +22,29 @@ LIBRARY_API void udaPrintDataSource(const UDA_DIAGNOSTICS* diag, DATA_SOURCE str
 LIBRARY_API void udaPrintSignal(const UDA_DIAGNOSTICS* diag, SIGNAL str);
 LIBRARY_API void udaPrintSignalDesc(const UDA_DIAGNOSTICS* diag, SIGNAL_DESC str);
 
-#ifndef UDA_COMMON_BUILD
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 // Legacy forms: print through the calling library's own logger
+UDA_PLUGIN_DEPRECATED("use udaPrintRequestData(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printRequestData(REQUEST_DATA str);
+UDA_PLUGIN_DEPRECATED("use udaPrintRequestBlock(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printRequestBlock(REQUEST_BLOCK str);
+UDA_PLUGIN_DEPRECATED("use udaPrintClientBlock(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printClientBlock(CLIENT_BLOCK str);
+UDA_PLUGIN_DEPRECATED("use udaPrintServerBlock(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printServerBlock(SERVER_BLOCK str);
+UDA_PLUGIN_DEPRECATED("use udaPrintDataBlockList(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printDataBlockList(DATA_BLOCK_LIST str);
+UDA_PLUGIN_DEPRECATED("use udaPrintDataBlock(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printDataBlock(DATA_BLOCK str);
+UDA_PLUGIN_DEPRECATED("use udaPrintSystemConfig(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printSystemConfig(SYSTEM_CONFIG str);
+UDA_PLUGIN_DEPRECATED("use udaPrintDataSystem(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printDataSystem(DATA_SYSTEM str);
+UDA_PLUGIN_DEPRECATED("use udaPrintDataSource(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printDataSource(DATA_SOURCE str);
+UDA_PLUGIN_DEPRECATED("use udaPrintSignal(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printSignal(SIGNAL str);
+UDA_PLUGIN_DEPRECATED("use udaPrintSignalDesc(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printSignalDesc(SIGNAL_DESC str);
 #endif
 

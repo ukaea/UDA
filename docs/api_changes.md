@@ -23,27 +23,38 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 These change how plugins are built and how they report errors and log. See [Creating a UDA plugin](creating_plugins.md)
 for the current rules.
 
-- **Linking.** Plugins built with `uda_plugin()` link only `libuda_plugins`, which no longer contains the client or
-  server error stack and logger. A plugin that uses the UDA client API must add `LINK_CLIENT`. With pkg-config,
-  `uda-plugins` no longer adds `-luda_server`; a plugin that uses the client API adds `uda-client`.
-- **Error reporting.** Plugins record errors on their `IDAM_PLUGIN_INTERFACE` (`UDA_PLUGIN_RAISE_ERROR`,
-  `UDA_PLUGIN_ADD_ERROR`, `UDA_PLUGIN_FIND_REQUIRED_VALUE`, ...). The older `RAISE_PLUGIN_ERROR` / `FIND_REQUIRED_*`
-  macros still compile but, unless `UDA_PLUGIN_INTERFACE_VAR` is defined, their errors may not reach the server: the
-  client then sees only the return code with a generic message.
+- **Deprecated plugin API (removed in 3.0).** Plugins report through their `IDAM_PLUGIN_INTERFACE`
+  (`UDA_PLUGIN_RAISE_ERROR`, `UDA_PLUGIN_LOG`, ...). The older API (`RAISE_PLUGIN_ERROR*`, `FIND_REQUIRED_*`,
+  `addIdamError()`, `UDA_LOG`, `makeRequestData()`, `printDataBlock()`, ...) moves to a new library,
+  `libuda_plugins_legacy`, whose errors and log messages the server collects. Plugin source that uses it builds
+  unchanged through pkg-config's `uda-plugins`, with a compiler warning on each use. In the following 2.x release it
+  will need `uda-plugins-legacy`, and in 3.0 it is removed. See
+  [The deprecated plugin API](creating_plugins.md#the-deprecated-plugin-api) for the replacements.
+- **Linking.** `libuda_plugins` no longer contains the client or server, and `uda-plugins` no longer adds
+  `-luda_server`. A plugin that uses the UDA client API adds `uda-client` (or `LINK_CLIENT` with `uda_plugin()`).
+  A build that names the libraries itself rather than using pkg-config needs `-luda_plugins_legacy` if the plugin
+  uses the deprecated API (on Windows: `uda_plugins_legacy.lib`).
+- **Plugin binaries.** Plugins built against an earlier release that call the helper forms (`makeRequestData()`,
+  `printDataBlock()`, ...) or the error functions must be rebuilt: on macOS and Windows those symbols were bound to
+  `libuda_plugins`, which no longer has them. (As before, plugins are only supported with the server release they
+  were built for.)
 - **Shared helpers.** Helpers that can fail or log have new `uda...(const UDA_DIAGNOSTICS*, ...)` forms (for example
   `udaMakeRequestData()`, `udaServerSubsetData()`, `udaPrintDataBlock()`); plugins pass
-  `udaPluginDiagnostics(plugin_interface)`. The older forms report through the client or server library.
+  `udaPluginDiagnostics(plugin_interface)`.
 - **Interface version 2** adds host logging (`log_function`, `log_context`, `log_level`). The registration
-  configuration's interface-version column now matters: the server gives each plugin the lower of that version and
+  configuration's interface-version field now matters: the server gives each plugin the lower of that version and
   its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
-- **Downloadable files.** The legacy `check_allowed_path()` and `open_downloadable_file()` still work but no longer
-  report why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the
-  plugin interface.
+- **Downloadable files.** `check_allowed_path()` and `open_downloadable_file()` are deprecated and no longer report
+  why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the plugin
+  interface.
 - **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
 - **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
-  request with an error instead of being misread.
+  request with an error instead of being misread. Index ranges are checked: a zero stride or a start outside the
+  dimension fails, an end beyond the dimension is clamped, and a stride that does not divide the range keeps the
+  final partial step (`[0:10:3]` gives 4 elements, previously 3).
 - **BYTES plugin.** Some error messages and codes have changed; failures now carry the underlying system error.
-- **Log layout.** Plugin log lines now use the same layout as the server's own (time, file and line), and the
+- **Log layout.** Plugin log lines use the same layout as the server's own (time, file and line), prefixed with the
+  plugin's name. Timestamps are now UTC, as their trailing `Z` always claimed (they were local time), and the
   microseconds field is zero padded.
 
 ## The legacy api headers

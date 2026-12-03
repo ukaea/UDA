@@ -25,7 +25,8 @@ void udaInitHostPluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
  *   1. refuse a plugin without an entry point, or one registered for a newer interface version than this host's;
  *   2. give the plugin min(registered version, UDA_PLUGIN_INTERFACE_VERSION), so version 1 plugins keep working,
  *      and identify it in the log;
- *   3. call it;
+ *   3. call it (connecting the deprecated plugin API in libuda_plugins_legacy to this server for the call, when the
+ *      plugin uses it);
  *   4. move the records on the interface's error stack onto the server error stack.
  *
  * @return the plugin's return code, or 999 (with an error recorded) if the plugin could not be called
