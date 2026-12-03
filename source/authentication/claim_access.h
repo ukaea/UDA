@@ -27,9 +27,6 @@
 namespace uda {
 namespace authentication {
 
-// Kept for source compatibility with code written against the earlier flat map.
-using ClaimMap = PayloadType;
-
 // The JSON value at `path`, or nullptr if any component is missing, an index is out of
 // range, or a component is applied to a value that cannot be navigated. The pointer is into
 // `claims` and is valid for as long as `claims` is.

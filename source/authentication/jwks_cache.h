@@ -18,6 +18,10 @@ struct JwksEntry {
 // discovery_uris maps discovery URL -> jwks_uri; entries are stable for
 // the process lifetime so no TTL is applied to them.
 //
+// The cache only helps a process that verifies more than one token. The UDA server is
+// started per connection (inetd / systemd socket activation) and verifies one token per
+// process, so there every connection starts with an empty cache and fetches from the IdP.
+//
 // Inject an explicit JwksCache into authenticate() for test isolation — each
 // test can construct a fresh cache and avoid cross-test interference.
 struct JwksCache {

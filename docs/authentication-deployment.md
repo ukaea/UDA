@@ -125,8 +125,8 @@ See `docs/authentication.md` for the full table. The ones a deployment normally 
 | `UDA_SERVER_OIDC_ISSUER` | must equal the token's `iss` exactly |
 | `UDA_SERVER_OIDC_AUDIENCE` | required unless you set `REQUIRED_CLAIMS` |
 | `UDA_SERVER_OIDC_REQUIRED_CLAIMS` | the authorisation rule |
-| `UDA_SERVER_OIDC_JWKS_URI` | only when discovery cannot be used, or the issuer is reachable under a different URL than the one in `iss` |
-| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | default 300s; lower means faster key-rotation pickup and more requests to the IdP |
+| `UDA_SERVER_OIDC_JWKS_URI` | recommended: skips the discovery request, halving the IdP requests each connection makes (see [Requests to the IdP](#requests-to-the-idp)). Also needed when the issuer is reachable under a different URL than the one in `iss` |
+| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | default 300s. Has no effect under inetd/systemd socket activation, where each connection is a new process (see below) |
 | `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | default 60 |
 | `UDA_SERVER_OIDC_ALLOWED_ALGS` | default `RS256`; add `ES256` for issuers that use EC keys |
 
@@ -192,16 +192,40 @@ Worth alerting on:
 
 - any `TLS_CLIENT_CERT_REVOKED`
 - a sustained rate of `OIDC_TOKEN_INVALID` from one peer
-- any `OIDC_CONFIG_INVALID`, `OIDC_DISCOVERY_FAILED` or `OIDC_JWKS_FETCH_FAILED`, which
+- any `OIDC_CONFIG_INVALID`, `OIDC_IDP_UNREACHABLE`, `OIDC_DISCOVERY_FAILED` or `OIDC_JWKS_FETCH_FAILED`, which
   mean the server cannot validate anyone's token and is refusing everyone
 - the `UDA_SERVER_OIDC_POLICY=none` warning in the server log of a production server
 
+### Requests to the IdP
+
+The server is started per connection by inetd or systemd socket activation, and each
+connection verifies one token in a fresh process. Nothing is cached between connections,
+so **every connection fetches from the IdP** before it is served:
+
+- the discovery document (`<issuer>/.well-known/openid-configuration`), unless
+  `UDA_SERVER_OIDC_JWKS_URI` (or `jwks_uri` in the config file) is set; then
+- the signing keys (JWKS).
+
+Two consequences for a deployment:
+
+- **Set the JWKS URI.** It removes the discovery request, so each connection makes one
+  request to the IdP instead of two. For Keycloak it is
+  `<issuer>/protocol/openid-connect/certs`; the `jwks_uri` field of the discovery document
+  gives it for any IdP.
+- **The IdP is on every connection's critical path.** Its latency is added to each
+  connection, and while it is unreachable every client is refused with 709
+  (`IDP_UNREACHABLE`, audit reason `OIDC_IDP_UNREACHABLE`). Monitor it as a dependency of
+  the UDA service, and keep the network path between them short.
+
+`UDA_SERVER_OIDC_JWKS_CACHE_TTL` governs the in-process key cache. Under inetd that cache
+lives for one connection and is never reused, so the setting has no practical effect there.
+
 ### Key rotation
 
-UDA caches the issuer's signing keys for `UDA_SERVER_OIDC_JWKS_CACHE_TTL` seconds
-(default 300). When a token arrives signed with an unknown key id, it refreshes once
-immediately, so ordinary rotation needs no intervention. Only a rotation faster than a
-single fetch can fail, and it fails closed.
+Because the keys are fetched for each connection, a rotation at the IdP is picked up by the
+next connection. A token signed with a key id the fetched key set does not contain triggers
+one immediate refetch, which covers a rotation that lands between the two. Only a rotation
+faster than that can fail, and it fails closed.
 
 ### Token lifetime bounds the session
 
@@ -233,8 +257,9 @@ place that does — those happen before UDA's protocol exists, so the client can
 | `OIDC_CLAIM_POLICY_FAILED` | valid token, wrong claims | user not in the group, or the mapper is absent so the claim never arrives |
 | `OIDC_TOKEN_EXPIRED` | expired | clock skew between server and IdP, if it is persistent |
 | `OIDC_CONFIG_INVALID` | server config | no claim policy, or no issuer |
-| `OIDC_DISCOVERY_FAILED` | discovery | issuer URL wrong or unreachable from the server |
-| `OIDC_JWKS_FETCH_FAILED` | signing keys | JWKS endpoint unreachable, or a proxy answering in its place |
+| `OIDC_IDP_UNREACHABLE` | IdP down or unreachable | IdP outage, firewall or proxy between server and IdP, DNS; every client is refused while it lasts |
+| `OIDC_DISCOVERY_FAILED` | discovery | issuer URL wrong (HTTP 4xx), or something other than the IdP answering |
+| `OIDC_JWKS_FETCH_FAILED` | signing keys | JWKS URL wrong (HTTP 4xx), or a proxy answering in the IdP's place |
 | `OIDC_TOKEN_MISSING` | no token sent | `UDA_AUTH_TOKEN` unset, or a protocol-10 client |
 | `CLIENT_PROTOCOL_TOO_OLD` | client too old | upgrade the client library |
 | `TLS_CLIENT_CERT_*` | client certificate | the record names the subject and expiry |

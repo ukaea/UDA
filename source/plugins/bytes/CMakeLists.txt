@@ -13,6 +13,7 @@ include( plugins )
 
 uda_plugin(
   NAME BYTES
+  INTERFACE_VERSION 2
   ENTRY_FUNC bytesPlugin
   DESCRIPTION "data reader to access files as a block of bytes without interpretation"
   EXAMPLE "BYTES::read()"

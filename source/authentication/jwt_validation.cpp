@@ -160,8 +160,9 @@ public:
         try {
             discovery = json::parse(fetcher_(discovery_url));
         } catch (const AuthError& e) {
-            // The shared HTTP layer reports every transport failure as JwksFetchFailed;
-            // here the request that failed was the discovery document.
+            // The shared HTTP layer reports a failed transfer as JwksFetchFailed; here the
+            // request that failed was the discovery document. IdpUnreachable passes through
+            // unchanged: it means the same thing whichever document was being fetched.
             if (e.code == AuthErrorCode::JwksFetchFailed) {
                 throw AuthError(AuthErrorCode::DiscoveryFailed,
                     std::string("OIDC discovery failed: ") + e.what());
@@ -317,7 +318,7 @@ private:
     }
 
     // Verify decoded token against a given JWKS JSON string.
-    // Throws AuthError(InvalidConfig) for bad algorithm config and a classified
+    // Throws AuthError(ConfigInvalid) for bad algorithm config and a classified
     // AuthError for claim/signature failures. Lets jwt-cpp's claim_not_present_exception
     // escape so that verify_token can retry against a refreshed key set.
     [[nodiscard]] PayloadType verify_with_jwks(
@@ -456,11 +457,9 @@ static PayloadType authenticate_impl(const std::string& token,
             "Authentication is enabled but no bearer token was provided");
     }
 
-    if (cfg.issuer.empty() && cfg.jwks_uri.empty()) {
-        throw AuthError(AuthErrorCode::ConfigInvalid,
-            "OIDC authentication is enabled but no issuer is configured; "
-            "set UDA_SERVER_OIDC_ISSUER or UDA_SERVER_KEYCLOAK_REALM");
-    }
+    // AuthConfig::load has already validated a server's providers; this covers a config
+    // built any other way, with the same rules.
+    cfg.validate(cfg.name.empty() ? std::string("OIDC configuration") : "provider '" + cfg.name + "'");
 
     if (cfg.legacy_keycloak_config) {
         AUTH_LOG(UDA_LOG_DEBUG,
@@ -468,17 +467,8 @@ static PayloadType authenticate_impl(const std::string& token,
             "prefer UDA_SERVER_OIDC_ISSUER / UDA_SERVER_OIDC_CLIENT_ID\n");
     }
 
-    // Require a meaningful claim policy: audience, legacy azp (Keycloak client_id), or
-    // required_claims. Without at least one, any valid token from the issuer is accepted.
-    // Set UDA_SERVER_OIDC_POLICY=none to explicitly opt out (logs a warning).
+    // validate() has refused a provider with no claim policy unless the policy is "none".
     if (!cfg.has_claim_policy()) {
-        if (!cfg.policy_none) {
-            throw AuthError(AuthErrorCode::ConfigInvalid,
-                "OIDC configuration has no claim policy: set UDA_SERVER_OIDC_AUDIENCE (with "
-                "audience verification on) or UDA_SERVER_OIDC_REQUIRED_CLAIMS. "
-                "UDA_SERVER_OIDC_CLIENT_ID alone is not a policy. "
-                "Set UDA_SERVER_OIDC_POLICY=none to explicitly allow any valid token.");
-        }
         AUTH_LOG(UDA_LOG_WARN,
             "Auth: claim policy is 'none' for provider '%s' (UDA_SERVER_OIDC_POLICY=none, or "
             "policy = \"none\" in the auth config) — any valid token from the issuer will be "
@@ -525,13 +515,7 @@ static PayloadType authenticate_impl(const std::string& token,
     }
 
     if (!cfg.required_claims.empty()) {
-        ClaimPolicy policy;
-        try {
-            policy = ClaimPolicy::parse(cfg.required_claims);
-        } catch (const std::exception& e) {
-            throw AuthError(AuthErrorCode::ConfigInvalid,
-                std::string("Malformed UDA_SERVER_OIDC_REQUIRED_CLAIMS: ") + e.what());
-        }
+        const ClaimPolicy policy = ClaimPolicy::parse(cfg.required_claims); // validate() has parsed it
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: applying required_claims policy\n");
         std::string policy_error;
         if (!policy.check(payload, policy_error)) {
@@ -589,12 +573,6 @@ const OidcConfig& select_provider(const AuthConfig& config, const std::string& t
     }
     throw AuthError(AuthErrorCode::TokenBadIssuer,
         "Token issuer '" + describe_untrusted_issuer(*iss) + "' is not one of this server's trusted identity providers");
-}
-
-PayloadType authenticate(const std::string& token)
-{
-    const AuthConfig config = AuthConfig::load();
-    return authenticate_impl(token, select_provider(config, token), curl_http_fetch, global_jwks_cache());
 }
 
 } // namespace authentication

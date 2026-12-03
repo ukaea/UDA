@@ -6,7 +6,7 @@
 
 #include <authentication/claim_access.h>
 
-using uda::authentication::ClaimMap;
+using uda::authentication::PayloadType;
 using uda::authentication::claim_contains;
 using uda::authentication::find_claim;
 using uda::authentication::claim_contains_element;
@@ -19,7 +19,7 @@ namespace {
 using json = nlohmann::json;
 
 // A payload as jwt_validation.cpp produces one: the token's claims with their JSON types.
-ClaimMap sample_payload()
+PayloadType sample_payload()
 {
     return json::parse(R"({
         "sub": "1234",
@@ -115,7 +115,7 @@ TEST_CASE("resolve_claim reaches claim names containing literal dots", "[claim_a
 
 TEST_CASE("resolve_claim serialises a non-string leaf", "[claim_access]")
 {
-    const ClaimMap payload = json::parse(R"({"nested": {"count": 3, "flag": true}})");
+    const PayloadType payload = json::parse(R"({"nested": {"count": 3, "flag": true}})");
     REQUIRE(resolve_claim(payload, "nested.count") == "3");
     REQUIRE(resolve_claim(payload, "nested.flag") == "true");
 }

@@ -151,6 +151,19 @@ audience and lifetime, applies the configured claim policy, and makes the verifi
 available to plugins. It does this locally — it does not call the issuer's introspection
 endpoint per request.
 
+### Building
+
+| CMake option | Effect |
+| --- | --- |
+| `ENABLE_TLS` | TLS transport only. Needs OpenSSL 1.1.1 or later |
+| `ENABLE_OIDC_AUTH` | OIDC bearer-token authentication. Always enables `ENABLE_TLS` as well. Also needs libcurl, jwt-cpp and toml++ (jwt-cpp and toml++ are downloaded if not installed) |
+| `ENABLE_AUTH` | both of the above |
+| `SSLAUTHENTICATION` | legacy name for `ENABLE_AUTH` |
+
+**Upgrading:** `-DSSLAUTHENTICATION=ON` used to build TLS alone. It now builds OIDC too, and
+so needs libcurl, jwt-cpp and toml++. A build that wants TLS without OIDC should use
+`-DENABLE_TLS=ON` instead.
+
 ### Enabling it
 
 Build with `-DENABLE_AUTH=ON` (or `-DENABLE_OIDC_AUTH=ON`), then on the server:
@@ -183,16 +196,16 @@ is never ambiguous which policy is in force.
 | `UDA_SERVER_AUTHENTICATION` | unset | `OIDC` enables bearer-token authentication |
 | `UDA_SERVER_AUTH_CONFIG` | unset | Path to a TOML auth config file. Replaces the per-provider variables |
 | `UDA_SERVER_OIDC_ISSUER` | — | Issuer URL. Discovery is fetched from `<issuer>/.well-known/openid-configuration` |
-| `UDA_SERVER_OIDC_JWKS_URI` | — | Explicit JWKS endpoint. Set this to skip discovery entirely |
+| `UDA_SERVER_OIDC_JWKS_URI` | — | Explicit JWKS endpoint. Set this to skip discovery entirely, which saves one request to the IdP on every connection (recommended) |
 | `UDA_SERVER_OIDC_AUDIENCE` | — | Required `aud` value. Setting it enables audience verification |
 | `UDA_SERVER_OIDC_CLIENT_ID` | — | Client id, used by the legacy `azp` policy |
 | `UDA_SERVER_OIDC_REQUIRED_CLAIMS` | — | Claim policy rules — see below |
 | `UDA_SERVER_OIDC_ALLOWED_ALGS` | `RS256` | Comma-separated. `RS256/384/512` and `ES256/384/512` are supported |
 | `UDA_SERVER_OIDC_VERIFY_ISSUER` | `1` | Verify the `iss` claim |
 | `UDA_SERVER_OIDC_VERIFY_AUDIENCE` | `1` when an audience is set | Verify the `aud` claim |
-| `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | `60` | Leeway applied to `exp` and `nbf` |
-| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | JWKS cache lifetime, seconds. Applies with the config file too |
-| `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below |
+| `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | `60` | Leeway applied to `exp` and `nbf`. An integer from 0 to 3600; anything else is a configuration error |
+| `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | Lifetime of the in-process JWKS cache, seconds. Applies with the config file too. Under inetd each connection is a new process, so the cache is never reused and every connection fetches the keys; see `authentication-deployment.md`, "Requests to the IdP" |
+| `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below. `required` (the default) or `none`; anything else is a configuration error |
 | `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
 | `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
@@ -306,7 +319,7 @@ alone.
 | `exists` | the claim is present, with any value |
 | `equals` | exact string match |
 | `contains` | element of a JSON array claim, or whitespace-delimited token of a string claim (never a substring) |
-| `contains_word` | whitespace-delimited token — the right op for `scope` |
+| `contains_word` | the same test as `contains`, under the name that reads naturally for `scope` |
 | `contains_any` | any of a comma-separated list of values (spaces around each value are ignored) |
 
 Claim paths navigate nested claims and index arrays:
@@ -370,7 +383,7 @@ failure happens before the UDA protocol is established and therefore cannot: the
 sees a local TLS error, and the server's specific reason is recorded server-side in
 `refused_requests.log`.
 
-The macro is `UDA_AUTH_ERR_<name>` (700–708) or `UDA_TLS_ERR_<name>` (710–712). For the
+The macro is `UDA_AUTH_ERR_<name>` (700–709) or `UDA_TLS_ERR_<name>` (710–712). For the
 700-range codes, the server's audit log records the same name with an `OIDC_` prefix
 (`UDA_AUTH_ERR_TOKEN_EXPIRED` is `OIDC_TOKEN_EXPIRED`). The one exception is 700 for a
 pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
@@ -378,15 +391,16 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | Code | Name | Meaning and action |
 | --- | --- | --- |
 | 700 | `TOKEN_MISSING` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
-| 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy |
-| 702 | `DISCOVERY_FAILED` | The issuer's discovery document could not be fetched or parsed |
-| 703 | `JWKS_FETCH_FAILED` | The issuer's signing keys could not be fetched |
+| 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
+| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, wrong issuer, no `jwks_uri`) |
+| 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material) |
 | 704 | `TOKEN_INVALID` | Signature invalid, malformed token, or unknown key id |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
 | 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer, or names no configured provider |
 | 708 | `TOKEN_BAD_AUDIENCE` | `aud` does not contain the configured audience |
-| 710 | `CONFIG_INVALID` | TLS configuration error — certificate, key, or CRL; or a bearer token on a connection without TLS |
+| 709 | `IDP_UNREACHABLE` | The identity provider could not be reached, timed out, or answered with a server error (5xx). Not a client or configuration fault: every client is refused until the IdP is back |
+| 710 | `CONFIG_INVALID` | TLS configuration error — certificate, key, or CRL; a bearer token on a connection without TLS; or TLS requested of a client or server built without TLS support |
 | 711 | `HANDSHAKE_FAILED` | TLS handshake failed, including client certificate rejection |
 | 712 | `HOSTNAME_MISMATCH` | The server certificate does not match the connected hostname |
 
@@ -427,7 +441,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | `client_cert_not_before`, `client_cert_not_after` | | TLS stages |
 | `client_cert_fingerprint_sha256` | | TLS stages |
 | `client_cert_verify_result` | | X509_V_* code; omitted when not applicable |
-| `token_error` | | `missing`, `expired`, `bad_issuer`, `bad_audience`, `claim_policy`, `config`, `invalid` |
+| `token_error` | | `missing`, `expired`, `bad_issuer`, `bad_audience`, `claim_policy`, `config`, `idp_unreachable`, `invalid` |
 | `oidc_issuer` | | the issuer the server was configured with |
 | `decode_error` | | client block / protocol detail |
 
@@ -442,8 +456,9 @@ OIDC_TOKEN_MISSING             OIDC_TOKEN_EXPIRED
 OIDC_TOKEN_INVALID             OIDC_TOKEN_BAD_ISSUER
 OIDC_TOKEN_BAD_AUDIENCE        OIDC_CLAIM_POLICY_FAILED
 OIDC_CONFIG_INVALID            OIDC_DISCOVERY_FAILED
-OIDC_JWKS_FETCH_FAILED         OIDC_TOKEN_WITHOUT_TLS
-CLIENT_PROTOCOL_TOO_OLD        CLIENT_BLOCK_MALFORMED
+OIDC_JWKS_FETCH_FAILED         OIDC_IDP_UNREACHABLE
+OIDC_TOKEN_WITHOUT_TLS         CLIENT_PROTOCOL_TOO_OLD
+CLIENT_BLOCK_MALFORMED
 ```
 
 Example — an expired client certificate rejected during a mutual-TLS handshake:
@@ -475,13 +490,29 @@ paths that carry no authenticated token, the payload is null and every function 
 nothing rather than reading uninitialised memory.
 
 The payload is carried in an `auth_payload` field added at the end of
-`IDAM_PLUGIN_INTERFACE`, which is why the plugin interface is now version 2
-(`UDA_PLUGIN_INTERFACE_VERSION`). A plugin refuses an interface version above its own
-`THISPLUGIN_MAX_INTERFACE_VERSION`. The HELP, BYTES, UDA and template plugins accept
-version 2. The remaining plugins in this repository are deprecated, still declare 1, and
-refuse to run on this server until they are rebuilt with a higher maximum. Out-of-tree
-plugins need the same: rebuild against these headers and raise the maximum to 2. The claim
-helpers return nothing for a version-1 interface.
+`IDAM_PLUGIN_INTERFACE`, which is interface version 2 (`UDA_PLUGIN_INTERFACE_VERSION`).
+The interface version is negotiated per plugin, like the client/server protocol version:
+the server calls each plugin with the lower of version 2 and the interface version the
+plugin is registered with, the sixth column of its `udaPlugins.conf` entry:
+
+```
+HELP, function, helpPlugin, libhelp_plugin.so, *, 2, 1, 1, Service Discovery, HELP::services()
+```
+
+A plugin registered as version 1 (the default, and what existing configuration files say)
+is called with version 1 exactly as before, and the claim helpers return nothing for it. To
+give a plugin the claims, rebuild it against these headers with
+`THISPLUGIN_MAX_INTERFACE_VERSION` 2 and register it as version 2. In-tree plugins built
+with the `uda_plugin()` CMake function take this from its `INTERFACE_VERSION` argument; the
+HELP, BYTES, UDA and template plugins are registered as version 2.
+
+A plugin registered for a newer interface than the server implements is refused with an
+error instead of being called. A plugin that calls another (`callPlugin`) gives it at most
+the version it was itself given, so a version-1 plugin cannot pass the claims on.
+
+An upgraded installation that keeps its existing `udaPlugins.conf` keeps calling every
+plugin with version 1, so `HELP::authorise()` reports no verified token until the HELP
+entry is changed to 2.
 
 UDA authenticates the token and exposes its claims. Authorisation — deciding what a given
 subject may read — remains the responsibility of server and plugin code.

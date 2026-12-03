@@ -29,6 +29,7 @@ include( plugins )
 
 uda_plugin(
   NAME HELP
+  INTERFACE_VERSION 2
   ENTRY_FUNC helpPlugin
   DESCRIPTION "Service Discovery: list the details on all registered services"
   EXAMPLE "HELP::services()"

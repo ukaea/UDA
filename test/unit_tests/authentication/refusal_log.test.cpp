@@ -149,7 +149,8 @@ TEST_CASE("every stage and reason has a stable wire spelling", "[refusal_log]")
         RefusalReason::OidcTokenInvalid,         RefusalReason::OidcTokenBadIssuer,
         RefusalReason::OidcTokenBadAudience,     RefusalReason::OidcClaimPolicyFailed,
         RefusalReason::OidcConfigInvalid,        RefusalReason::OidcDiscoveryFailed,
-        RefusalReason::OidcJwksFetchFailed,      RefusalReason::ClientProtocolTooOld,
+        RefusalReason::OidcJwksFetchFailed,      RefusalReason::OidcIdpUnreachable,
+        RefusalReason::OidcTokenWithoutTls,      RefusalReason::ClientProtocolTooOld,
         RefusalReason::ClientBlockMalformed,
     };
     for (const auto r : reasons) {

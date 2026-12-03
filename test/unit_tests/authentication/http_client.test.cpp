@@ -64,6 +64,27 @@ TEST_CASE("a response larger than the cap is refused, not buffered", "[http_clie
     }
 }
 
+TEST_CASE("a server that cannot be reached is reported as unreachable", "[http_client]")
+{
+    // Port 1 on loopback: nothing listens there, so the connection is refused at once.
+    try {
+        (void)http_get("http://127.0.0.1:1/jwks.json", local_options());
+        FAIL("expected the connection to be refused");
+    } catch (const AuthError& e) {
+        CHECK(e.code == AuthErrorCode::IdpUnreachable);
+    }
+}
+
+TEST_CASE("a missing resource is a fetch failure, not an unreachable server", "[http_client]")
+{
+    try {
+        (void)http_get("file:///nonexistent/uda/jwks.json", local_options());
+        FAIL("expected the missing file to be refused");
+    } catch (const AuthError& e) {
+        CHECK(e.code == AuthErrorCode::JwksFetchFailed);
+    }
+}
+
 TEST_CASE("a failed transfer throws and releases its handle", "[http_client]")
 {
     // Repeated failures exercise the cleanup path; a leak here shows up under ASan/leaks.

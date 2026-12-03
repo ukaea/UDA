@@ -61,7 +61,8 @@ struct OidcConfig {
 
     bool verify_issuer   = true;
     bool verify_audience = false; // set to true automatically if audience is non-empty
-    int  clock_skew_seconds = 60;
+    int  clock_skew_seconds = 60; // 0 to MAX_CLOCK_SKEW_SECONDS
+    static constexpr int MAX_CLOCK_SKEW_SECONDS = 3600;
 
     std::string required_claims;
 
@@ -73,7 +74,15 @@ struct OidcConfig {
     bool legacy_keycloak_config = false;
 
     // The single provider described by the UDA_SERVER_OIDC_* environment variables.
+    // Throws AuthError(ConfigInvalid) for a value that cannot be read (a non-integer clock
+    // skew, an unknown policy). Whether the provider as a whole is usable is validate()'s job.
     static OidcConfig from_env();
+
+    // The one definition of a usable provider, applied however it was configured (TOML file,
+    // environment, or built in code): an issuer or JWKS URI, a claim policy unless the policy
+    // is explicitly "none", and required_claims that parse. `where` names the configuration
+    // in the error. Throws AuthError(ConfigInvalid).
+    void validate(const std::string& where) const;
 
     // True when tokens are checked against something beyond "validly signed by the
     // issuer": an audience that is actually verified, the legacy Keycloak client id

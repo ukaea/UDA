@@ -24,8 +24,9 @@ struct HttpOptions {
 };
 
 // Fails on HTTP 4xx/5xx, follows redirects up to the configured limit (GET only).
-// Throws AuthError(InvalidConfig) for a rejected scheme and AuthError(JwksFetchFailed)
-// for a network or HTTP failure.
+// Throws AuthError(ConfigInvalid) for a rejected scheme, AuthError(IdpUnreachable) when the
+// server cannot be reached, times out or answers 5xx, and AuthError(JwksFetchFailed) for any
+// other transfer or HTTP failure.
 // The same policy applies to both: scheme check, HTTPS-only redirects when HTTPS is
 // required, timeouts, and query strings redacted from error messages.
 std::string http_get(const std::string& url, const HttpOptions& opts = {});

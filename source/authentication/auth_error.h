@@ -25,6 +25,7 @@ enum class AuthErrorCode {
     TokenBadIssuer,    // iss does not match the configured issuer
     TokenBadAudience,  // aud does not contain the configured audience
     ClaimPolicyFailed,
+    IdpUnreachable,    // discovery or JWKS endpoint unreachable, timed out, or answered 5xx
     TlsConfigInvalid,
     TlsHandshakeFailed,
     TlsHostnameMismatch,
@@ -51,7 +52,8 @@ inline int authErrorToUdaCode(AuthErrorCode code) noexcept
         case AuthErrorCode::TokenBadIssuer:      return UDA_AUTH_ERR_TOKEN_BAD_ISSUER;
         case AuthErrorCode::TokenBadAudience:    return UDA_AUTH_ERR_TOKEN_BAD_AUDIENCE;
         case AuthErrorCode::ClaimPolicyFailed:   return UDA_AUTH_ERR_CLAIM_POLICY_FAILED;
-        case AuthErrorCode::TlsConfigInvalid:      return UDA_TLS_ERR_CONFIG_INVALID;
+        case AuthErrorCode::IdpUnreachable:      return UDA_AUTH_ERR_IDP_UNREACHABLE;
+        case AuthErrorCode::TlsConfigInvalid:    return UDA_TLS_ERR_CONFIG_INVALID;
         case AuthErrorCode::TlsHandshakeFailed:  return UDA_TLS_ERR_HANDSHAKE_FAILED;
         case AuthErrorCode::TlsHostnameMismatch: return UDA_TLS_ERR_HOSTNAME_MISMATCH;
     }

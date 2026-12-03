@@ -12,8 +12,8 @@ namespace authentication {
 enum class ClaimOp {
     Exists,       // claim path must be present (any value)
     Equals,       // claim string value must exactly equal operand
-    Contains,     // claim value (as JSON array or plain string) must contain operand as an element
-    ContainsWord, // claim value must contain operand as a whitespace-delimited token (e.g. scope)
+    Contains,     // element of a JSON array claim, or whitespace-delimited token of any other
+                  // claim (never a substring). "contains_word" in a spec is this op too.
     ContainsAny,  // claim value must contain any element from a comma-separated operand list
 };
 
@@ -35,7 +35,7 @@ struct ClaimRule {
 //   equals        exact string match
 //   contains      element of a JSON array, or whitespace-delimited token of a string
 //                 (never a substring)
-//   contains_word whitespace-delimited word match (for claims like scope)
+//   contains_word the same test as contains; the name that reads naturally for scope
 //   contains_any  any of a comma-separated list of values must be present
 //
 // Path resolution:

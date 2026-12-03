@@ -3813,7 +3813,11 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
         for (int i = 0; i < pluginList->count; i++) {
             if (next_request.request == pluginList->plugin[i].request) {
-                if (pluginList->plugin[i].idamPlugin != nullptr) {
+                // Never offer the child a newer interface than it is registered for, or than this plugin was given
+                unsigned short version = udaNegotiatePluginInterfaceVersion(&pluginList->plugin[i],
+                                                                            plugin_interface->interfaceVersion);
+                if (pluginList->plugin[i].idamPlugin != nullptr && version != 0) {
+                    next_plugin_interface.interfaceVersion = version;
                     err = pluginList->plugin[i].idamPlugin(&next_plugin_interface); // Call the data reader
                 } else {
                     err = 999;

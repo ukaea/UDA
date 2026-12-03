@@ -37,8 +37,7 @@ constexpr int server_version = 8;
 
 int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
                  USERDEFINEDTYPELIST* userdefinedtypelist, SOCKETLIST* socket_list, int protocolVersion,
-                 XDR* server_input, XDR* server_output, unsigned int private_flags, int malloc_source,
-                 const uda::authentication::PayloadType& auth_payload)
+                 XDR* server_input, XDR* server_output, unsigned int private_flags, int malloc_source)
 {
 
     int rc, err = 0, depth, fatal = 0;
@@ -358,7 +357,8 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                 auto request = &request_block.requests[i];
                 err = udaGetData(&depth, request, client_block, &data_block, &data_source, &signal_rec,
                                  &signal_desc, &actions_desc, &actions_sig, pluginlist, logmalloclist,
-                                 userdefinedtypelist, socket_list, protocolVersion, auth_payload);
+                                 userdefinedtypelist, socket_list, protocolVersion,
+                                 uda::authentication::no_claims()); // a protocol <= 6 client cannot carry a token
             }
 
             UDA_LOG(UDA_LOG_DEBUG,

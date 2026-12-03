@@ -155,6 +155,10 @@
 #define UDA_AUTH_ERR_TOKEN_EXPIRED              706
 #define UDA_AUTH_ERR_TOKEN_BAD_ISSUER           707
 #define UDA_AUTH_ERR_TOKEN_BAD_AUDIENCE         708
+// The identity provider could not be reached, or answered with a server error (5xx). Not
+// the client's fault and not a configuration error: every client is refused until the IdP
+// is back. Distinct from 702/703, which mean the IdP answered with something unusable.
+#define UDA_AUTH_ERR_IDP_UNREACHABLE            709
 
 #define UDA_TLS_ERR_CONFIG_INVALID              710
 #define UDA_TLS_ERR_HANDSHAKE_FAILED            711

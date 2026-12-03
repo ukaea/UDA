@@ -206,20 +206,21 @@ endif()
 option( ENABLE_TLS      "Enable TLS/SSL transport encryption" OFF )
 option( ENABLE_OIDC_AUTH "Enable OIDC bearer-token authentication" OFF )
 option( ENABLE_AUTH     "Enable TLS and OIDC authentication (umbrella)" OFF )
-# Legacy compatibility — SSLAUTHENTICATION activates both TLS and OIDC as before
+# Legacy name for ENABLE_AUTH. It used to mean TLS only; it now also enables OIDC, which
+# brings in libcurl, jwt-cpp and toml++ (see docs/authentication.md, "Building").
 option( SSLAUTHENTICATION "Legacy umbrella; prefer ENABLE_AUTH" OFF )
-option( ALLOW_OIDC_WITHOUT_TLS "Allow OIDC auth without TLS encryption (for testing only)" OFF )
 
 if( ENABLE_AUTH OR SSLAUTHENTICATION )
   set( ENABLE_TLS      ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
   set( ENABLE_OIDC_AUTH ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
 endif()
 
-# When OIDC auth is enabled, TLS encryption is required by default so tokens are not
-# sent in plaintext. Set ALLOW_OIDC_WITHOUT_TLS=ON to override (testing only).
-if( ENABLE_OIDC_AUTH AND NOT ENABLE_TLS AND NOT ALLOW_OIDC_WITHOUT_TLS )
-  message( STATUS "ENABLE_OIDC_AUTH: auto-enabling ENABLE_TLS (set ALLOW_OIDC_WITHOUT_TLS=ON to skip)" )
-  set( ENABLE_TLS ON CACHE BOOL "Auto-enabled by ENABLE_OIDC_AUTH" FORCE )
+# OIDC always comes with TLS, so a bearer token can always be sent encrypted. Sending one
+# over plain TCP for local development is a run-time choice (UDA_ALLOW_TOKEN_WITHOUT_TLS),
+# not a build option.
+if( ENABLE_OIDC_AUTH AND NOT ENABLE_TLS )
+  message( STATUS "ENABLE_OIDC_AUTH: enabling ENABLE_TLS, which OIDC requires" )
+  set( ENABLE_TLS ON CACHE BOOL "Enabled by ENABLE_OIDC_AUTH" FORCE )
 endif()
 
 if( ENABLE_TLS )

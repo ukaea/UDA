@@ -89,7 +89,8 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
                            "servertime()\t\tReturn the Local Server Time in seconds and microseconds\n"
                            "servermetadata()\tReturn the server's compiled-in capabilities and version\n"
 #ifdef OIDCAUTHENTICATION
-                           "authorise()\t\tAsk an AuthZEN policy decision point whether the token bearer may read\n"
+                           "authorise()\t\tDemonstration: ask an AuthZEN policy decision point whether the token\n"
+                           "\t\t\t  bearer may read IDS 'summary' (fixed request; not an access control)\n"
                            "\t\t\t  Env: UDA_HELP_AUTHZ_URL (PDP base URL), UDA_HELP_AUTHZ_CLAIM (subject claim, default email)\n"
 #endif
                            "\n";
@@ -360,6 +361,9 @@ static int do_services(IDAM_PLUGIN_INTERFACE* plugin_interface)
 // Test whether the token bearer is authorised by an external policy decision point (PDP),
 // using the OpenID AuthZEN Access Evaluation API.
 //
+// A demonstration of the claims-to-PDP path, not an access control: the resource and action
+// are fixed, and nothing is served or refused on the strength of the answer.
+//
 // Configuration (all via environment variables):
 //   UDA_HELP_AUTHZ_URL   — base URL of the PDP, required.
 //   UDA_HELP_AUTHZ_PATH  — endpoint path, default "/access/v1" (the IMAS AuthZEN
@@ -411,8 +415,7 @@ static int do_authorisation_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
 
     // A connection without a verified token has an empty claim set ("{}"), or no claim
-    // set at all. Copy both results straight away: the helpers share result buffers that
-    // the next call overwrites.
+    // set at all.
     const char* claims_ptr = authPayloadJSONString(plugin_interface);
     if (!claims_ptr || std::string_view{claims_ptr} == "{}") {
         return unauthorised("no verified token");

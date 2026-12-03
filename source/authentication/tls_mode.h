@@ -68,6 +68,13 @@ inline TlsMode getTlsMode(const char* mode_var, const char* legacy_auth_var)
     return TlsMode::Off;
 }
 
+// The variable that decided the TLS mode, by getTlsMode's precedence: the mode variable when
+// it is set, otherwise the legacy flag. For naming it in messages.
+inline const char* tlsModeSourceVar(const char* mode_var, const char* legacy_auth_var)
+{
+    return std::getenv(mode_var) != nullptr ? mode_var : legacy_auth_var;
+}
+
 inline TlsMode getServerTlsMode()
 {
     return getTlsMode("UDA_SERVER_TLS_MODE", "UDA_SERVER_SSL_AUTHENTICATE");

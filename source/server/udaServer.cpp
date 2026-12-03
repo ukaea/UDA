@@ -10,10 +10,9 @@
 #include <string>
 #include <stdexcept>
 
-#include <authentication/jwt_validation.h>
 #include <authentication/auth_error.h>
 #include <authentication/auth_log.h>
-#include <common/uda_env_options.hpp>
+#include <authentication/claims.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -32,8 +31,6 @@
 #include "getServerEnvironment.h"
 #ifdef OIDCAUTHENTICATION
 #  include "handshake_auth.h"
-#else
-#  include <authentication/claims.h>
 #endif
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
@@ -61,6 +58,7 @@
 
 #include <authentication/auth_session.h>
 #include <authentication/refusal_log.h>
+#include <authentication/tls_mode.h>
 
 //--------------------------------------------------------------------------------------
 // static globals
@@ -476,15 +474,10 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            RefusalRecord rec;
-            rec.stage           = RefusalStage::OidcAuth;
-            rec.reason          = RefusalReason::OidcTokenExpired;
-            rec.uda_error_code  = UDA_AUTH_ERR_TOKEN_EXPIRED;
-            rec.message         = "Session token expired mid-connection; connection closed";
-            rec.peer            = get_peer_info(INETD_SOCKET_FD);
-            rec.client_version  = client_block->version;
-            rec.client_username = client_block->uid;
-            rec.token_error     = "expired";
+            auto rec = client_refusal(RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired,
+                UDA_AUTH_ERR_TOKEN_EXPIRED, "Session token expired mid-connection; connection closed",
+                client_block->version, client_block->uid);
+            rec.token_error = "expired";
             record_refused_request(rec);
         }
         *server_closedown = 1;
@@ -1145,14 +1138,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
             {
                 using namespace uda::authentication;
-                RefusalRecord rec;
-                rec.stage          = RefusalStage::ClientBlock;
-                rec.reason         = RefusalReason::ClientBlockMalformed;
-                rec.uda_error_code = err;
-                rec.message        = "CLIENT_BLOCK XDR decode failure (Protocol 10)";
-                rec.peer           = get_peer_info(INETD_SOCKET_FD);
-                rec.client_version = client_block->version;
-                rec.decode_error   = "Protocol 10 Error";
+                auto rec = client_refusal(RefusalStage::ClientBlock, RefusalReason::ClientBlockMalformed,
+                    err, "CLIENT_BLOCK XDR decode failure (Protocol 10)", client_block->version);
+                rec.decode_error = "Protocol 10 Error";
                 record_refused_request(rec);
             }
         }
@@ -1172,8 +1160,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     if (err != 0) return err;
 
-    bool auth_failed = false;
-    int auth_err_code = 999;
+    int auth_err = 0; // non-zero: the client is refused with this code once it has been told why
 
 #ifdef OIDCAUTHENTICATION
     // An empty value counts as unset, in both this branch and the non-OIDC one below.
@@ -1183,8 +1170,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         if (gate.failed) {
             UDA_ADD_ERROR(gate.error_code, gate.message.c_str());
             concatUdaError(&server_block->idamerrorstack);
-            auth_failed   = true;
-            auth_err_code = gate.error_code;
+            auth_err = gate.error_code;
         } else {
             auth_payload = gate.auth_payload;
             // The session lasts for the connection or the token, whichever is shorter.
@@ -1219,10 +1205,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
             auth_env);
         UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
-        UDA_ADD_ERROR(999, msg);
+        auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
+        UDA_ADD_ERROR(auth_err, msg);
         concatUdaError(&server_block->idamerrorstack);
-        auth_failed   = true;
-        auth_err_code = 999;
     }
 #endif
 
@@ -1246,9 +1231,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     // Auth failure: signal server_closedown so the caller skips the request loop.
     // The client has already received the stable error code in the server block above.
-    if (auth_failed) {
+    if (auth_err != 0) {
         *server_closedown = 1;
-        return auth_err_code;
+        return auth_err;
     }
 
     // If the protocol version is legacy (<=6), then divert full control to a legacy server
@@ -1257,7 +1242,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         UDA_LOG(UDA_LOG_DEBUG, "Diverting to the Legacy Server\n");
         UDA_LOG(UDA_LOG_DEBUG, "Client protocol %d\n", client_block->version);
         return legacyServer(*client_block, &pluginList, log_malloc_list, user_defined_type_list, &socket_list,
-                            protocol_version, server_input, server_output, 0, malloc_source, auth_payload);
+                            protocol_version, server_input, server_output, 0, malloc_source);
     }
 
     return err;
@@ -1349,25 +1334,14 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
     // without this check the client sends a TLS ClientHello, the server tries to parse it as an
     // XDR record mark (~369 MB length field), and both sides hang until timeout with no
     // intelligible error message.
-    {
-        using namespace uda::common::env_config;
-        const bool mode_requests_tls = match_custom_values("UDA_SERVER_TLS_MODE", {"server", "mutual"});
-        // As in getTlsMode(): an explicit UDA_SERVER_TLS_MODE overrides the legacy flag.
-        const bool legacy_on         = std::getenv("UDA_SERVER_TLS_MODE") == nullptr
-                                       && evaluate_bool_param("UDA_SERVER_SSL_AUTHENTICATE", false);
-
-        if (mode_requests_tls || legacy_on) {
-            const char* mode_var = std::getenv("UDA_SERVER_TLS_MODE");
-            char msg[512];
-            snprintf(msg, sizeof(msg),
-                "TLS requested by %s=%s but this UDA server was built without SSLAUTHENTICATION. "
-                "Rebuild with SSLAUTHENTICATION enabled or set UDA_SERVER_TLS_MODE=off.",
-                mode_var ? "UDA_SERVER_TLS_MODE" : "UDA_SERVER_SSL_AUTHENTICATE",
-                mode_var ? mode_var : std::getenv("UDA_SERVER_SSL_AUTHENTICATE"));
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, msg);
-            UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
-            return 999;
-        }
+    if (getServerTlsMode() != TlsMode::Off) {
+        const char* var = tlsModeSourceVar("UDA_SERVER_TLS_MODE", "UDA_SERVER_SSL_AUTHENTICATE");
+        const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
+            + " but this UDA server was built without SSLAUTHENTICATION. Rebuild with "
+              "SSLAUTHENTICATION enabled or set UDA_SERVER_TLS_MODE=off.";
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg.c_str());
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
+        return UDA_TLS_ERR_CONFIG_INVALID;
     }
 #endif
 

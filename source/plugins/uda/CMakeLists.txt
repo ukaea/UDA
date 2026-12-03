@@ -19,6 +19,7 @@ include( plugins )
 
 uda_plugin(
   NAME UDA
+  INTERFACE_VERSION 2
   ENTRY_FUNC UDAPlugin
   DESCRIPTION "forward on requests to the UDA client"
   EXAMPLE "UDA::get(host=idam0, port=56565, signal=ip, source=12345)"

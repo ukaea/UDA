@@ -289,6 +289,34 @@ TEST_CASE("without UDA_SERVER_AUTH_CONFIG the environment gives exactly one prov
     CHECK(config.providers[0].name == "https://idp.example.com");
 }
 
+TEST_CASE("an environment provider is validated when it is loaded, as a file provider is", "[auth_config]")
+{
+    // Not on the first token: a server with no claim policy, or a malformed one, fails
+    // its configuration check the same way whichever way it was configured.
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_AUDIENCE",
+                     "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY"};
+    EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", "https://idp.example.com");
+    SECTION("no claim policy") {
+        try {
+            (void)AuthConfig::load();
+            FAIL("expected the missing claim policy to be refused");
+        } catch (const AuthError& e) {
+            CHECK(e.code == AuthErrorCode::ConfigInvalid);
+            CHECK(contains(e.what(), "no claim policy"));
+        }
+    }
+    SECTION("malformed required claims") {
+        EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", "groups:containz:/uda");
+        try {
+            (void)AuthConfig::load();
+            FAIL("expected the malformed rule to be refused");
+        } catch (const AuthError& e) {
+            CHECK(e.code == AuthErrorCode::ConfigInvalid);
+            CHECK(contains(e.what(), "REQUIRED_CLAIMS"));
+        }
+    }
+}
+
 TEST_CASE("UDA_SERVER_AUTH_CONFIG loads the TOML file", "[auth_config]")
 {
     EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG"};

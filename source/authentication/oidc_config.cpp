@@ -4,6 +4,7 @@
 #include "claim_policy.h"
 #include "string_utils.h"
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -80,6 +81,16 @@ void reject_unknown_keys(const toml::table& table, std::initializer_list<std::st
             config_error(where, "unknown key '" + std::string(key.str()) + "' (expected one of: " + list + ")");
         }
     }
+}
+
+// A clock skew allowance, checked the same way whichever way it was configured.
+int checked_clock_skew(long long value, const std::string& where, const std::string& name)
+{
+    if (value < 0 || value > OidcConfig::MAX_CLOCK_SKEW_SECONDS) {
+        config_error(where, "'" + name + "' must be between 0 and "
+                            + std::to_string(OidcConfig::MAX_CLOCK_SKEW_SECONDS));
+    }
+    return static_cast<int>(value);
 }
 
 std::optional<std::string> get_string(const toml::table& table, std::string_view key, const std::string& where)
@@ -189,11 +200,6 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
                 spec += (spec.empty() ? "" : ";") + rule;
             }
         }
-        try {
-            (void)ClaimPolicy::parse(spec); // fail now, not on the first request
-        } catch (const std::exception& e) {
-            config_error(where, std::string("'required_claims': ") + e.what());
-        }
         cfg.required_claims = spec;
     }
 
@@ -201,10 +207,7 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
     cfg.verify_audience = get_bool(table, "verify_audience", where).value_or(!cfg.audience.empty());
 
     if (const auto skew = get_integer(table, "clock_skew_seconds", where)) {
-        if (*skew < 0 || *skew > 3600) {
-            config_error(where, "'clock_skew_seconds' must be between 0 and 3600");
-        }
-        cfg.clock_skew_seconds = static_cast<int>(*skew);
+        cfg.clock_skew_seconds = checked_clock_skew(*skew, where, "clock_skew_seconds");
     }
 
     if (const auto policy = get_string(table, "policy", where)) {
@@ -215,16 +218,31 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
         }
     }
 
-    if (!cfg.policy_none && !cfg.has_claim_policy()) {
-        config_error(where,
-            "no claim policy: set 'audience' (with verify_audience on) or 'required_claims', "
-            "or set policy = \"none\" to accept any valid token from this issuer (testing only)");
-    }
-
+    cfg.validate(where);
     return cfg;
 }
 
 } // anonymous namespace
+
+void OidcConfig::validate(const std::string& where) const
+{
+    if (issuer.empty() && jwks_uri.empty()) {
+        config_error(where, "no issuer is configured: set the issuer (UDA_SERVER_OIDC_ISSUER, "
+                            "or 'issuer' in the auth config file)");
+    }
+    if (!policy_none && !has_claim_policy()) {
+        config_error(where,
+            "no claim policy: set an audience (with audience verification on) or required "
+            "claims. A client id alone is not a policy. To accept any valid token from this "
+            "issuer, set the policy to none (UDA_SERVER_OIDC_POLICY=none, or policy = \"none\" "
+            "in the auth config file); testing only");
+    }
+    try {
+        (void)ClaimPolicy::parse(required_claims);
+    } catch (const std::exception& e) {
+        config_error(where, std::string("'required_claims' (UDA_SERVER_OIDC_REQUIRED_CLAIMS): ") + e.what());
+    }
+}
 
 OidcConfig OidcConfig::from_env()
 {
@@ -267,8 +285,14 @@ OidcConfig OidcConfig::from_env()
     cfg.verify_audience = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_VERIFY_AUDIENCE", !cfg.audience.empty());
 
     if (const char* v = getenv("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS")) {
-        int skew = atoi(v);
-        cfg.clock_skew_seconds = (skew >= 0) ? skew : 60;
+        char* end = nullptr;
+        errno = 0;
+        const long long skew = std::strtoll(v, &end, 10);
+        if (end == v || *end != '\0' || errno == ERANGE) {
+            config_error("environment", "'UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS' must be an integer, not '"
+                                        + std::string(v) + "'");
+        }
+        cfg.clock_skew_seconds = checked_clock_skew(skew, "environment", "UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS");
     }
 
     if (const char* v = getenv("UDA_SERVER_OIDC_REQUIRED_CLAIMS")) {
@@ -276,7 +300,13 @@ OidcConfig OidcConfig::from_env()
     }
 
     if (const char* v = getenv("UDA_SERVER_OIDC_POLICY")) {
-        cfg.policy_none = std::string(v) == "none";
+        const std::string policy = v;
+        if (policy == "none") {
+            cfg.policy_none = true;
+        } else if (!policy.empty() && policy != "required") {
+            config_error("environment", "'UDA_SERVER_OIDC_POLICY' must be \"required\" (the default) or "
+                                        "\"none\", not '" + policy + "'");
+        }
     }
 
     cfg.name = !cfg.issuer.empty() ? cfg.issuer : cfg.jwks_uri;
@@ -291,6 +321,7 @@ AuthConfig AuthConfig::load()
         AuthConfig config;
         config.source = "environment";
         config.providers.push_back(OidcConfig::from_env());
+        config.providers.back().validate(config.source);
         return config;
     }
 

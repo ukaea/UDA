@@ -298,7 +298,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     if (!strncasecmp(hostname, "SSL://", 6)) {
         // Should be stripped already if via the HOST client configuration file
-        memmove(environment->server_host, &hostname[6], strlen(&hostname[6]) + 1);  // may overlap: hostname can alias server_host  // Replace
+        memmove(environment->server_host, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host
         putUdaClientSSLProtocol(1);
     } else {
         if (host != nullptr && host->isSSL) {
@@ -432,7 +432,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             if (!strncasecmp(hostname, "SSL://", 6)){
                 // Should be stripped already if via the HOST client configuration file
-                memmove(environment->server_host2, &hostname[6], strlen(&hostname[6]) + 1);  // may overlap: hostname can alias server_host2    // Replace
+                memmove(environment->server_host2, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host2
                 putUdaClientSSLProtocol(1);
             } else {
                 if (host != nullptr && host->isSSL) {

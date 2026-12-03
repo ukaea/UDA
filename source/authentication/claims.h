@@ -23,3 +23,9 @@ inline PayloadType no_claims()
 
 } // namespace authentication
 } // namespace uda
+
+// What IDAM_PLUGIN_INTERFACE::auth_payload points at. Opaque to C (pluginStructs.h only
+// declares it); plugins read the claims through the authPayload* helpers in udaPlugin.h.
+struct AuthPayload {
+    const uda::authentication::PayloadType* auth_payload;
+};

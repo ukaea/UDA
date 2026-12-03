@@ -12,6 +12,7 @@ include( plugins )
 
 uda_plugin(
   NAME TEMPLATEPLUGIN
+  INTERFACE_VERSION 2
   ENTRY_FUNC templatePlugin
   DESCRIPTION "Standardised Plugin Template"
   EXAMPLE "TEMPLATEPLUGIN::functionName()"

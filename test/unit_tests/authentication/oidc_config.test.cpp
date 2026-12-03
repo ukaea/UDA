@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include <authentication/auth_error.h>
 #include <authentication/oidc_config.h>
 
 using namespace uda::authentication;
@@ -162,13 +163,34 @@ TEST_CASE("OidcConfig::from_env parses comma-separated allowed_algs", "[oidc_con
     REQUIRE( cfg.allowed_algs[2] == "RS512" );
 }
 
-TEST_CASE("OidcConfig::from_env clock_skew_seconds ignores negative values", "[oidc_config]")
+TEST_CASE("OidcConfig::from_env refuses a clock skew it cannot use", "[oidc_config]")
 {
+    // The same rule as clock_skew_seconds in the auth config file: an integer, 0 to 3600.
     EnvCleaner clean{"UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS"};
-    EnvGuard skew("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS", "-5");
+    for (const char* value : {"-5", "3601", "sixty", "60s", ""}) {
+        EnvGuard skew("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS", value);
+        try {
+            (void)OidcConfig::from_env();
+            FAIL("expected UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS='" << value << "' to be refused");
+        } catch (const AuthError& e) {
+            REQUIRE( e.code == AuthErrorCode::ConfigInvalid );
+        }
+    }
+    EnvGuard skew("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS", "0");
+    REQUIRE( OidcConfig::from_env().clock_skew_seconds == 0 );
+}
 
-    const OidcConfig cfg = OidcConfig::from_env();
-    REQUIRE( cfg.clock_skew_seconds == 60 ); // falls back to default on negative
+TEST_CASE("OidcConfig::from_env refuses an unknown policy", "[oidc_config]")
+{
+    // A misspelt "none" must not silently become "required", nor the other way round.
+    EnvCleaner clean{"UDA_SERVER_OIDC_POLICY"};
+    EnvGuard policy("UDA_SERVER_OIDC_POLICY", "nonee");
+    try {
+        (void)OidcConfig::from_env();
+        FAIL("expected the policy to be refused");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::ConfigInvalid );
+    }
 }
 
 TEST_CASE("OidcConfig::from_env parses verify flags case-insensitively and fails safe", "[oidc_config]")

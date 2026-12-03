@@ -22,6 +22,7 @@
 // elsewhere (fat-client builds, auth-free builds) they are inline no-ops.
 
 #include <string>
+#include <utility>
 
 namespace uda { namespace authentication {
 
@@ -58,6 +59,7 @@ enum class RefusalReason {
     OidcConfigInvalid,
     OidcDiscoveryFailed,
     OidcJwksFetchFailed,
+    OidcIdpUnreachable,   // the IdP could not be reached, or answered 5xx
     OidcTokenWithoutTls,  // a bearer token arrived on a connection without TLS
     // Protocol / client block
     ClientProtocolTooOld,
@@ -142,5 +144,23 @@ inline void close_refusal_log() {}
 inline void record_refused_request(const RefusalRecord&) noexcept {}
 
 #endif
+
+// A refusal of the client on the connected socket, with the fields every such record
+// carries. Callers add the stage-specific fields (token_error, decode_error, ...) and pass
+// it to record_refused_request.
+inline RefusalRecord client_refusal(RefusalStage stage, RefusalReason reason, int uda_error_code,
+                                    std::string message, int client_version,
+                                    std::string client_username = {})
+{
+    RefusalRecord rec;
+    rec.stage           = stage;
+    rec.reason          = reason;
+    rec.uda_error_code  = uda_error_code;
+    rec.message         = std::move(message);
+    rec.peer            = get_peer_info(INETD_SOCKET_FD);
+    rec.client_version  = client_version;
+    rec.client_username = std::move(client_username);
+    return rec;
+}
 
 }} // namespace uda::authentication

@@ -571,26 +571,15 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 #  elif !defined(FATCLIENT)
         // This client was not compiled with TLS support.  Fail early if TLS is requested
         // so the user gets a clear message instead of a cryptic XDR/socket error.
-        {
-            using namespace uda::common::env_config;
-            const bool mode_requests_tls = match_custom_values("UDA_CLIENT_TLS_MODE", {"server", "mutual"});
-            // As in getTlsMode(): an explicit UDA_CLIENT_TLS_MODE overrides the legacy flag.
-            const bool legacy_on         = std::getenv("UDA_CLIENT_TLS_MODE") == nullptr
-                                           && evaluate_bool_param("UDA_CLIENT_SSL_AUTHENTICATE", false);
-            if (mode_requests_tls || legacy_on) {
-                const char* mode_var = std::getenv("UDA_CLIENT_TLS_MODE");
-                AUTH_LOG(UDA_LOG_ERROR,
-                    "Auth: TLS requested by %s=%s but this UDA client was built without "
-                    "SSLAUTHENTICATION support — rebuild with SSLAUTHENTICATION enabled "
-                    "or set UDA_CLIENT_TLS_MODE=off\n",
-                    mode_var ? "UDA_CLIENT_TLS_MODE" : "UDA_CLIENT_SSL_AUTHENTICATE",
-                    mode_var ? mode_var : std::getenv("UDA_CLIENT_SSL_AUTHENTICATE"));
-                err = 999;
-                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
-                    "TLS requested but client not built with SSLAUTHENTICATION; "
-                    "rebuild with SSLAUTHENTICATION or set UDA_CLIENT_TLS_MODE=off");
-                break;
-            }
+        if (getClientTlsMode() != TlsMode::Off) {
+            const char* var = tlsModeSourceVar("UDA_CLIENT_TLS_MODE", "UDA_CLIENT_SSL_AUTHENTICATE");
+            const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
+                + " but this UDA client was built without SSLAUTHENTICATION support; rebuild with "
+                  "SSLAUTHENTICATION enabled or set UDA_CLIENT_TLS_MODE=off";
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg.c_str());
+            err = UDA_TLS_ERR_CONFIG_INVALID;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg.c_str());
+            break;
         }
 #  endif
 
@@ -699,9 +688,7 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 
             client_block.clientFlags |= CLIENTFLAG_AUTHENTICATE;
             client_block.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
-            if (g_auth_token != token) {
-                g_auth_token = token;
-            }
+            g_auth_token = token;
             // XDR only reads the payload when sending, so a non-owning pointer is enough.
             client_block.authenticationBlock.payload =
                 reinterpret_cast<unsigned char*>(const_cast<char*>(g_auth_token.c_str()));

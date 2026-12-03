@@ -83,6 +83,28 @@ std::string redact_url(const std::string& url)
 
 namespace {
 
+// True when the far end could not be reached or could not serve the request: nothing
+// answered, the answer stopped, or a server error. These say the service is down, not that
+// it is misconfigured, and they get their own error code so an operator can tell the two
+// apart. TLS failures are not included: a certificate problem is configuration.
+bool is_unreachable(CURLcode rc, long http_code)
+{
+    switch (rc) {
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_GOT_NOTHING:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+            return true;
+        case CURLE_HTTP_RETURNED_ERROR:
+            return http_code >= 500;
+        default:
+            return false;
+    }
+}
+
 // Enforce the scheme policy for a request. Returns true when the transfer must be
 // restricted to HTTPS, including on redirects.
 bool enforce_scheme(const std::string& url, const HttpOptions& opts)
@@ -172,7 +194,8 @@ std::string perform_request(const std::string& url, const std::string* body,
             std::string("HTTP ") + method + " '" + redact_url(url) + "': out of memory buffering the response");
     }
     if (rc != CURLE_OK) {
-        throw AuthError(AuthErrorCode::JwksFetchFailed,
+        throw AuthError(is_unreachable(rc, http_code) ? AuthErrorCode::IdpUnreachable
+                                                      : AuthErrorCode::JwksFetchFailed,
             std::string("HTTP ") + method + " '" + redact_url(url) + "' failed: " +
             (errbuf[0] ? errbuf : curl_easy_strerror(rc)) +
             (http_code > 0 ? " (HTTP " + std::to_string(http_code) + ")" : ""));

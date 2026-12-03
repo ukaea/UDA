@@ -1072,7 +1072,6 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
-        idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;
@@ -1124,6 +1123,12 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
 
+                const unsigned short interface_version =
+                    udaNegotiatePluginInterfaceVersion(&pluginlist->plugin[id], UDA_PLUGIN_INTERFACE_VERSION);
+                if (interface_version == 0) {
+                    UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
+                }
+
 #ifndef FATCLIENT
                 // Redirect Output to temporary file if no file handles passed
                 bool reset = false;
@@ -1134,6 +1139,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 #endif
 
                 // Call the plugin
+                idam_plugin_interface.interfaceVersion = interface_version;
                 int err = pluginlist->plugin[id].idamPlugin(&idam_plugin_interface);
                 for (unsigned int i = 0; i < idam_plugin_interface.error_stack.nerrors; ++i) {
                     auto error = &idam_plugin_interface.error_stack.idamerror[i];

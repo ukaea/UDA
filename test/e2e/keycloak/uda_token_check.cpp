@@ -49,6 +49,7 @@ const char* code_name(uda::authentication::AuthErrorCode c)
         case AuthErrorCode::TokenBadIssuer:      return "TOKEN_BAD_ISSUER";
         case AuthErrorCode::TokenBadAudience:    return "TOKEN_BAD_AUDIENCE";
         case AuthErrorCode::ClaimPolicyFailed:   return "CLAIM_POLICY_FAILED";
+        case AuthErrorCode::IdpUnreachable:      return "IDP_UNREACHABLE";
         case AuthErrorCode::TlsConfigInvalid:    return "TLS_CONFIG_INVALID";
         case AuthErrorCode::TlsHandshakeFailed:  return "TLS_HANDSHAKE_FAILED";
         case AuthErrorCode::TlsHostnameMismatch: return "TLS_HOSTNAME_MISMATCH";

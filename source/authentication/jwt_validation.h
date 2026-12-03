@@ -50,13 +50,5 @@ PayloadType authenticate(const std::string& token,
 // AuthError(TokenBadIssuer) for one with no issuer or an issuer that is not configured.
 const OidcConfig& select_provider(const AuthConfig& config, const std::string& token);
 
-// Convenience wrapper: loads the server's auth configuration (AuthConfig::load), selects the
-// provider for this token, and verifies it with cURL. This is the path the server takes.
-PayloadType authenticate(const std::string& token);
-
 } // namespace authentication
 } // namespace uda
-
-struct AuthPayload {
-    const uda::authentication::PayloadType* auth_payload;
-};

@@ -8,8 +8,6 @@
 namespace uda {
 namespace authentication {
 
-using PayloadMap = PayloadType;
-
 namespace {
 
 ClaimOp parse_op(const std::string& s)
@@ -17,8 +15,9 @@ ClaimOp parse_op(const std::string& s)
     const std::string lower = to_lower(s);
     if (lower == "exists")        return ClaimOp::Exists;
     if (lower == "equals")        return ClaimOp::Equals;
-    if (lower == "contains")      return ClaimOp::Contains;
-    if (lower == "contains_word") return ClaimOp::ContainsWord;
+    // contains_word is the same test as contains, under the name that reads naturally for
+    // a space-delimited claim such as scope.
+    if (lower == "contains" || lower == "contains_word") return ClaimOp::Contains;
     if (lower == "contains_any")  return ClaimOp::ContainsAny;
     throw std::invalid_argument("Unknown claim op: " + s);
 }
@@ -40,62 +39,40 @@ bool is_uri_scheme(const std::string& s)
     return lower == "https" || lower == "http" || lower == "urn";
 }
 
-bool check_rule(const ClaimRule& rule, const PayloadMap& payload, std::string& error)
+bool check_rule(const ClaimRule& rule, const PayloadType& payload, std::string& error)
 {
-    const nlohmann::json* maybe_val = find_claim(payload, rule.path);
+    const nlohmann::json* value = find_claim(payload, rule.path);
+    if (value == nullptr) {
+        error = "Required claim '" + rule.path + "' is missing";
+        return false;
+    }
 
     switch (rule.op) {
         case ClaimOp::Exists:
-            if (!maybe_val) {
-                error = "Required claim '" + rule.path + "' is missing";
-                return false;
-            }
             return true;
 
         case ClaimOp::Equals:
-            if (!maybe_val) {
-                error = "Required claim '" + rule.path + "' is missing";
-                return false;
-            }
-            if (claim_to_string(*maybe_val) != rule.value) {
+            if (claim_to_string(*value) != rule.value) {
                 error = "Claim '" + rule.path + "' has unexpected value (expected '" + rule.value + "')";
                 return false;
             }
             return true;
 
         case ClaimOp::Contains:
-            if (!maybe_val) {
-                error = "Required claim '" + rule.path + "' is missing";
-                return false;
-            }
-            if (!claim_contains_element(*maybe_val, rule.value)) {
+            if (!claim_contains_element(*value, rule.value)) {
                 error = "Claim '" + rule.path + "' does not contain '" + rule.value + "'";
                 return false;
             }
             return true;
 
-        case ClaimOp::ContainsWord:
-            if (!maybe_val) {
-                error = "Required claim '" + rule.path + "' is missing";
-                return false;
-            }
-            if (!claim_contains_word(claim_to_string(*maybe_val), rule.value)) {
-                error = "Claim '" + rule.path + "' does not contain word '" + rule.value + "'";
-                return false;
-            }
-            return true;
-
-        case ClaimOp::ContainsAny: {
-            if (!maybe_val) {
-                error = "Required claim '" + rule.path + "' is missing";
-                return false;
-            }
-            for (const auto& opt : split_list(rule.value)) {
-                if (claim_contains_element(*maybe_val, opt)) return true;
+        case ClaimOp::ContainsAny:
+            for (const auto& option : split_list(rule.value)) {
+                if (claim_contains_element(*value, option)) {
+                    return true;
+                }
             }
             error = "Claim '" + rule.path + "' does not contain any of '" + rule.value + "'";
             return false;
-        }
     }
     return false;
 }
@@ -159,7 +136,7 @@ ClaimPolicy ClaimPolicy::parse(const std::string& spec)
     return policy;
 }
 
-bool ClaimPolicy::check(const PayloadMap& payload, std::string& error) const
+bool ClaimPolicy::check(const PayloadType& payload, std::string& error) const
 {
     for (const auto& rule : rules_) {
         if (!check_rule(rule, payload, error)) {

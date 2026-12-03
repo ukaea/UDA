@@ -36,6 +36,7 @@ RefusalReason oidc_refusal_reason(AuthErrorCode code) noexcept
         case AuthErrorCode::ClaimPolicyFailed: return RefusalReason::OidcClaimPolicyFailed;
         case AuthErrorCode::DiscoveryFailed:   return RefusalReason::OidcDiscoveryFailed;
         case AuthErrorCode::JwksFetchFailed:   return RefusalReason::OidcJwksFetchFailed;
+        case AuthErrorCode::IdpUnreachable:    return RefusalReason::OidcIdpUnreachable;
         case AuthErrorCode::ConfigInvalid:     return RefusalReason::OidcConfigInvalid;
         case AuthErrorCode::TlsConfigInvalid:
         case AuthErrorCode::TlsHandshakeFailed:
@@ -57,6 +58,7 @@ const char* token_error_tag(AuthErrorCode code) noexcept
         case AuthErrorCode::ConfigInvalid:
         case AuthErrorCode::DiscoveryFailed:
         case AuthErrorCode::JwksFetchFailed:   return "config";
+        case AuthErrorCode::IdpUnreachable:    return "idp_unreachable";
         default:                               return "invalid";
     }
 }
@@ -81,15 +83,9 @@ struct Gate {
         result.error_code = error_code;
         result.message    = std::move(message);
 
-        RefusalRecord rec;
-        rec.stage           = stage;
-        rec.reason          = reason;
-        rec.uda_error_code  = error_code;
-        rec.message         = result.message;
-        rec.peer            = get_peer_info(INETD_SOCKET_FD);
-        rec.client_version  = client_block->version;
-        rec.client_username = client_block->uid;
-        rec.token_error     = token_error;
+        RefusalRecord rec = client_refusal(stage, reason, error_code, result.message,
+                                           client_block->version, client_block->uid);
+        rec.token_error = token_error;
         if (cfg != nullptr) {
             rec.oidc_issuer = cfg->issuer;
         }

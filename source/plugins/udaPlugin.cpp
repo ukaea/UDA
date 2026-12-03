@@ -20,7 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "authentication/claim_access.h"
-#include "authentication/jwt_validation.h"
+#include "authentication/claims.h"
 
 IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
 {
@@ -806,6 +806,13 @@ int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUG
     int id = findPluginIdByRequest(request.request, pluginlist);
     PLUGIN_DATA* plugin = &(pluginlist->plugin[id]);
     if (id >= 0 && plugin->idamPlugin != nullptr) {
+        // Never offer the child a newer interface than it is registered for, or than the caller was given
+        const int caller_version = old_plugin_interface->interfaceVersion >= 2 ? old_plugin_interface->interfaceVersion : 1;
+        const unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, caller_version);
+        if (version == 0) {
+            RAISE_PLUGIN_ERROR("The plugin's interface version is newer than this server supports");
+        }
+        idam_plugin_interface.interfaceVersion = version;
         err = plugin->idamPlugin(&idam_plugin_interface);    // Call the data reader
     } else {
         RAISE_PLUGIN_ERROR("Data Access is not available for this data request!");

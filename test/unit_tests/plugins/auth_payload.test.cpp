@@ -8,7 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <authentication/jwt_validation.h>
+#include <authentication/claims.h>
 #include <plugins/udaPlugin.h>
 
 using nlohmann::json;
@@ -115,4 +115,27 @@ TEST_CASE("a request without a verified token has no claims", "[auth_payload]")
     const Request v1(sample_claims(), 1);
     CHECK(authPayloadJSONString(&v1.pi) == nullptr);
     CHECK(authPayloadValue("sub", &v1.pi) == nullptr);
+}
+
+TEST_CASE("a plugin is called with the lower of its registered and the caller's interface version",
+          "[auth_payload]")
+{
+    // As the client/server protocol version is negotiated: a plugin registered as version 1
+    // gets version 1 and keeps working, and a nested call never gets more than its caller.
+    PLUGIN_DATA plugin = {};
+    plugin.interfaceVersion = 0; // unset registration
+    CHECK(udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 1);
+    plugin.interfaceVersion = 1;
+    CHECK(udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 1);
+    plugin.interfaceVersion = 2;
+    CHECK(udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 2);
+    CHECK(udaNegotiatePluginInterfaceVersion(&plugin, 1) == 1);
+    // A plugin that needs a newer interface than this server has is refused, not downgraded.
+    plugin.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION + 1;
+    CHECK(udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION) == 0);
+
+    // And a version-1 plugin is not handed the claims, even though the server filled them in.
+    plugin.interfaceVersion = 1;
+    const Request request(sample_claims(), udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION));
+    CHECK(authPayloadJSONString(&request.pi) == nullptr);
 }
