@@ -23,6 +23,7 @@ uda_plugin(
   DESCRIPTION "Service Discovery: list the details on all registered services"
   EXAMPLE "HELP::services()"
   LIBNAME help_plugin
+  INTERFACE_VERSION 2
   SOURCES help_plugin.cpp
   EXTRA_LINK_LIBS
     LibXml2::LibXml2

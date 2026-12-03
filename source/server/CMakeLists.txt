@@ -19,18 +19,20 @@ endif()
 set( SRC_FILES
   applyXML.cpp
   closeServerSockets.cpp
+  createPluginInterface.cpp
   createXDRStream.cpp
   getPluginAddress.cpp
   getServerEnvironment.cpp
   initPluginList.cpp
   landlock_config.cpp
   makeServerRequestBlock.cpp
+  pluginInterface.cpp
   serverGetData.cpp
   serverLegacyPlugin.cpp
   serverPlugin.cpp
   serverProcessing.cpp
+  serverParseServerSide.cpp
   serverStartup.cpp
-  serverSubsetData.cpp
   writer.cpp
 )
 
@@ -43,10 +45,12 @@ set( HEADER_FILES
   initPluginList.h
   landlock.h
   makeServerRequestBlock.h
+  pluginInterface.h
   serverGetData.h
   serverLegacyPlugin.h
   serverPlugin.h
   serverProcessing.h
+  serverParseServerSide.h
   serverStartup.h
   serverSubsetData.h
   sleepServer.h
@@ -57,6 +61,20 @@ set( HEADER_FILES
 
 ########################################################################################################################
 # Targets
+
+# Server-support: code shared by the server and the plugin support library (libuda_plugins), which uses it for
+# nested callPlugin() subsetting. It must depend only on clientserver/structures/logging, never on the server.
+add_library( server-support-objects OBJECT serverSubsetData.cpp serverSubsetData.h )
+
+# The same, built for the plugin support library: no legacy global-state entry points (UDA_COMMON_BUILD)
+add_library( server-support-common-objects OBJECT serverSubsetData.cpp serverSubsetData.h )
+target_compile_definitions( server-support-common-objects PRIVATE UDA_COMMON_BUILD )
+
+foreach( target server-support-objects server-support-common-objects )
+  target_include_directories( ${target} PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_CURRENT_SOURCE_DIR} )
+  target_compile_definitions( ${target} PRIVATE SERVERBUILD )
+  target_link_libraries( ${target} PRIVATE fmt::fmt Boost::boost LibXml2::LibXml2 )
+endforeach()
 
 add_library( server-objects OBJECT
   udaServer.cpp
@@ -72,6 +90,7 @@ target_link_libraries( server-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL
 
 add_library( fatserver-objects OBJECT
   fatServer.cpp
+  serverSubsetData.cpp
   ${SRC_FILES}
   ${HEADER_FILES}
 )
@@ -90,6 +109,7 @@ endif()
 
 set( SERVER_OBJ
   $<TARGET_OBJECTS:server-objects>
+  $<TARGET_OBJECTS:server-support-objects>
   $<TARGET_OBJECTS:clientserver-server-objects>
   $<TARGET_OBJECTS:logging-server-objects>
   $<TARGET_OBJECTS:structures-server-objects>
@@ -114,6 +134,8 @@ endif()
 # The object libraries compile the RPC/XDR code, so they need the same headers and -D__TIRPC__ as the archives.
 target_link_libraries( server-objects PRIVATE ${LINK_XDR} )
 target_link_libraries( fatserver-objects PRIVATE ${LINK_XDR} )
+target_link_libraries( server-support-objects PRIVATE ${LINK_XDR} )
+target_link_libraries( server-support-common-objects PRIVATE ${LINK_XDR} )
 
 set( LINK_MEMCACHED )
 if( TARGET LibMemcached::LibMemcached )

@@ -25,12 +25,23 @@ function( uda_plugin )
     find_package( dlfcn-win32 CONFIG REQUIRED )
   endif()
 
-  set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION )
+  # LINK_CLIENT: the plugin uses the UDA client API (e.g. to make downstream requests). Other plugins link only the
+  # plugin support library (libuda_plugins), and must report through the plugin interface.
+  # LEGACY_API: the plugin still uses the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...),
+  # which libuda_plugins_legacy provides until 3.0. Without it that API is not declared (UDA_NO_LEGACY_PLUGIN_API).
+  set( optionArgs LINK_CLIENT LEGACY_API )
+  set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION INTERFACE_VERSION )
   set( multiValueArgs SOURCES EXTRA_INCLUDE_DIRS EXTRA_LINK_DIRS EXTRA_LINK_LIBS EXTRA_DEFINITIONS EXTRA_INSTALL_FILES EXTRA_NAMES )
-  cmake_parse_arguments( PLUGIN "" "${oneValueArgs}" "${multiValueArgs}" "${ARGN}" )
+  cmake_parse_arguments( PLUGIN "${optionArgs}" "${oneValueArgs}" "${multiValueArgs}" "${ARGN}" )
 
   if( NOT PLUGIN_VERSION )
     set( PLUGIN_VERSION "0.0.0" )
+  endif()
+  # Maximum plugin interface version the plugin binary supports (version 2 adds host-owned logging). It is written
+  # into the generated registration config and given to the plugin's code as UDA_PLUGIN_REGISTERED_INTERFACE_VERSION,
+  # so the two cannot disagree.
+  if( NOT PLUGIN_INTERFACE_VERSION )
+    set( PLUGIN_INTERFACE_VERSION 1 )
   endif()
   if( "${PLUGIN_TYPE}" STREQUAL "" )
     set( PLUGIN_TYPE function )
@@ -64,12 +75,27 @@ function( uda_plugin )
   target_include_directories( ${PLUGIN_LIBNAME} PRIVATE ${CMAKE_SOURCE_DIR}/source )
   target_include_directories( ${PLUGIN_LIBNAME} SYSTEM PRIVATE /opt/local/include ${PLUGIN_EXTRA_INCLUDE_DIRS} )
 
-  target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE SERVERBUILD ${PLUGIN_EXTRA_DEFINITIONS} )
+  target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE SERVERBUILD
+    UDA_PLUGIN_REGISTERED_INTERFACE_VERSION=${PLUGIN_INTERFACE_VERSION} ${PLUGIN_EXTRA_DEFINITIONS} )
+  if( NOT PLUGIN_LEGACY_API )
+    target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE UDA_NO_LEGACY_PLUGIN_API )
+  endif()
   if( CMAKE_SIZEOF_VOID_P EQUAL 8 )
     target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE A64 )
   endif()
 
-  set( LIBRARIES client-shared plugins-shared OpenSSL::SSL OpenSSL::Crypto )
+  set( LIBRARIES plugins-shared OpenSSL::SSL OpenSSL::Crypto )
+  if( PLUGIN_LINK_CLIENT )
+    set( LIBRARIES client-shared ${LIBRARIES} )
+  endif()
+  if( PLUGIN_LEGACY_API )
+    if( NOT UDA_LEGACY_PLUGIN_API )
+      message( FATAL_ERROR "Plugin ${PLUGIN_NAME} uses LEGACY_API but UDA_LEGACY_PLUGIN_API is OFF" )
+    endif()
+    # First, so that the legacy names (addIdamError(), ...) bind here and not to the client library's own copies,
+    # which the server never reads
+    set( LIBRARIES plugins-legacy-shared ${LIBRARIES} )
+  endif()
   if( ENABLE_CAPNP )
     list( APPEND LIBRARIES serialisation-static )
   endif()
@@ -86,6 +112,15 @@ function( uda_plugin )
   endif()
   filter_lib_list( "${PLUGIN_EXTRA_LINK_LIBS}" FILTERED_LINK_LIBS debug optimized )
   target_link_libraries( ${PLUGIN_LIBNAME} PRIVATE ${LIBRARIES} ${FILTERED_LINK_LIBS} )
+
+  # Recorded for the plugin_link_guard test (test/CMakeLists.txt)
+  if( PLUGIN_LEGACY_API )
+    set_property( GLOBAL APPEND PROPERTY UDA_LEGACY_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
+  elseif( PLUGIN_LINK_CLIENT )
+    set_property( GLOBAL APPEND PROPERTY UDA_CLIENT_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
+  else()
+    set_property( GLOBAL APPEND PROPERTY UDA_STATELESS_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
+  endif()
 
   install(
     TARGETS ${PLUGIN_LIBNAME}
@@ -118,7 +153,7 @@ function( uda_plugin )
   set( _CONF "" )
   foreach( _NAME IN ITEMS ${PLUGIN_NAME} ${PLUGIN_EXTRA_NAMES} )
     string( APPEND _CONF "${_NAME}, ${PLUGIN_TYPE}, ${PLUGIN_ENTRY_FUNC}, lib${PLUGIN_LIBNAME}.${EXT_NAME}, "
-      "${PLUGIN_EXTENSION}, 1, 1, 1, ${PLUGIN_DESCRIPTION}, ${PLUGIN_EXAMPLE}\n" )
+      "${PLUGIN_EXTENSION}, ${PLUGIN_INTERFACE_VERSION}, 1, 1, ${PLUGIN_DESCRIPTION}, ${PLUGIN_EXAMPLE}\n" )
   endforeach()
   file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf" "${_CONF}" )
   file( APPEND "${CMAKE_CURRENT_BINARY_DIR}/../udaPlugins.conf" "${_CONF}" )

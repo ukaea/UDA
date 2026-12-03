@@ -18,4 +18,23 @@
 #  define LIBRARY_API
 #endif
 
+// The library-global error stack and logger (addIdamError(), UDA_LOG, ...) and the helper forms that report through
+// them (makeRequestData(), printDataBlock(), ...) are declared only where code can use them: not in the plugin
+// support library (UDA_COMMON_BUILD), which has no such state, nor in plugins that have opted out of the deprecated
+// plugin API (UDA_NO_LEGACY_PLUGIN_API).
+#if defined(UDA_COMMON_BUILD) || defined(UDA_NO_LEGACY_PLUGIN_API)
+#  define UDA_NO_GLOBAL_DIAGNOSTICS
+#endif
+
+// Marks the deprecated plugin API (provided to plugins by libuda_plugins_legacy, to be removed in 3.0). Only active
+// when compiling a plugin (UDA_PLUGIN_BUILD, set by pkg-config's uda-plugins), so the client and server, which still
+// use these functions themselves, are not warned.
+#if defined(UDA_PLUGIN_BUILD) && (defined(__GNUC__) || defined(__clang__))
+#  define UDA_PLUGIN_DEPRECATED(MSG) __attribute__((deprecated(MSG)))
+#elif defined(UDA_PLUGIN_BUILD) && defined(_MSC_VER)
+#  define UDA_PLUGIN_DEPRECATED(MSG) __declspec(deprecated(MSG))
+#else
+#  define UDA_PLUGIN_DEPRECATED(MSG)
+#endif
+
 #endif // UDA_CLIENTSERVER_EXPORT_H

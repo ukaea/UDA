@@ -2,6 +2,7 @@
 layout: default
 title: Creating a UDA plugin
 nav_order: 8
+has_children: true
 ---
 
 ## UDA plugin
@@ -66,13 +67,169 @@ int arg1;
 bool found = FIND_INT_VALUE(nvl, arg1);
 ```
 
-If the function argument is required you can use another helper macro which will set an error message
-and return from the function with a non-zero value, if the argument is not found:
+If the function argument is required you can use another helper macro which will record an error on the plugin
+interface and return from the function with a non-zero value, if the argument is not found. The last argument names
+the lookup function (`Int` for `findIntValue()`, `String` for `findStringValue()`, ...):
 
 ```c
 int arg1;
-FIND_REQUIRED_INT_VALUE(nvl, arg1);
+UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, nvl, arg1, Int);
+
+double* values = NULL;
+size_t nvalues = 0;     // set to the array length
+UDA_PLUGIN_FIND_REQUIRED_ARRAY(plugin_interface, nvl, values, Double);
 ```
+
+## Reporting errors
+
+Errors must be recorded on the `IDAM_PLUGIN_INTERFACE` passed to the plugin: the server collects
+`plugin_interface->error_stack` after the call and returns it to the client. Do not use `addIdamError()` /
+`concatUdaError()` for this. They record into library-global state, and each UDA library (and on macOS and
+Windows, each loaded copy of it) has its own, so the server may never see those errors.
+
+```c
+// Record an error, log it and return the code from the current function
+UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, 1234, "Unable to open file");
+UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Something failed");            // code 999
+UDA_PLUGIN_RAISE_ERROR_F(plugin_interface, "Bad value: %d", value);      // formatted, code 999
+
+// Record without returning
+UDA_PLUGIN_ADD_ERROR(plugin_interface, code, "message");
+UDA_PLUGIN_ADD_SYS_ERROR(plugin_interface, errno, "");                   // appends strerror(errno)
+```
+
+Records are kept in insertion order (at most `UDA_MAX_ERRORS`). The first record is treated as the root cause and
+becomes the error code and message the client sees. If a plugin returns non-zero without recording anything, the
+server still reports the failure with the returned code and a generic message.
+
+The older `RAISE_PLUGIN_ERROR` / `FIND_REQUIRED_*` macros, `addIdamError()` and `UDA_LOG` are deprecated: see
+[The deprecated plugin API](#the-deprecated-plugin-api).
+
+A plugin that makes its own UDA client request should read the downstream failure through the client API (for
+example `getUdaServerErrorStack()`) and append the relevant records to its interface with `udaAppendErrorStack()`.
+
+## Using the shared helpers
+
+Shared helpers that can fail or trace take a diagnostics context rather than recording into global state. Pass
+`udaPluginDiagnostics(plugin_interface)`, which records their errors on the interface's error stack and sends their
+traces to the server's log:
+
+```c
+UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+udaExpandEnvironmentVariables(&diag, path);
+err = udaMakeRequestData(&diag, &request, *plugin_interface->pluginList, plugin_interface->environment);
+udaPrintDataBlock(&diag, *plugin_interface->data_block);
+```
+
+The context points into `plugin_interface`, so only use it during the current call. The older forms of these
+helpers (`expand_environment_variables()`, `makeRequestData()`, `name_value_pairs()`, `printDataBlock()`,
+`printAction()`, `serverSubsetData()`, ...) are deprecated (see [The deprecated plugin API](#the-deprecated-plugin-api)).
+
+Helpers that cannot fail (data block initialisation, string utilities, user defined type registration, the malloc
+log) are unchanged.
+
+## Linking
+
+Plugins built with the `uda_plugin()` CMake macro link only `libuda_plugins`, which includes the shared helpers
+above. It has no error stack or logger of its own and does not link the UDA client or server, so plugins report only
+through the plugin interface.
+
+A plugin that uses the UDA client API itself (for example to make downstream requests) opts in with `LINK_CLIENT`:
+
+```cmake
+uda_plugin(
+  LINK_CLIENT
+  NAME MYPLUGIN
+  ...
+)
+```
+
+It must still report through its interface: errors recorded through the client library go to the client's error
+stack, which the server never reads. The `plugin_link_guard` test checks that the built-in plugins follow these rules.
+
+Plugins built outside the UDA tree use pkg-config: `pkg-config --cflags --libs uda-plugins` gives `libuda_plugins`
+(and, until 3.0, `libuda_plugins_legacy`: see below), and a plugin that uses the client API adds `uda-client`
+(`pkg-config --cflags --libs uda-plugins uda-client`). Plugins must not link `libuda_server`.
+
+## The deprecated plugin API
+
+Plugins written before plugin interface version 2 report through library-global state: `RAISE_PLUGIN_ERROR*`,
+`FIND_REQUIRED_*`, `addIdamError()`, `concatUdaError()`, `UDA_LOG` and the helper forms `makeRequestData()`,
+`printDataBlock()` and so on. `libuda_plugins` no longer has that state, so a separate library,
+`libuda_plugins_legacy`, provides it until 3.0. The server collects its errors after each call to the plugin and
+writes its log messages to the server's log, so these plugins keep working and their errors still reach the client.
+
+| Release | pkg-config `uda-plugins` | `uda_plugin()` (in-tree) | Compiler warnings |
+|---|---|---|---|
+| This release | links `libuda_plugins_legacy` | only with `LEGACY_API` | yes, through pkg-config's `-DUDA_PLUGIN_BUILD` |
+| The following 2.x release | only through a separate `uda-plugins-legacy` | only with `LEGACY_API` | yes |
+| 3.0 | removed | removed | |
+
+Building with pkg-config's flags marks each use of the deprecated API with a compiler warning naming its
+replacement. To check that a plugin no longer uses any of it, define `UDA_NO_LEGACY_PLUGIN_API`: the deprecated names
+are then not declared at all (in-tree plugins are built this way unless they use `LEGACY_API`).
+
+| Deprecated | Replacement |
+|---|---|
+| `RAISE_PLUGIN_ERROR(msg)` | `UDA_PLUGIN_RAISE_ERROR(plugin_interface, msg)` |
+| `RAISE_PLUGIN_ERROR_F(msg, fmt, ...)` | `UDA_PLUGIN_RAISE_ERROR_F(plugin_interface, fmt, ...)` |
+| `RAISE_PLUGIN_ERROR_AND_EXIT(msg, plugin_interface)` | `UDA_PLUGIN_RAISE_ERROR(plugin_interface, msg)` |
+| `RAISE_PLUGIN_ERROR_EX(msg, code)` | `code;` then `UDA_PLUGIN_RAISE_ERROR(plugin_interface, msg)` |
+| `FIND_REQUIRED_<TYPE>_VALUE(nvl, var)` | `UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, nvl, var, <Type>)` |
+| `FIND_REQUIRED_<TYPE>_ARRAY(nvl, var)` | `UDA_PLUGIN_FIND_REQUIRED_ARRAY(plugin_interface, nvl, var, <Type>)` |
+| `addIdamError(type, location, code, msg)` | `udaPluginAddError(plugin_interface, type, location, code, msg)` |
+| `concatUdaError(&plugin_interface->error_stack)` | not needed: record on the interface directly |
+| `UDA_THROW_ERROR(code, msg)` | `UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, code, msg)` |
+| `UDA_LOG(level, fmt, ...)` | `UDA_PLUGIN_LOG(plugin_interface, level, fmt, ...)` |
+| `makeRequestData(...)`, `printDataBlock(...)`, ... | `udaMakeRequestData(&diag, ...)`, `udaPrintDataBlock(&diag, ...)`, ... with `diag = udaPluginDiagnostics(plugin_interface)` |
+| `check_allowed_path(path)` | `udaCheckAllowedPath(plugin_interface, path)` |
+| `open_downloadable_file(path, &file)` | `udaOpenDownloadableFile(plugin_interface, path, &file)` |
+
+Differences from earlier releases:
+
+- `concatUdaError()` moves the records onto the given stack instead of copying them, so they are not reported twice.
+- `udaSetLogLevel()`, `udaSetLogFile()` and the other logger set-up functions do nothing: the server owns its log.
+- `check_allowed_path()` and `open_downloadable_file()` live in `libuda_plugins`, not the legacy library, and do not
+  report why a path was refused (the client gets the return code with a generic message).
+
+On Windows the legacy library must be linked explicitly (`uda_plugins_legacy.lib`), as UDA provides no pkg-config
+metadata there.
+
+## Calling other plugins
+
+Use `udaCallPlugin(plugin_interface, "OTHER::function(args)")` (or `CALL_PLUGIN`). The child runs with an empty
+error stack and the parent's logging, and its error records are appended to the parent's before any context the
+parent adds. A child failure is returned before any subsetting in the request (e.g. `[0:10]`) is applied.
+
+## Logging
+
+Log through the interface so diagnostics go to the server's configured log files at the server's configured
+level, and never to stdout/stderr (which may be the client connection under xinetd):
+
+```c
+UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Reading %s\n", path);
+```
+
+The level check happens before formatting, so disabled debug logging costs little. The server writes each message
+in the same layout as its own log lines (time, source file and line), prefixed with the plugin's name. Under a host
+that only provides interface version 1 plugin logging is a no-op.
+
+## Interface versions
+
+`interfaceVersion` on the interface is the version the server is offering this plugin: the lower of the version the
+plugin is registered for (the sixth field of its configuration line, see below) and the highest version the server supports
+(`UDA_PLUGIN_INTERFACE_VERSION`). Version 2 adds the host logging fields (`log_function`, `log_context`,
+`log_level`). Only read those when `interfaceVersion >= 2`. A plugin should reject versions newer than it
+understands:
+
+```c
+// THISPLUGIN_MAX_INTERFACE_VERSION is defined in the plugin's header as UDA_PLUGIN_REGISTERED_INTERFACE_VERSION
+if (plugin_interface->interfaceVersion > THISPLUGIN_MAX_INTERFACE_VERSION) {
+    UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Plugin Interface Version Unknown to this plugin");
+}
+```
+
+The server refuses to call a plugin whose registration asks for a newer version than it supports.
 
 ## Returning data from a plugin
 
@@ -84,7 +241,7 @@ The UDA server has a plugin configuration file that specifies how to load and us
 the plugins available to the server. The plugin configuration file is a comman separated
 text file with each line defined as:
 
-`NAME, TYPE, ENTRY_FUNC, LIBRARY, *, 1, 1, 1, DESC`
+`NAME, TYPE, ENTRY_FUNC, LIBRARY, *, INTERFACE_VERSION, 1, 1, DESC`
 
 Where:
 
@@ -92,16 +249,21 @@ Where:
 - `TYPE`: the type of the plugin — should be `function` for the plugins defined here.
 - `ENTRY_FUNC`: the name of the plugin entry function.
 - `LIBRARY`: the file name of the compile shared library, including extension.
+- `INTERFACE_VERSION`: the highest plugin interface version the plugin binary supports (1 if empty), so deploy
+  configuration files and rebuilt plugins together. When building with the `uda_plugin()` CMake macro, set it with
+  the `INTERFACE_VERSION` argument (default 1): the same value is written to the configuration file and given to the
+  plugin's code as `UDA_PLUGIN_REGISTERED_INTERFACE_VERSION`, so the two always agree. A plugin built another way
+  must keep its configuration line in step with the version its code checks for.
 - `DESC`: a short description of the plugin which is used by UDA when listing the plugins available. 
 
 Note:
 
-The other elements (`*, 1, 1, 1`) are not applicable to the `function` type plugins are should always be set
-to these values.
+The other elements (`*`, and the two `1`s after the interface version) are not applicable to the `function` type
+plugins and should always be set to these values.
 
 For example:
 
-`HELP, function, helpPlugin, libhelp_plugin.dylib, *, 1, 1, 1, Service Discovery: list the details on all registered services, HELP::services()`
+`HELP, function, helpPlugin, libhelp_plugin.dylib, *, 2, 1, 1, Service Discovery: list the details on all registered services, HELP::services()`
 
 ## Copying the template plugin
 

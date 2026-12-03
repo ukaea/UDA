@@ -18,11 +18,13 @@ endif()
 include( plugins )
 
 uda_plugin(
+  LINK_CLIENT
   NAME UDA
   ENTRY_FUNC UDAPlugin
   DESCRIPTION "forward on requests to the UDA client"
   EXAMPLE "UDA::get(host=idam0, port=56565, signal=ip, source=12345)"
   LIBNAME uda_plugin
+  INTERFACE_VERSION 2
   SOURCES uda_plugin.cpp
   EXTRA_INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/client

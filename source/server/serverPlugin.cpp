@@ -2,8 +2,10 @@
 * Identify the correct UDA Data Server Plugin
 *---------------------------------------------------------------------------------------------------------------------*/
 #include "serverPlugin.h"
+#include "pluginInterface.h"
 
 #include <cstdlib>
+#include <memory>
 #include <cerrno>
 #include <dlfcn.h>
 #include <cstring>
@@ -44,16 +46,21 @@ void allocPluginList(int count, PLUGINLIST* plugin_list)
 void resetPlugins(const PLUGINLIST* plugin_list)
 {
     REQUEST_DATA request_block;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
-    idam_plugin_interface.interfaceVersion = 1;
-    idam_plugin_interface.housekeeping = 1;            // Force a full reset
-    idam_plugin_interface.request_data = &request_block;
+    auto idam_plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
     for (int i = 0; i < plugin_list->count; i++) {
-        if (plugin_list->plugin[i].pluginHandle != nullptr) {
-            plugin_list->plugin[i].idamPlugin(&idam_plugin_interface);        // Call the housekeeping method
+        const PLUGIN_DATA* plugin = &plugin_list->plugin[i];
+        // Only plugins that are loaded and that udaInvokePlugin() will accept, so a reset records no errors
+        bool callable = plugin->pluginHandle != nullptr && plugin->idamPlugin != nullptr
+                        && udaNegotiatePluginInterfaceVersion(plugin, UDA_PLUGIN_INTERFACE_VERSION) != 0;
+        if (callable) {
+            udaInitHostPluginInterface(idam_plugin_interface.get());
+            idam_plugin_interface->housekeeping = 1;            // Force a full reset
+            idam_plugin_interface->request_data = &request_block;
+            idam_plugin_interface->pluginList = plugin_list;
+            udaInvokePlugin(idam_plugin_interface.get(), plugin);   // Call the housekeeping method
         }
     }
 }
@@ -406,19 +413,13 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "Creating plugin interface\n");
 
-    // Check the Interface Compliance
-
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
-        UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
-    }
-
     USERDEFINEDTYPELIST userdefinedtypelist;
     initUserDefinedTypeList(&userdefinedtypelist);
 
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = client_block;
@@ -431,7 +432,6 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
     idam_plugin_interface.pluginList = plugin_list;
     idam_plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     idam_plugin_interface.logmalloclist = &logmalloclist;
-    idam_plugin_interface.error_stack.nerrors = 0;
 
     // Redirect Output to temporary file if no file handles passed
 
@@ -444,7 +444,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "entering the provenance plugin\n");
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     UDA_LOG(UDA_LOG_DEBUG, "returned from the provenance plugin\n");
 
@@ -548,12 +548,6 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     int err, rc;
     IDAM_PLUGIN_INTERFACE idam_plugin_interface;
 
-    // Check the Interface Compliance
-
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
-        UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
-    }
-
     DATA_BLOCK data_block;
     initDataBlock(&data_block);
     data_block.signal_rec = signal_rec;
@@ -564,7 +558,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;
@@ -577,7 +571,6 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     idam_plugin_interface.pluginList = plugin_list;
     idam_plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     idam_plugin_interface.logmalloclist = &logmalloclist;
-    idam_plugin_interface.error_stack.nerrors = 0;
 
     // Redirect Output to temporary file if no file handles passed
 
@@ -588,7 +581,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
 
     // Call the plugin (Error handling is managed within)
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     // Reset Redirected Output
 

@@ -311,7 +311,7 @@ typedef struct UdaError {
 typedef struct UdaErrorStack {
     unsigned int nerrors;           // Number of Errors
     UDA_ERROR idamerror[UDA_MAX_ERRORS];           // Array of Errors
-} UDA_ERROR_STACK;
+} UDA_ERROR_STACK;      // Tens of kB, as is any struct holding one (e.g. IDAM_PLUGIN_INTERFACE): prefer the heap
 
 typedef struct ServerBlock {
     int version;

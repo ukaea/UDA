@@ -209,7 +209,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                             }
                             break;
 
-                        case 5:    // Minimum Plugin Interface Version
+                        case 5:    // Maximum Plugin Interface Version supported by the plugin (default 1)
                             if (strlen(next) > 0) {
                                 plugin_list->plugin[plugin_list->count].interfaceVersion = (unsigned short)atoi(next);
                             }
@@ -274,6 +274,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                 plugin_list->plugin[plugin_list->count].request = REQUEST_READ_START + offset++;
                 plugin_list->plugin[plugin_list->count].pluginHandle = nullptr;            // Library handle: Not opened
                 plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_NOT_OPERATIONAL;  // Not yet available
+                rc = 0;    // A failure loading the previous entry must not mark this one as not operational
 
                 // Internal Serverside function ?
 

@@ -1,4 +1,5 @@
 #include "serverGetData.h"
+#include "pluginInterface.h"
 
 #include <cerrno>
 #if defined(__GNUC__)
@@ -15,10 +16,12 @@
 #include <structures/struct.h>
 
 #include "applyXML.h"
+#include "getPluginAddress.h"
 #include "getServerEnvironment.h"
 #include "makeServerRequestBlock.h"
 #include "serverPlugin.h"
 #include "serverSubsetData.h"
+#include "serverParseServerSide.h"
 
 static int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
 static int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
@@ -1072,7 +1075,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
-        idam_plugin_interface.interfaceVersion = 1;
+        udaInitHostPluginInterface(&idam_plugin_interface);
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;
@@ -1088,7 +1091,6 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
         idam_plugin_interface.pluginList = pluginlist;
         idam_plugin_interface.userdefinedtypelist = userdefinedtypelist;
         idam_plugin_interface.logmalloclist = logmalloclist;
-        idam_plugin_interface.error_stack.nerrors = 0;
 
         int plugin_id;
 
@@ -1115,10 +1117,15 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
                 UDA_THROW_ERROR(999, "Access to this data class is not available.");
             }
 #endif
-            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL &&
-                pluginlist->plugin[id].status == UDA_PLUGIN_OPERATIONAL &&
-                pluginlist->plugin[id].pluginHandle != nullptr &&
-                pluginlist->plugin[id].idamPlugin != nullptr) {
+            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL) {
+
+                // A registered plugin whose library or entry point failed to load (e.g. blocked by Landlock) must be
+                // reported: falling through would send the client an empty data block as a success.
+                if (pluginlist->plugin[id].status != UDA_PLUGIN_OPERATIONAL ||
+                    pluginlist->plugin[id].idamPlugin == nullptr) {
+                    UDA_LOG(UDA_LOG_ERROR, "%s\n", pluginLoadFailure(&pluginlist->plugin[id], true).c_str());
+                    UDA_THROW_ERROR(999, pluginLoadFailure(&pluginlist->plugin[id], false).c_str());
+                }
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
 
@@ -1132,12 +1139,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 #endif
 
                 // Call the plugin
-                int err = pluginlist->plugin[id].idamPlugin(&idam_plugin_interface);
-                for (unsigned int i = 0; i < idam_plugin_interface.error_stack.nerrors; ++i) {
-                    auto error = &idam_plugin_interface.error_stack.idamerror[i];
-                    addIdamError(error->type, error->location, error->code, error->msg);
-                }
-                freeIdamErrorStack(&idam_plugin_interface.error_stack);
+                int err = udaInvokePlugin(&idam_plugin_interface, &pluginlist->plugin[id]);
 
 #ifndef FATCLIENT
                 // Reset Redirected Output

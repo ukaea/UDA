@@ -17,6 +17,7 @@ uda_plugin(
   DESCRIPTION "data reader to access files as a block of bytes without interpretation"
   EXAMPLE "BYTES::read()"
   LIBNAME bytes_plugin
+  INTERFACE_VERSION 2
   SOURCES bytesPlugin.cpp readBytesNonOptimally.cpp md5Sum.cpp
   EXTRA_LINK_LIBS
     LibXml2::LibXml2

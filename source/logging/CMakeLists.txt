@@ -17,9 +17,9 @@ find_package( Boost REQUIRED )
 # Sources
 
 if( "${LOGGING_BACKEND}" STREQUAL "FILE" )
-  set( SRC_FILES fileLogging.cpp )
+  set( SRC_FILES fileLogging.cpp logLine.cpp )
 elseif( "${LOGGING_BACKEND}" STREQUAL "SYSLOG" )
-  set( SRC_FILES sysLogging.cpp )
+  set( SRC_FILES sysLogging.cpp logLine.cpp )
 else()
   message( FATAL_ERROR "Unknown logging backend ${LOGGING_BACKEND}" )
 endif()

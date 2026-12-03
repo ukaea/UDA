@@ -6,6 +6,7 @@
 #include <clientserver/udaStructs.h>
 #include <logging/logging.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaDiagnostics.h>
 #include <plugins/pluginStructs.h>
 #include <clientserver/export.h>
 #include "clientserver/udaTypes.h"
@@ -30,12 +31,64 @@ extern "C" {
 
 typedef void (* ADDIDAMERRORFUNP)(UDA_ERROR_STACK*, int, char*, int, char*);   // Write to the Error Log
 
+#if defined(__GNUC__) || defined(__clang__)
+#  define UDA_PLUGIN_PRINTF_FORMAT(FMT_INDEX, ARGS_INDEX) __attribute__((format(printf, FMT_INDEX, ARGS_INDEX)))
+#else
+#  define UDA_PLUGIN_PRINTF_FORMAT(FMT_INDEX, ARGS_INDEX)
+#endif
+
 // Prototypes
 
+/**
+ * Call another plugin from within a plugin.
+ *
+ * The child runs with an empty error stack and the parent's logging context. Child error records are appended,
+ * in order, to the parent's error_stack (the parent interface object is the host's and is written to even though
+ * the pointer is declared const, as the child already writes to the parent's data_block). A child failure is
+ * returned before any subsetting is attempted.
+ */
 LIBRARY_API int callPlugin(const PLUGINLIST* pluginlist, const char* request, const IDAM_PLUGIN_INTERFACE* old_plugin_interface);
 
-IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request);
-void udaFreePluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
+/**
+ * Writable form of callPlugin(), preferred for new code.
+ */
+LIBRARY_API int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* request);
+
+//--------------------------------------------------------------------------------------------------------------------
+// Error reporting through the plugin interface
+//
+// These write directly to plugin_interface->error_stack, which is how errors reach the server. They never touch
+// library-global error state, so they work regardless of which UDA library instance a plugin is bound to.
+
+/**
+ * Append an error record to the interface's error stack.
+ * @return 0 on success, nonzero if the record could not be stored (logging and return codes should not depend on it)
+ */
+LIBRARY_API int udaPluginAddError(IDAM_PLUGIN_INTERFACE* plugin_interface, int type, const char* location, int code,
+                                  const char* msg);
+LIBRARY_API int udaPluginAddErrorF(IDAM_PLUGIN_INTERFACE* plugin_interface, int type, const char* location, int code,
+                                   const char* fmt, ...) UDA_PLUGIN_PRINTF_FORMAT(5, 6);
+
+//--------------------------------------------------------------------------------------------------------------------
+// Logging through the plugin interface
+//
+// With interface version >= 2 and a host log_function, diagnostics go to the host's configured sinks (never to the
+// protocol streams), where they are written in the same layout as the host's own log lines. Under an older host
+// plugin logging is a no-op.
+
+LIBRARY_API bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level);
+LIBRARY_API void udaPluginLog(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level, const char* file, int line,
+                              const char* fmt, ...) UDA_PLUGIN_PRINTF_FORMAT(5, 6);
+
+/**
+ * A diagnostics context for the shared helpers that take one (udaMakeRequestData(), udaExpandEnvironmentVariables(),
+ * udaServerSubsetData(), udaPrintDataBlock(), ...): their errors are recorded on plugin_interface->error_stack and
+ * their traces go to the host's log. The context points into plugin_interface, so use it only during this call.
+ */
+LIBRARY_API UDA_DIAGNOSTICS udaPluginDiagnostics(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+// udaCreatePluginInterface() / udaFreePluginInterface() create a full host environment (server environment and
+// plugin list) and so are host functions: they are declared in server/pluginInterface.h and live in the server.
 
 LIBRARY_API int findPluginIdByRequest(int request, const PLUGINLIST* plugin_list);
 LIBRARY_API int findPluginIdByFormat(const char* format, const PLUGINLIST* plugin_list);
@@ -100,6 +153,60 @@ LIBRARY_API unsigned int bitEncodeSemanticVersionNumber(const char* version);
 #define CONCAT(X, Y) CONCAT_(X, Y)
 #define UNIQUE_VAR(NAME) __func__##NAME##__
 
+// Log through the host (see udaPluginLog()). The level is checked before the message is formatted.
+#define UDA_PLUGIN_LOG(PLUGIN_INTERFACE, LEVEL, FMT, ...) \
+do { if (udaPluginLogEnabled(PLUGIN_INTERFACE, LEVEL)) { \
+    udaPluginLog(PLUGIN_INTERFACE, LEVEL, __FILE__, __LINE__, FMT, ##__VA_ARGS__); \
+} } while (0)
+
+#define UDA_PLUGIN_ADD_ERROR(PLUGIN_INTERFACE, CODE, MSG) \
+    udaPluginAddError(PLUGIN_INTERFACE, UDA_CODE_ERROR_TYPE, __func__, CODE, MSG)
+
+#define UDA_PLUGIN_ADD_SYS_ERROR(PLUGIN_INTERFACE, ERRNO, MSG) \
+    udaPluginAddError(PLUGIN_INTERFACE, UDA_SYSTEM_ERROR_TYPE, __func__, ERRNO, MSG)
+
+// Log, record and return CODE from the current function
+#define UDA_PLUGIN_RAISE_ERROR_CODE(PLUGIN_INTERFACE, CODE, MSG) \
+do { int uda_plugin_err_ = (CODE); \
+    const char* uda_plugin_msg_ = (MSG); \
+    UDA_PLUGIN_LOG(PLUGIN_INTERFACE, UDA_LOG_ERROR, "%s\n", uda_plugin_msg_); \
+    udaPluginAddError(PLUGIN_INTERFACE, UDA_CODE_ERROR_TYPE, __func__, uda_plugin_err_, uda_plugin_msg_); \
+    return uda_plugin_err_; } while (0)
+
+#define UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, MSG) UDA_PLUGIN_RAISE_ERROR_CODE(PLUGIN_INTERFACE, 999, MSG)
+
+#define UDA_PLUGIN_RAISE_ERROR_F(PLUGIN_INTERFACE, FMT, ...) \
+do { char uda_plugin_fmsg_[STRING_LENGTH]; \
+    snprintf(uda_plugin_fmsg_, STRING_LENGTH, FMT, ##__VA_ARGS__); \
+    UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, uda_plugin_fmsg_); } while (0)
+
+// Look up a required argument, raising an error from the current function if it is not given. TYPE names the
+// lookup function: String, Int, LongInt, UnsignedLong, Short, Char or Float for find<TYPE>Value(), and Int, Float or
+// Double for find<TYPE>Array(), which also sets n<VARIABLE> to the array length. For example:
+//
+//     const char* path = nullptr;
+//     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, path, String);
+#define UDA_PLUGIN_FIND_REQUIRED_VALUE(PLUGIN_INTERFACE, NAME_VALUE_LIST, VARIABLE, TYPE) \
+do { if (!find##TYPE##Value(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))) { \
+    UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, "Required argument '" QUOTE(VARIABLE) "' not given"); \
+} } while (0)
+
+#define UDA_PLUGIN_FIND_REQUIRED_ARRAY(PLUGIN_INTERFACE, NAME_VALUE_LIST, VARIABLE, TYPE) \
+do { if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(VARIABLE))) { \
+    UDA_PLUGIN_RAISE_ERROR(PLUGIN_INTERFACE, "Required argument '" QUOTE(VARIABLE) "' not given"); \
+} } while (0)
+
+//--------------------------------------------------------------------------------------------------------------------
+// Deprecated error macros, kept for existing plugins until 3.0: new code should use the UDA_PLUGIN_* macros above.
+//
+// They don't name the plugin interface, so they record into library-global error state. For a plugin that links
+// libuda_plugins_legacy (pkg-config uda-plugins, or uda_plugin(LEGACY_API ...)), the server collects that state after
+// each call; otherwise they are not declared (UDA_NO_LEGACY_PLUGIN_API).
+//
+// Each is a plain { } block, as it always has been, so existing uses with or without a trailing semicolon compile.
+
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
+
 #define RAISE_PLUGIN_ERROR_AND_EXIT(MSG, plugin_interface_ptr) \
 { int UNIQUE_VAR(err) = 999; \
 UDA_LOG(UDA_LOG_ERROR, "%s\n", MSG); \
@@ -115,23 +222,23 @@ return UNIQUE_VAR(err); }
 
 #define RAISE_PLUGIN_ERROR_F(MSG, FMT, ...) \
 { int UNIQUE_VAR(err) = 999; \
-UDA_LOG(UDA_LOG_ERROR, "%s\n", FMT, __VA_ARGS__); \
+UDA_LOG(UDA_LOG_ERROR, FMT, __VA_ARGS__); \
 addIdamError(UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), MSG); \
 return UNIQUE_VAR(err); }
 
 #define RAISE_PLUGIN_ERROR_AND_EXIT_F(plugin_interface_ptr, MSG, FMT, ...) \
 { int UNIQUE_VAR(err) = 999; \
-UDA_LOG(UDA_LOG_ERROR, "%s\n", FMT, __VA_ARGS__); \
+UDA_LOG(UDA_LOG_ERROR, FMT, __VA_ARGS__); \
 addIdamError(UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), MSG); \
 concatUdaError(&plugin_interface_ptr->error_stack); \
 return UNIQUE_VAR(err); }
 
 #define RAISE_PLUGIN_ERROR_EX(MSG, CODE) \
-int UNIQUE_VAR(err) = 999; \
+{ int UNIQUE_VAR(err) = 999; \
 UDA_LOG(UDA_LOG_ERROR, "%s", MSG); \
 addIdamError(UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), MSG); \
 CODE; \
-return UNIQUE_VAR(err);
+return UNIQUE_VAR(err); }
 
 #define FIND_REQUIRED_VALUE(NAME_VALUE_LIST, VARIABLE, TYPE) \
 if (!find##TYPE##Value(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))) { \
@@ -155,6 +262,8 @@ if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(
 #define FIND_REQUIRED_FLOAT_ARRAY(NAME_VALUE_LIST, VARIABLE)    FIND_REQUIRED_ARRAY(NAME_VALUE_LIST, VARIABLE, Float)
 #define FIND_REQUIRED_DOUBLE_ARRAY(NAME_VALUE_LIST, VARIABLE)    FIND_REQUIRED_ARRAY(NAME_VALUE_LIST, VARIABLE, Double)
 
+#endif // UDA_NO_GLOBAL_DIAGNOSTICS
+
 #define FIND_INT_VALUE(NAME_VALUE_LIST, VARIABLE)       findIntValue(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))
 #define FIND_LONG_VALUE(NAME_VALUE_LIST, VARIABLE)       findLongIntValue(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))
 #define FIND_UNSIGNED_LONG_VALUE(NAME_VALUE_LIST, VARIABLE)       findUnsignedLongValue(&NAME_VALUE_LIST, &VARIABLE, QUOTE(VARIABLE))
@@ -167,13 +276,17 @@ if (!find##TYPE##Array(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(
 #define FIND_FLOAT_ARRAY(NAME_VALUE_LIST, VARIABLE)     findFloatArray(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(VARIABLE))
 #define FIND_DOUBLE_ARRAY(NAME_VALUE_LIST, VARIABLE)     findDoubleArray(&NAME_VALUE_LIST, &VARIABLE, CONCAT(&n, VARIABLE), QUOTE(VARIABLE))
 
+// Call another plugin; on failure the child's error records are kept and a context record is added after them
 #define CALL_PLUGIN(PLUGIN_INTERFACE, FMT, ...) \
 { char UNIQUE_VAR(request)[1024]; \
 snprintf(UNIQUE_VAR(request), 1024, FMT, __VA_ARGS__); \
 UNIQUE_VAR(request)[1023] = '\0'; \
-int UNIQUE_VAR(err) = callPlugin(PLUGIN_INTERFACE->pluginList, UNIQUE_VAR(request), PLUGIN_INTERFACE); \
+int UNIQUE_VAR(err) = udaCallPlugin(PLUGIN_INTERFACE, UNIQUE_VAR(request)); \
 if (UNIQUE_VAR(err)) { \
-    RAISE_PLUGIN_ERROR("Plugin call failed"); \
+    UDA_PLUGIN_LOG(PLUGIN_INTERFACE, UDA_LOG_ERROR, "Plugin call failed: %s\n", UNIQUE_VAR(request)); \
+    udaPluginAddErrorF(PLUGIN_INTERFACE, UDA_CODE_ERROR_TYPE, __func__, UNIQUE_VAR(err), \
+                       "Plugin call failed: %s", UNIQUE_VAR(request)); \
+    return UNIQUE_VAR(err); \
 } }
 
 #ifdef __cplusplus

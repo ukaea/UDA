@@ -1,3 +1,4 @@
+#include <server/pluginInterface.h>
 #include "get_data.hpp"
 
 #include <cstring>
@@ -1039,7 +1040,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         initDataBlock(data_block);
 
         auto plugin_list = plugins_.as_plugin_list();
-        plugin_interface.interfaceVersion = 1;
+        udaInitHostPluginInterface(&plugin_interface);
         plugin_interface.pluginVersion = 0;
         plugin_interface.sqlConnectionType = 0;
         plugin_interface.data_block = data_block;
@@ -1055,7 +1056,6 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         plugin_interface.pluginList = &plugin_list;
         plugin_interface.userdefinedtypelist = user_defined_type_list_;
         plugin_interface.logmalloclist = log_malloc_list_;
-        plugin_interface.error_stack.nerrors = 0;
 
         int plugin_request = REQUEST_READ_UNKNOWN;
 
@@ -1102,12 +1102,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
 #endif
 
                 // Call the plugin
-                int err = maybe_plugin.get().idamPlugin(&plugin_interface);
-                for (unsigned int i = 0; i < plugin_interface.error_stack.nerrors; ++i) {
-                    auto error = &plugin_interface.error_stack.idamerror[i];
-                    addIdamError(error->type, error->location, error->code, error->msg);
-                }
-                freeIdamErrorStack(&plugin_interface.error_stack);
+                int err = udaInvokePlugin(&plugin_interface, &maybe_plugin.get());
 
 #ifndef FATCLIENT
                 // Reset Redirected Output
