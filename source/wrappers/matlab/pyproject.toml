@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "matpyuda"
+version = "0.1.0"
+description = "Python adapter for the UDA MATLAB wrapper"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["matlab/LICENCE.txt"]
+requires-python = ">=3.9"
+dependencies = ["pyuda", "numpy"]
+
+[project.urls]
+Source = "https://github.com/ukaea/UDA"
+
+[tool.setuptools.packages.find]
+where = ["python"]

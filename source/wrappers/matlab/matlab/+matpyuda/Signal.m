@@ -1,6 +1,6 @@
 classdef Signal
   % MATLAB representation of a UDA signal.
-  properties 
+  properties
     data
     dims matpyuda.SignalDim
     description

@@ -2,164 +2,89 @@ function tests = test_core
     tests = functiontests(localfunctions);
 end
 
-function test_base_client_constructor(testCase)
-    client = matpyuda.Client();
-    verifyInstanceOf(testCase, client, ?matpyuda.Client);
+function setupOnce(testCase)
+    folder = string(fileparts(mfilename('fullpath')));
+    py.sys.path.insert(int32(0), folder);
+    addTeardown(testCase, @remove_python_path, folder);
+    testCase.TestData.fixtures = py.importlib.import_module("matpyuda_test_fixtures");
 end
 
-function test_get_port(testCase)
-    client = matpyuda.Client();
-    port = client.port;
-    verifyClass(testCase, port, ?int32);
+function remove_python_path(folder)
+    py.sys.path.remove(folder);
 end
 
-function test_getset_port(testCase)
+function test_client_properties(testCase)
     client = matpyuda.Client();
+    save_client_settings(testCase, client);
     client.port = 12345;
-    port = client.port;
-    verifyEqual(testCase, port, int32(12345));
-end
+    client.server = 'unused.example';
+    verifyEqual(testCase, client.port, int32(12345));
+    verifyEqual(testCase, client.server, "unused.example");
 
-function test_get_server(testCase)
-    client = matpyuda.Client();
-    server = client.server;
-    verifyClass(testCase, server, ?string);
-end
-
-function test_getset_server(testCase)
-    client = matpyuda.Client();
-    client.server = "madeup.server.addr";
-    server = client.server;
-    verifyEqual(testCase, server, "madeup.server.addr");
-end
-
-function test_get_property_logical(testCase)
-    client = matpyuda.Client();
-    p = client.get_property("get_meta");
-    verifyTrue(testCase, islogical(p));
-end
-
-function test_getset_property_logical(testCase)
-    client = matpyuda.Client();
     client.set_property("get_meta", false);
-    p(1) = client.get_property("get_meta");
+    verifyEqual(testCase, client.get_property("get_meta"), false);
     client.set_property("get_meta", true);
-    p(2) = client.get_property("get_meta");
-    verifyEqual(testCase, p, [false, true]);
+    verifyEqual(testCase, client.get_property("get_meta"), true);
+    client.set_property("timeout", 60);
+    verifyEqual(testCase, client.get_property("timeout"), int32(60));
 end
 
-function test_get_property_val(testCase)
-    client = matpyuda.Client();
-    p = client.get_property("timeout");
-    verifyTrue(testCase, isnumeric(p));
+function test_batch(testCase)
+    client = matpyuda.Client(testCase.TestData.fixtures.BatchClient());
+    result = client.get_batch(["plugin::read(x=1,y=2)"; "scalar"], 12345);
+    assertSize(testCase, result, [1, 2]);
+    verifyEqual(testCase, result{1}, "plugin::read(x=1,y=2)|12345");
+    verifyEqual(testCase, result{2}.data, int64(10));
+
+    result = client.get_batch({'hello', 'other'}, ["", "run"]);
+    verifyEqual(testCase, result, {"hello|", "other|run"});
+    verifyEqual(testCase, client.get_batch(strings(0, 1)), cell(1, 0));
+    verifyError(testCase, @() client.get_batch("a", ["b", "c"]), ...
+        "matpyuda:BatchLengthMismatch");
 end
 
-function test_getset_property_val(testCase)
-    client = matpyuda.Client();
-    client.set_property("timeout", 0);
-    p(1) = client.get_property("timeout");
-    client.set_property("timeout", 600);
-    p(2) = client.get_property("timeout");
-    verifyEqual(testCase, p, int32([0, 600]));
+function test_signal(testCase)
+    signal = matpyuda.get_signal(testCase.TestData.fixtures.array_signal());
+    verifyEqual(testCase, signal.data, single([1, 2, 3; 4, 5, 6]));
+    verifyEqual(testCase, signal.errors, single([7, 8, 9; 10, 11, 12]));
+    verifyEqual(testCase, signal.dims(1).data, [0, 1]);
+    verifyEqual(testCase, signal.dims(2).data, [0, 1, 2]);
+    verifyEqual(testCase, signal.meta.exp_number, int32(42));
+    verifyEqual(testCase, signal.meta.signal_name, uint8('fixture'));
+    verifyEqual(testCase, signal.signal_name, "fixture");
+
+    scalar = matpyuda.get_signal(testCase.TestData.fixtures.scalar_signal());
+    verifyEqual(testCase, scalar.data, int64(10));
+    verifyEmpty(testCase, scalar.errors);
+    verifyEmpty(testCase, scalar.dims);
+    verifyEqual(testCase, scalar.meta, struct);
 end
 
-function test_get_string(testCase)
-    client = matpyuda.Client();
-    client.port =56565;
-    client.server ="uda2.mast.l";
-
-    s = client.get("help::help()", "");
-    verifyClass(testCase, s, ?string);
-    
+function test_array_conversion(testCase)
+    arrays = testCase.TestData.fixtures.arrays();
+    verifyEqual(testCase, matpyuda.get_np_data(arrays{1}), single([1, 2, 3]));
+    verifyEqual(testCase, matpyuda.get_np_data(arrays{2}), ...
+        intmax("int64") - int64([1, 0]));
+    verifyEqual(testCase, matpyuda.get_np_data(arrays{3}), ...
+        intmax("uint64") - uint64([1, 0]));
+    expected = cat(3, [0, 4, 8; 12, 16, 20], [1, 5, 9; 13, 17, 21], ...
+        [2, 6, 10; 14, 18, 22], [3, 7, 11; 15, 19, 23]);
+    verifyEqual(testCase, matpyuda.get_np_data(arrays{4}), expected);
+    verifyEqual(testCase, matpyuda.get_np_data(arrays{5}), ...
+        complex(single([1, 3]), single([2, 4])));
+    verifySize(testCase, matpyuda.get_np_data(arrays{6}), [0, 3]);
 end
 
-function test_get_1d_double_signal(testCase)
-    client = matpyuda.Client();
-    client.port = 56565;
-    client.server= "uda2.mast.l";
-    client.set_property("get_meta", true);
+function test_structured_and_video(testCase)
+    fixtures = testCase.TestData.fixtures;
+    client = matpyuda.Client(fixtures.BatchClient());
+    tree = client.convert_pyuda_obj_to_matlab_type(fixtures.tree());
+    verifyEqual(testCase, tree.children("item").data, int32(1));
+    verifyEqual(testCase, tree.children("item_2").data, int32(2));
 
-    ip = client.get("ip", "30420");
-    assertClass(testCase, ip, ?matpyuda.Signal);
-    verifyEqual(testCase, length(ip.data), 30000);
-    verifyEqual(testCase, length(ip.dims), 1);
-    verifyEqual(testCase, length(ip.dims.data), 30000);
-    verifyEqual(testCase, length(ip.errors), 30000);
-    verifyFalse(testCase, isequaln(ip.errors, ip.data), ...
-      "Signal errors must not be populated from the signal data array.");
-
-    verifyEqual(testCase, ip.label, "Plasma Current");
-    verifyEqual(testCase, ip.units, "kA");
-    verifyEqual(testCase, ip.description, "");
-
-    assertClass(testCase, ip.meta, ?struct);
-    verifyEqual(testCase, ip.meta.exp_number, int32(30420));
+    video = client.convert_pyuda_obj_to_matlab_type(fixtures.video());
+    verifyEqual(testCase, video.frames(1).k, uint8([1, 2, 3; 4, 5, 6]));
+    verifyEqual(testCase, video.frame_times, 0.5);
+    verifyError(testCase, @() client.convert_pyuda_obj_to_matlab_type(py.object()), ...
+        "matpyuda:UnsupportedResult");
 end
-
-%function test_get_signal_meta(testCase)
-%    
-%end
-
-function test_get_2d_double_signal(testCase)
-    client = matpyuda.Client();
-    client.port = 56565;
-    client.server= "uda2.mast.l";
-    client.set_property("get_meta", true);
-
-    data = client.get("ayc_ne", "27999");
-    assertClass(testCase, data, ?matpyuda.Signal);
-    verifyEqual(testCase, size(data.data), [89, 130]);
-    verifyEqual(testCase, length(data.dims), 2);
-    verifyEqual(testCase, length(data.dims(1).data), 89);
-    verifyEqual(testCase, length(data.dims(2).data), 130);
-    verifyEqual(testCase, size(data.errors), [89, 130]);
-
-    verifyEqual(testCase, data.label, "electron density");
-    verifyEqual(testCase, data.units, "m^-3");
-    verifyEqual(testCase, data.description, "");
-
-    assertClass(testCase, data.meta, ?struct);
-    verifyEqual(testCase, data.meta.exp_number, int32(27999));
-
-end
-
-function test_get_1d_int_signal(testCase)
-  client = matpyuda.Client();
-  client.port = 56565;
-  client.server= "uda2.mast.l";
-  client.set_property("get_meta", true);
-  data = client.get("EPM/OUTPUT/NUMERICALDETAILS/MAXIMUMITERATIONCOUNT", 47125);
-  verifyEqual(testCase, length(data.data), 30);
-  verifyEqual(testCase, data.data,int32([ 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, ...
-                                   17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]));
-end
-
-%function test_get_2d_int_signal(testCase)
-%    
-%end
-
-function test_get_structured(testCase)
-    client = matpyuda.Client();
-    client.port = 56565;
-    client.server= "uda2.mast.l";
-    client.set_property("get_meta", true);
-
-    data = client.get("ane", "45125");
-    verifyEqual(testCase, data.children.numEntries, 3);
-    verifyEqual(testCase, length(data.children("density").data), 80000);
-    verifyEqual(testCase, length(data.children("CO2").data), 80000);
-    verifyEqual(testCase, length(data.children("HeNe").data), 80000);
-end
-
-function test_get_video(testCase)
-    client = matpyuda.Client();
-    client.port = 56565;
-    client.server= "uda2.mast.l";
-    client.set_property("get_meta", true);
-    data = client.get("NEWIPX::read(shot=47125, ipxtag=rgb, last=0)","");
-
-    verifyEqual(testCase, size(data.frames(1).k), [480, 640]);
-    verifyEqual(testCase, length(data.frame_times), 248);
-    verifyEqual(testCase, data.filter, "(Da/SS)/C-CXRS/He-CXRS");
-end
-

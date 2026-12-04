@@ -1,0 +1,46 @@
+name: Build MATLAB toolbox
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'source/wrappers/matlab/**'
+      - '.github/workflows/build_matlab_toolbox.yml'
+  push:
+    branches: [develop]
+    tags: ['[0-9]*', 'v[0-9]*']
+    paths:
+      - 'source/wrappers/matlab/**'
+      - '.github/workflows/build_matlab_toolbox.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_toolbox:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: R2023a
+
+      - name: Package the core toolbox
+        uses: matlab-actions/run-command@v3
+        with:
+          command: >-
+            addpath("source/wrappers/matlab");
+            artifact = build_toolbox(fullfile(pwd, "dist"));
+            assert(isfile(artifact), "Expected toolbox at %s", artifact);
+
+      - name: Upload the toolbox
+        uses: actions/upload-artifact@v7
+        with:
+          name: matpyuda-toolbox
+          path: dist/matpyuda-*.mltbx
+          if-no-files-found: error

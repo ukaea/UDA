@@ -12,8 +12,10 @@ function data = get_attribute_value(value)
       data = logical(value);
     case 'py.str'
       data = string(value);
-    case 'py.bytes'
-      data = uint8(value);
+    case {'py.bytes', 'py.bytearray', 'py.numpy.bytes_'}
+      data = uint8(py.bytes(value));
+    case 'py.pyuda._structured.StructuredData'
+      data = matpyuda.get_structured_data(value);
     case {'py.list', 'py.tuple'}
       data = unpack_python_sequence(value);
     case 'py.dict'
@@ -23,14 +25,11 @@ function data = get_attribute_value(value)
     case 'py.int'
       data = get_py_int(value);
     otherwise
-      try
+      if startsWith(value_class, "py.numpy.")
         data = matpyuda.get_np_data(value);
-      catch exception
-        conversion_error = MException( ...
-          "matpyuda:get_attribute_value:TypeNotImplemented", ...
-          "Python datatype %s is not implemented.", value_class);
-        conversion_error = addCause(conversion_error, exception);
-        throw(conversion_error)
+      else
+        error("matpyuda:UnsupportedPythonType", ...
+          "Unsupported Python type: %s", value_class);
       end
   end
 end
@@ -49,13 +48,8 @@ function data = unpack_python_sequence(value)
 
   if all(cellfun(@(item) isstring(item) && isscalar(item), converted))
     data = [converted{:}];
-  elseif all(cellfun(@(item) isnumeric(item) && isscalar(item), converted))
-    try
-      data = [converted{:}];
-    catch
-      data = converted;
-    end
-  elseif all(cellfun(@(item) islogical(item) && isscalar(item), converted))
+  elseif all(cellfun(@(item) (isnumeric(item) || islogical(item)) ...
+      && isscalar(item) && strcmp(class(item), class(converted{1})), converted))
     data = [converted{:}];
   else
     data = converted;
@@ -63,20 +57,24 @@ function data = unpack_python_sequence(value)
 end
 
 function data = unpack_python_dictionary(value)
-  data = struct(value);
-  names = fieldnames(data);
-  for i = 1:numel(names)
-    name = names{i};
-    data.(name) = matpyuda.get_attribute_value(value{name});
+  data = struct;
+  keys = cell(py.list(value.keys()));
+  names = cellfun(@char, keys, 'UniformOutput', false);
+  names = matlab.lang.makeUniqueStrings(matlab.lang.makeValidName(names), {}, namelengthmax);
+  for i = 1:numel(keys)
+    data.(names{i}) = matpyuda.get_attribute_value(value{keys{i}});
   end
 end
 
-% seems that depending on whether system/ matlab is 32 bit or 64 bit only one of these will work
 function i = get_py_int(pyval)
-  try
+  if pyval >= py.int(intmin('int32')) && pyval <= py.int(intmax('int32'))
     i = int32(pyval);
-  catch ME
+  elseif pyval >= py.int(intmin('int64')) && pyval <= py.int(intmax('int64'))
     i = int64(pyval);
+  elseif pyval >= py.int(0) && pyval <= py.int(intmax('uint64'))
+    i = uint64(pyval);
+  else
+    error("matpyuda:IntegerOutOfRange", "Python integer exceeds MATLAB integer range.");
   end
 end
 
