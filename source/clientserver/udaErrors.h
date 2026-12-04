@@ -139,4 +139,29 @@
 #define IDA_ERROR_RETURNING_DIMENSION_UNITS     112
 #define IDA_ERROR_RETURNING_DIMENSION_VALUES    113
 
+//-------------------------------------------------------
+// Authentication and TLS error codes
+// Named subject first, then problem. Each bearer-token code has an audit reason with the
+// same suffix in refused_requests.log (UDA_AUTH_ERR_TOKEN_EXPIRED <-> OIDC_TOKEN_EXPIRED).
+
+#define UDA_AUTH_ERR_TOKEN_MISSING              700
+#define UDA_AUTH_ERR_CONFIG_INVALID             701
+#define UDA_AUTH_ERR_DISCOVERY_FAILED           702
+#define UDA_AUTH_ERR_JWKS_FETCH_FAILED          703
+#define UDA_AUTH_ERR_TOKEN_INVALID              704
+#define UDA_AUTH_ERR_CLAIM_POLICY_FAILED        705
+// 706-708 distinguish the three token rejections an operator can act on, and which
+// would otherwise be reported as an invalid token (704).
+#define UDA_AUTH_ERR_TOKEN_EXPIRED              706
+#define UDA_AUTH_ERR_TOKEN_BAD_ISSUER           707
+#define UDA_AUTH_ERR_TOKEN_BAD_AUDIENCE         708
+// The identity provider could not be reached, or answered with a server error (5xx). Not
+// the client's fault and not a configuration error: every client is refused until the IdP
+// is back. Distinct from 702/703, which mean the IdP answered with something unusable.
+#define UDA_AUTH_ERR_IDP_UNREACHABLE            709
+
+#define UDA_TLS_ERR_CONFIG_INVALID              710
+#define UDA_TLS_ERR_HANDSHAKE_FAILED            711
+#define UDA_TLS_ERR_HOSTNAME_MISMATCH           712
+
 #endif // UDA_CLIENTSERVER_UDAERRORS_H

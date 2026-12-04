@@ -11,10 +11,16 @@
 #include <clientserver/udaTypes.h>
 #include <version.h>
 
+#include <functional>
 #include <type_traits>
+#include <unordered_map>
 #include <regex>
 #include <string>
 #include <cstring>
+#include <nlohmann/json.hpp>
+
+#include "authentication/claim_access.h"
+#include "authentication/claims.h"
 
 IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
 {
@@ -36,7 +42,7 @@ IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
     plugin_interface->userdefinedtypelist = user_defined_type_list;
     plugin_interface->logmalloclist = log_malloc_list;
 
-    plugin_interface->interfaceVersion = 1;
+    plugin_interface->interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     plugin_interface->pluginVersion = 0;
     plugin_interface->housekeeping = 0;
     plugin_interface->changePlugin = 0;
@@ -339,6 +345,130 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
     data_block->data_n = data_block->dims[0].dim_n;
 
     return 0;
+}
+
+
+namespace {
+
+// The verified claims for this request, or nullptr if this invocation path carries no
+// authenticated token.
+const uda::authentication::PayloadType* claims_of(const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    // auth_payload exists from interface version 2; a version-1 struct ends before it.
+    if (!plugin_interface || plugin_interface->interfaceVersion < 2 || !plugin_interface->auth_payload) {
+        return nullptr;
+    }
+    return plugin_interface->auth_payload->auth_payload;
+}
+
+// Text returned to plugins through the C API. Each distinct question (a claim path, or the
+// whole payload) keeps its own entry, so a pointer handed out stays valid for the life of
+// the claims it came from: a plugin can hold the subject while it asks for the roles.
+// The cache is dropped when it is asked about a different set of claims. The UDA server
+// verifies one token per process, so in practice that never happens after the first call.
+class ClaimTextCache {
+public:
+    const char* get(const uda::authentication::PayloadType* claims, const std::string& key,
+                    const std::function<std::string()>& make)
+    {
+        if (claims != owner_) {
+            entries_.clear();
+            owner_ = claims;
+        }
+        auto it = entries_.find(key);
+        if (it == entries_.end()) {
+            it = entries_.emplace(key, make()).first; // node-based: other entries do not move
+        }
+        return it->second.c_str();
+    }
+
+private:
+    const uda::authentication::PayloadType* owner_ = nullptr;
+    std::unordered_map<std::string, std::string> entries_;
+};
+
+ClaimTextCache& claim_text_cache()
+{
+    static ClaimTextCache cache;
+    return cache;
+}
+
+// Key for the whole-payload entry. Claim paths cannot start with a NUL, so this cannot
+// collide with one.
+const std::string WHOLE_PAYLOAD_KEY{"\0payload", 8};
+
+} // anonymous namespace
+
+/**
+ * Find the value of a top-level claim in the auth payload.
+ * @param key the name of the claim (not a path: dots are part of the name)
+ * @param plugin_interface the plugin interface
+ * @return the claim as text (a string unquoted, anything else as JSON), or nullptr if absent.
+ *         Valid for as long as the request's claims.
+ */
+const char* authPayloadValue(const char* key, const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const auto* payload = claims_of(plugin_interface);
+    if (!payload || !key || !payload->is_object()) {
+        return nullptr;
+    }
+    const auto it = payload->find(key);
+    if (it == payload->end()) {
+        return nullptr;
+    }
+    if (it->is_string()) {
+        return it->get_ref<const std::string&>().c_str(); // lives in the claims themselves
+    }
+    // Escape the dots so this key cannot collide with the cache entry for a path.
+    std::string cache_key;
+    for (const char* c = key; *c; ++c) {
+        if (*c == '.' || *c == '\\') cache_key += '\\';
+        cache_key += *c;
+    }
+    return claim_text_cache().get(payload, cache_key, [&] {
+        return uda::authentication::claim_to_string(*it);
+    });
+}
+
+const char* authPayloadJSONString(const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const auto* payload = claims_of(plugin_interface);
+    if (!payload) {
+        return nullptr;
+    }
+    // The claims exactly as the issuer signed them, types included.
+    return claim_text_cache().get(payload, WHOLE_PAYLOAD_KEY, [&] {
+        const auto& claims = payload->is_object() ? *payload : uda::authentication::no_claims();
+        return claims.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    });
+}
+
+const char* authPayloadPath(const char* path, const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const auto* payload = claims_of(plugin_interface);
+    if (!payload || !path || !path[0]) {
+        return nullptr;
+    }
+    const nlohmann::json* value = uda::authentication::find_claim(*payload, path);
+    if (value == nullptr) {
+        return nullptr;
+    }
+    if (value->is_string()) {
+        return value->get_ref<const std::string&>().c_str();
+    }
+    return claim_text_cache().get(payload, path, [&] {
+        return uda::authentication::claim_to_string(*value);
+    });
+}
+
+bool authPayloadContains(const char* key, const char* value,
+                         const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const auto* payload = claims_of(plugin_interface);
+    if (!payload || !key || !value) {
+        return false;
+    }
+    return uda::authentication::claim_contains(*payload, key, value);
 }
 
 /**
@@ -676,6 +806,13 @@ int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUG
     int id = findPluginIdByRequest(request.request, pluginlist);
     PLUGIN_DATA* plugin = &(pluginlist->plugin[id]);
     if (id >= 0 && plugin->idamPlugin != nullptr) {
+        // Never offer the child a newer interface than it is registered for, or than the caller was given
+        const int caller_version = old_plugin_interface->interfaceVersion >= 2 ? old_plugin_interface->interfaceVersion : 1;
+        const unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, caller_version);
+        if (version == 0) {
+            RAISE_PLUGIN_ERROR("The plugin's interface version is newer than this server supports");
+        }
+        idam_plugin_interface.interfaceVersion = version;
         err = plugin->idamPlugin(&idam_plugin_interface);    // Call the data reader
     } else {
         RAISE_PLUGIN_ERROR("Data Access is not available for this data request!");

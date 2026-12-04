@@ -62,7 +62,9 @@ endif()
 
 if( NOT CLIENT_ONLY )
   add_subdirectory( server )
-  add_subdirectory( server2 )
+  if( ENABLE_SERVER2 )
+    add_subdirectory( server2 )
+  endif()
   add_subdirectory( plugins )
 endif()
 

@@ -336,7 +336,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
 
     // Check the Interface Compliance
 
-    if (plugin->interfaceVersion > 1) {
+    if (plugin->interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
     }
 
@@ -347,7 +347,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    plugin_interface.interfaceVersion = 1;
+    plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     plugin_interface.pluginVersion = 0;
     plugin_interface.data_block = &data_block;
     plugin_interface.client_block = client_block;
@@ -481,7 +481,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
 
     // Check the Interface Compliance
 
-    if (plugin.interfaceVersion > 1) {
+    if (plugin.interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
     }
 
@@ -496,7 +496,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;

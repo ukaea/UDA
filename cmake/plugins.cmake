@@ -25,12 +25,18 @@ function( uda_plugin )
     find_package( dlfcn-win32 CONFIG REQUIRED )
   endif()
 
-  set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION )
+  set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION INTERFACE_VERSION )
   set( multiValueArgs SOURCES EXTRA_INCLUDE_DIRS EXTRA_LINK_DIRS EXTRA_LINK_LIBS EXTRA_DEFINITIONS EXTRA_INSTALL_FILES EXTRA_NAMES )
   cmake_parse_arguments( PLUGIN "" "${oneValueArgs}" "${multiValueArgs}" "${ARGN}" )
 
   if( NOT PLUGIN_VERSION )
     set( PLUGIN_VERSION "0.0.0" )
+  endif()
+  # The highest plugin interface version the plugin understands (its
+  # THISPLUGIN_MAX_INTERFACE_VERSION). The server calls it with the lower of this and its own;
+  # see udaNegotiatePluginInterfaceVersion in pluginStructs.h.
+  if( NOT PLUGIN_INTERFACE_VERSION )
+    set( PLUGIN_INTERFACE_VERSION 1 )
   endif()
   if( "${PLUGIN_TYPE}" STREQUAL "" )
     set( PLUGIN_TYPE function )
@@ -118,7 +124,7 @@ function( uda_plugin )
   set( _CONF "" )
   foreach( _NAME IN ITEMS ${PLUGIN_NAME} ${PLUGIN_EXTRA_NAMES} )
     string( APPEND _CONF "${_NAME}, ${PLUGIN_TYPE}, ${PLUGIN_ENTRY_FUNC}, lib${PLUGIN_LIBNAME}.${EXT_NAME}, "
-      "${PLUGIN_EXTENSION}, 1, 1, 1, ${PLUGIN_DESCRIPTION}, ${PLUGIN_EXAMPLE}\n" )
+      "${PLUGIN_EXTENSION}, ${PLUGIN_INTERFACE_VERSION}, 1, 1, ${PLUGIN_DESCRIPTION}, ${PLUGIN_EXAMPLE}\n" )
   endforeach()
   file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf" "${_CONF}" )
   file( APPEND "${CMAKE_CURRENT_BINARY_DIR}/../udaPlugins.conf" "${_CONF}" )

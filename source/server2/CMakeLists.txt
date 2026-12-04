@@ -73,9 +73,16 @@ if( TARGET LibMemcached::LibMemcached )
   set( LINK_MEMCACHED LibMemcached::LibMemcached )
 endif()
 
-target_link_libraries( server2-static PRIVATE ${LINK_XDR} fmt::fmt )
+# libcurl is needed only by the OIDC code (JWKS/discovery fetches).
+set( LINK_CURL )
+if( ENABLE_OIDC_AUTH )
+  find_package( CURL REQUIRED )
+  set( LINK_CURL CURL::libcurl )
+endif()
+
+target_link_libraries( server2-static PRIVATE ${LINK_XDR} fmt::fmt ${LINK_CURL} )
 if( BUILD_SHARED_LIBS )
-  target_link_libraries( server2-shared PRIVATE ${LINK_XDR} fmt::fmt )
+  target_link_libraries( server2-shared PRIVATE ${LINK_XDR} fmt::fmt ${LINK_CURL} )
 endif()
 
 add_executable( server2-exe ${EXE_FLAG} server_main.cpp )
@@ -157,6 +164,7 @@ target_link_libraries( server2-exe PRIVATE
   ${LINK_M}
   ${LINK_DL}
   ${LINK_XDR}
+  Boost::boost
 )
 
 if( NOT WIN32 AND NOT MINGW )

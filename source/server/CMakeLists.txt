@@ -58,8 +58,14 @@ set( HEADER_FILES
 ########################################################################################################################
 # Targets
 
+set( SERVER_AUTH_SRCS )
+if( ENABLE_OIDC_AUTH )
+  list( APPEND SERVER_AUTH_SRCS handshake_auth.cpp )
+endif()
+
 add_library( server-objects OBJECT
   udaServer.cpp
+  ${SERVER_AUTH_SRCS}
   udaLegacyServer.cpp
   createXDRStream.cpp
   sleepServer.cpp
@@ -68,7 +74,14 @@ add_library( server-objects OBJECT
 )
 target_include_directories( server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_CURRENT_SOURCE_DIR} )
 target_compile_definitions( server-objects PRIVATE SERVERBUILD )
-target_link_libraries( server-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2 )
+# The verified claims are nlohmann::json (authentication/claims.h) in every build: the
+# plugin interface carries them whether or not this server validates tokens.
+target_link_libraries( server-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2
+  nlohmann_json::nlohmann_json )
+if( ENABLE_OIDC_AUTH )
+  # handshake_auth.cpp and udaServer.cpp reach the auth headers, which use jwt-cpp.
+  target_link_libraries( server-objects PRIVATE jwt-cpp::jwt-cpp )
+endif()
 
 add_library( fatserver-objects OBJECT
   fatServer.cpp
@@ -77,7 +90,11 @@ add_library( fatserver-objects OBJECT
 )
 target_include_directories( fatserver-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_CURRENT_SOURCE_DIR} )
 target_compile_definitions( fatserver-objects PRIVATE SERVERBUILD )
-target_link_libraries( fatserver-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2 )
+target_link_libraries( fatserver-objects PRIVATE fmt::fmt Boost::boost OpenSSL::SSL LibXml2::LibXml2
+  nlohmann_json::nlohmann_json )
+if( ENABLE_OIDC_AUTH )
+  target_link_libraries( fatserver-objects PRIVATE jwt-cpp::jwt-cpp )
+endif()
 
 target_compile_definitions( fatserver-objects PRIVATE -DFATCLIENT )
 
@@ -153,6 +170,13 @@ else()
   set( LINK_DL dl )
 endif()
 
+# libcurl is needed only by the OIDC code (JWKS/discovery fetches).
+set( LINK_CURL )
+if( ENABLE_OIDC_AUTH )
+  find_package( CURL REQUIRED )
+  set( LINK_CURL CURL::libcurl )
+endif()
+
 set( LINK_M )
 if( ( WIN32 AND MINGW ) OR NOT WIN32 )
   set( LINK_M m )
@@ -164,6 +188,7 @@ target_link_libraries( server-static PRIVATE
   LibXml2::LibXml2
   ${LINK_MEMCACHED}
   ${LINK_DL}
+  ${LINK_CURL}
 )
 
 if( BUILD_SHARED_LIBS )
@@ -182,6 +207,7 @@ if( BUILD_SHARED_LIBS )
     LibXml2::LibXml2
     ${LINK_MEMCACHED}
     ${LINK_DL}
+    ${LINK_CURL}
   )
 endif()
 
@@ -201,6 +227,7 @@ target_link_libraries( server-exe PRIVATE
   ${LINK_M}
   ${LINK_DL}
   ${LINK_XDR}
+  ${LINK_CURL}
 )
 
 if( NOT WIN32 AND NOT MINGW )

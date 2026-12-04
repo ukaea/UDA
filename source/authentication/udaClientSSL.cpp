@@ -1,76 +1,86 @@
 #if defined(SSLAUTHENTICATION) && !defined(SERVERBUILD) && !defined(FATCLIENT)
 
 #include "udaClientSSL.h"
+#include "auth_error.h"
+#include "tls_mode.h"
+#include "tls_policy.h"
 
 #include <cstdio>
 #include <fcntl.h>
+#include <initializer_list>
 #include <ctime>
+#include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <string>
 
-#include <common/uda_env_options.hpp>
+#ifdef _WIN32
+#  include <ws2tcpip.h>
+#else
+#  include <arpa/inet.h>
+#endif
+
 #include <client/updateSelectParms.h>
 #include <clientserver/errorLog.h>
 #include <logging/logging.h>
 #include <client/udaClientHostList.h>
 
+#include "auth_log.h"
 #include "utils.h"
 
-// Temporary compatibility shim until the certificate time checks migrate from
-// X509_cmp_time, deprecated in OpenSSL 4. Keep other deprecation warnings enabled.
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-static int compare_x509_time(const ASN1_TIME* certificate_time, time_t* comparison_time)
-{
-    return X509_cmp_time(certificate_time, comparison_time);
-}
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
+static ClientSslState g_state;
 
-static bool g_sslDisabled = true;   // Default state is not SSL authentication
-static int g_sslProtocol = 0;       // The default server host name has the SSL protocol name prefix or
-static int g_sslSocket = -1;
-static bool g_sslOK = false;        // SSL Authentication has been passed sucessfully: default is NOT Passed
-static bool g_sslInit = false;      // Global initialisation of SSL completed
-static SSL* g_ssl = nullptr;
-static SSL_CTX* g_ctx = nullptr;
-static const HostData* g_host = nullptr;
+using uda::authentication::AuthError;
+using uda::authentication::first_env;
+using uda::authentication::AuthErrorCode;
+using uda::authentication::authErrorToUdaCode;
+using uda::authentication::load_ca_certificates;
+using uda::authentication::log_openssl_errors;
+using uda::authentication::ssl_error_name;
+
+static SslCtxPtr create_client_context();
+static void load_client_certificate(SSL_CTX* ctx, const HostData* host);
+static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host);
+static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host);
+static void connect_tls_connection(SSL_CTX* ctx);
 
 void putClientHost(const HostData* host)
 {
-    g_host = host;
+    g_state.host = host;
+}
+
+void putClientHostname(const std::string& hostname)
+{
+    g_state.connected_hostname = hostname;
 }
 
 bool getUdaClientSSLDisabled()
 {
-    return g_sslDisabled;
+    return g_state.ssl_disabled;
 }
 
 void putUdaClientSSLProtocol(int specified)
 {
-    g_sslProtocol = specified;
+    g_state.ssl_protocol = specified;
 }
 
 void putUdaClientSSLSocket(int s)
 {
-    g_sslSocket = s;
+    g_state.ssl_socket = s;
 }
 
 static void init_ssl_library()
 {
-    if (g_sslInit) {
-        return;    // Already initialised
+    if (g_state.ssl_init) {
+        return;
     }
     if (getenv("UDA_SSL_INITIALISED")) {
-        g_sslInit = true;
+        g_state.ssl_init = true;
         UDA_LOG(UDA_LOG_DEBUG, "Prior SSL initialisation\n");
         return;
     }
-    SSL_library_init();
-    SSL_load_error_strings();
-    OpenSSL_add_ssl_algorithms();
+    // OpenSSL >= 1.1.0 initialises itself; this only loads the error strings for diagnostics.
+    OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 #ifdef _WIN32
     if (getenv("UDA_SSL_INITIALISED") == nullptr) {
         _putenv_s("UDA_SSL_INITIALISED", "1");
@@ -78,419 +88,430 @@ static void init_ssl_library()
 #else
     setenv("UDA_SSL_INITIALISED", "1", 0);
 #endif
-    g_sslInit = true;
+    g_state.ssl_init = true;
     UDA_LOG(UDA_LOG_DEBUG, "SSL initialised\n");
 }
 
 void closeUdaClientSSL()
 {
-    // Requires re-initialisation
-    if (g_sslDisabled) {
+    if (g_state.ssl_disabled) {
         return;
     }
-    g_sslOK = false;
-    g_sslSocket = -1;
-    g_sslProtocol = 0;
-    g_sslDisabled = true;
-    SSL* ssl = g_ssl;
-    if (ssl != nullptr) {
-        SSL_shutdown(ssl);
-        SSL_free(ssl);
-    }
-    SSL_CTX* ctx = g_ctx;
-    if (ctx != nullptr) {
-        SSL_CTX_free(ctx);
-    }
-    g_ssl = nullptr;
-    g_ctx = nullptr;
+    if (g_state.ssl) SSL_shutdown(g_state.ssl.get());
 #ifdef _WIN32
     _putenv_s("UDA_SSL_INITIALISED", nullptr);
 #else
     unsetenv("UDA_SSL_INITIALISED");
 #endif
-    g_sslInit = false;
+    g_state = ClientSslState{};
     UDA_LOG(UDA_LOG_DEBUG, "SSL closed\n");
 }
 
 SSL* getUdaClientSSL()
 {
-    return g_ssl;
-}
-
-void putUdaClientSSLCTX(SSL_CTX* c)
-{
-    g_ctx = c;
+    return g_state.ssl.get();
 }
 
 void reportSSLErrorCode(int rc)
 {
-    int err = SSL_get_error(getUdaClientSSL(), rc);
-    char msg[256];
-    switch (err) {
-        case SSL_ERROR_NONE:
-            strcpy(msg, "SSL_ERROR_NONE");
-            break;
-        case SSL_ERROR_ZERO_RETURN:
-            strcpy(msg, "SSL_ERROR_ZERO_RETURN");
-            break;
-        case SSL_ERROR_WANT_READ:
-            strcpy(msg, "SSL_ERROR_WANT_READ");
-            break;
-        case SSL_ERROR_WANT_WRITE:
-            strcpy(msg, "SSL_ERROR_WANT_WRITE");
-            break;
-        case SSL_ERROR_WANT_CONNECT:
-            strcpy(msg, "SSL_ERROR_WANT_CONNECT");
-            break;
-        case SSL_ERROR_WANT_ACCEPT:
-            strcpy(msg, "SSL_ERROR_WANT_ACCEPT");
-            break;
-        case SSL_ERROR_WANT_X509_LOOKUP:
-            strcpy(msg, "SSL_ERROR_WANT_X509_LOOKUP");
-            break;
-        case SSL_ERROR_SYSCALL:
-            strcpy(msg, "SSL_ERROR_SYSCALL");
-            break;
-        case SSL_ERROR_SSL:
-            strcpy(msg, "SSL_ERROR_SSL");
-            break;
-    }
+    const int err = SSL_get_error(getUdaClientSSL(), rc);
+    const char* msg = ssl_error_name(err);
     UDA_ADD_ERROR(999, msg);
-    UDA_LOG(UDA_LOG_DEBUG, "Error - %s\n", msg);
-    UDA_LOG(UDA_LOG_DEBUG, "Error - %s\n", ERR_error_string(ERR_get_error(), nullptr));
-    UDA_LOG(UDA_LOG_DEBUG, "State - %s\n", SSL_state_string(getUdaClientSSL()));
+    AUTH_LOG(UDA_LOG_ERROR, "Auth: SSL error: %s\n", msg);
+
+    log_openssl_errors();
+
+    if (getUdaClientSSL() != nullptr) {
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(getUdaClientSSL()));
+        const long vr = SSL_get_verify_result(getUdaClientSSL());
+        if (vr != X509_V_OK) {
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS verify result: %s\n",
+                     X509_verify_cert_error_string(vr));
+        }
+    }
 }
 
-SSL_CTX* createUdaClientSSLContext()
+static const char* first_env_or_host(const std::initializer_list<const char*>& names,
+                                     const std::string& host_value)
 {
-    const SSL_METHOD* method = SSLv23_client_method(); // standard TCP
-
-    // method = DTLSv1_client_method()// reliable UDP
-
-    SSL_CTX* ctx = SSL_CTX_new(method);
-    putUdaClientSSLCTX(ctx);
-
-    if (!ctx) {
-        UDA_ADD_ERROR(999, "Unable to create SSL context");
-        return nullptr;
+    if (const char* value = first_env(names)) {
+        return value;
     }
+    return host_value.empty() ? nullptr : host_value.c_str();
+}
 
-    // Disable SSLv2 for v3 and TSLv1  negotiation 
+// -------------------------------------------------------------------------
+// Internal TLS setup — throw AuthError; no UDA error stack manipulation.
+// Translation to UDA error codes happens only in the boundary functions
+// (initUdaClientSSL, startUdaClientSSL).
 
-    SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2);
-
-/*
-// Set the Cipher List 
-   if (SSL_CTX_set_cipher_list(g_ctx, "AES128-SHA") <= 0) {
-      printf("Error setting the cipher list.\n");
-      exit(0);
-   }    
-*/
-
-    UDA_LOG(UDA_LOG_DEBUG, "SSL Context created\n");
-
+static SslCtxPtr create_client_context()
+{
+    // TLS_client_method negotiates the highest protocol both sides support; the explicit
+    // minimum is what keeps TLS 1.0 and 1.1 off the table. Disabling SSLv2 alone left
+    // both of those negotiable.
+    const SSL_METHOD* method = TLS_client_method();
+    SslCtxPtr ctx(SSL_CTX_new(method));
+    if (!ctx) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unable to create SSL context");
+    }
+    if (SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION) != 1) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "Unable to set the minimum TLS protocol version to 1.2");
+    }
+    SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
+                                   SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+    UDA_LOG(UDA_LOG_DEBUG, "SSL Context created (TLS 1.2 minimum)\n");
     return ctx;
 }
 
-int configureUdaClientSSLContext(const HostData* host)
+static void load_client_certificate(SSL_CTX* ctx, const HostData* host)
 {
-    //SSL_CTX_set_ecdh_auto(g_ctx, 1);
+    const std::string empty;
+    const std::string& host_cert = host == nullptr ? empty : host->certificate;
+    const std::string& host_key  = host == nullptr ? empty : host->key;
 
-    // Set the key and cert - these take priority over entries in the host configuration file
+    const char* cert = first_env_or_host({"UDA_CLIENT_TLS_CERT", "UDA_CLIENT_SSL_CERT"}, host_cert);
+    const char* key  = first_env_or_host({"UDA_CLIENT_TLS_KEY",  "UDA_CLIENT_SSL_KEY"},  host_key);
 
-    const char* cert = getenv("UDA_CLIENT_SSL_CERT");
-    const char* key = getenv("UDA_CLIENT_SSL_KEY");
-    const char* ca = getenv("UDA_CLIENT_CA_SSL_CERT");
-
-    if (!cert || !key || !ca) {
-        // Check the client hosts configuration file
-        int hostId = -1;
-        if (host != nullptr) {
-            // Socket connection was opened with a host entry in the configuration file
-            if (!cert) {
-                cert = host->certificate.c_str();
-            }
-            if (!key) {
-                key = host->key.c_str();
-            }
-            if (!ca) {
-                ca = host->ca_certificate.c_str();
-            }
-            UDA_LOG(UDA_LOG_DEBUG,
-                    "SSL certificates and private key obtained from the hosts configuration file. Host id = %d\n",
-                    hostId);
-        }
-        if (!cert || !key || !ca || cert[0] == '\0' || key[0] == '\0' || ca[0] == '\0') {
-            if (!cert || cert[0] == '\0') {
-                UDA_LOG(UDA_LOG_DEBUG, "No Client SSL certificate\n");
-                UDA_ADD_ERROR(999, "No client SSL certificate!");
-            }
-            if (!key || key[0] == '\0') {
-                UDA_LOG(UDA_LOG_DEBUG, "No Client Private Key\n");
-                UDA_ADD_ERROR(999, "No client SSL key!");
-            }
-            if (!ca || ca[0] == '\0') {
-                UDA_LOG(UDA_LOG_DEBUG, "No CA SSL certificate\n");
-                UDA_ADD_ERROR(999, "No Certificate Authority certificate!");
-            }
-            UDA_LOG(UDA_LOG_DEBUG, "Error: No SSL certificates and/or private key!\n");
-            return 999;
-        }
+    if (!cert) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "No client TLS certificate; set UDA_CLIENT_TLS_CERT or UDA_CLIENT_SSL_CERT");
+    }
+    if (!key) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "No client TLS key; set UDA_CLIENT_TLS_KEY or UDA_CLIENT_SSL_KEY");
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "Client SSL certificates: %s\n", cert);
     UDA_LOG(UDA_LOG_DEBUG, "Client SSL key: %s\n", key);
-    UDA_LOG(UDA_LOG_DEBUG, "CA SSL certificates: %s\n", ca);
 
-    if (SSL_CTX_use_certificate_file(g_ctx, cert, SSL_FILETYPE_PEM) <= 0) {
-        UDA_LOG(UDA_LOG_DEBUG, "Error: Failed to set the client certificate!\n");
-        UDA_THROW_ERROR(999, "Failed to set the client certificate!");
+    if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) <= 0) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Failed to load client certificate");
+    }
+    if (SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) <= 0) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Failed to load client private key");
+    }
+    if (SSL_CTX_check_private_key(ctx) == 0) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "Client private key does not match the certificate public key");
     }
 
-    if (SSL_CTX_use_PrivateKey_file(g_ctx, key, SSL_FILETYPE_PEM) <= 0) {
-        UDA_LOG(UDA_LOG_DEBUG, "Error: Failed to set the client key!\n");
-        UDA_THROW_ERROR(999, "Failed to set the client key!");
-    }
-
-    // Check key and certificate match
-    if (SSL_CTX_check_private_key(g_ctx) == 0) {
-        UDA_LOG(UDA_LOG_DEBUG, "Error: Private key does not match the certificate public key!\n");
-        UDA_THROW_ERROR(999, "Private key does not match the certificate public key!");
-    }
-
-    // Load certificates of trusted CAs based on file provided
-    if (SSL_CTX_load_verify_locations(g_ctx, ca, nullptr) < 1) {
-        UDA_LOG(UDA_LOG_DEBUG, "Error: Error setting the certificate authority verify locations!\n");
-        UDA_THROW_ERROR(999, "Error setting the certificate authority verify locations!");
-    }
-
-    // Peer certificate verification
-    SSL_CTX_set_verify(g_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
-    SSL_CTX_set_verify_depth(g_ctx, VERIFY_DEPTH);
-
-    UDA_LOG(UDA_LOG_DEBUG, "SSL context configured\n");
-
-    // validate the client's certificate
+    // Read the cert to check validity dates and log subject/issuer.
+    // This provides a clear early failure before the server rejects the cert at handshake time.
     FILE* fd = fopen(cert, "r");
-
     if (!fd) {
-        UDA_LOG(UDA_LOG_DEBUG, "Unable to open client certificate [%s] to verify certificate validity\n", cert);
-        UDA_THROW_ERROR(999, "Unable to open client certificate to verify certificate validity!");
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            std::string("Unable to open client certificate to check validity: ") + cert);
     }
-
-    X509* clientCert = PEM_read_X509(fd, nullptr, nullptr, nullptr);
-
+    X509* client_cert = PEM_read_X509(fd, nullptr, nullptr, nullptr);
     fclose(fd);
-
-    if (!clientCert) {
-        X509_free(clientCert);
-        UDA_LOG(UDA_LOG_DEBUG, "Unable to parse client certificate [%s] to verify certificate validity\n", cert);
-        UDA_THROW_ERROR(999, "Unable to parse client certificate [%s] to verify certificate validity");
+    if (!client_cert) {
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            std::string("Unable to parse client certificate: ") + cert);
     }
-
-    const ASN1_TIME* before = X509_get_notBefore(clientCert);
-    const ASN1_TIME* after = X509_get_notAfter(clientCert);
 
     char work[X509_STRING_SIZE];
-    UDA_LOG(UDA_LOG_DEBUG, "Client X509 subject: %s\n",
-            X509_NAME_oneline(X509_get_subject_name(clientCert), work, sizeof(work)));
-    UDA_LOG(UDA_LOG_DEBUG, "Client X509 issuer: %s\n",
-            X509_NAME_oneline(X509_get_issuer_name(clientCert), work, sizeof(work)));
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert subject: %s\n",
+             X509_NAME_oneline(X509_get_subject_name(client_cert), work, sizeof(work)));
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert issuer: %s\n",
+             X509_NAME_oneline(X509_get_issuer_name(client_cert), work, sizeof(work)));
 
-    time_t current_time = time(nullptr);
-    char* c_time_string = ctime(&current_time);
+    const ASN1_TIME* before = X509_get0_notBefore(client_cert);
+    const ASN1_TIME* after  = X509_get0_notAfter(client_cert);
+    time_t now = time(nullptr);
 
-    std::string before_string = to_string(before);
+    const std::string before_str = to_string(before);
+    const std::string after_str  = to_string(after);
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: client cert validity: %s to %s\n",
+             before_str.c_str(), after_str.c_str());
 
-    UDA_LOG(UDA_LOG_DEBUG, "Client X509 not before: %s\n", before_string.c_str());
-    int rc = 0;
-    if ((rc = compare_x509_time(before, &current_time)) >= 0) {
-        // Not Before is after Now!
-        X509_free(clientCert);
-        UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-        UDA_LOG(UDA_LOG_DEBUG, "Client X509 not before date is before the current date!\n");
-        UDA_LOG(UDA_LOG_DEBUG, "The client SSL/x509 certificate is Not Valid - the Validity Date is in the future!\n");
-        UDA_THROW_ERROR(999, "The client SSL/x509 certificate is Not Valid - the Validity Date is in the future");
+    // ASN1_TIME_cmp_time_t: -1/0/1 if earlier/equal/later than now, -2 on error
+    // (replaces X509_cmp_time, deprecated in OpenSSL 4.0)
+    int rc = ASN1_TIME_cmp_time_t(before, now);
+    if (rc > 0 || rc == -2) {
+        X509_free(client_cert);
+        AUTH_LOG(UDA_LOG_ERROR,
+            "Auth: client cert is not yet valid (notBefore=%s)\n", before_str.c_str());
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "Client TLS certificate validity date is in the future (notBefore=" + before_str + ")");
     }
-
-    std::string after_string = to_string(after);
-
-    UDA_LOG(UDA_LOG_DEBUG, "Client X509 not after   : %s\n", after_string.c_str());
-    if ((rc = compare_x509_time(after, &current_time)) <= 0) {// Not After is before Now!
-        X509_free(clientCert);
-        UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-        UDA_LOG(UDA_LOG_DEBUG, "Client X509 not after date is after the current date!\n");
-        UDA_LOG(UDA_LOG_DEBUG, "The client SSL/x509 certificate is Not Valid - the Date has Expired!\n");
-        UDA_THROW_ERROR(999, "The client SSL/x509 certificate is Not Valid - the Date has Expired!");
+    rc = ASN1_TIME_cmp_time_t(after, now);
+    if (rc <= 0) {
+        X509_free(client_cert);
+        AUTH_LOG(UDA_LOG_ERROR,
+            "Auth: client cert has expired (notAfter=%s)\n", after_str.c_str());
+        throw AuthError(AuthErrorCode::TlsConfigInvalid,
+            "Client TLS certificate has expired (notAfter=" + after_str + ")");
     }
-    X509_free(clientCert);
-
-    UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-    UDA_LOG(UDA_LOG_DEBUG, "Client certificate date validity checked but not validated \n");
-
-    return 0;
+    X509_free(client_cert);
 }
+
+static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
+{
+    const std::string empty;
+    const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
+    const char* ca = first_env_or_host(
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+
+    load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
+    UDA_LOG(UDA_LOG_DEBUG, "Server-only TLS context configured\n");
+}
+
+static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
+{
+    const std::string empty;
+    const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
+    const char* ca = first_env_or_host(
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+
+    load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
+    load_client_certificate(ctx, host);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
+    UDA_LOG(UDA_LOG_DEBUG, "Mutual TLS context configured\n");
+}
+
+
+// "[::1]" -> "::1"; anything else unchanged.
+static std::string strip_ipv6_brackets(const std::string& host)
+{
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        return host.substr(1, host.size() - 2);
+    }
+    return host;
+}
+
+static bool is_ip_literal(const std::string& host)
+{
+    const std::string h = strip_ipv6_brackets(host);
+    unsigned char buf[sizeof(struct in6_addr)];
+    return inet_pton(AF_INET, h.c_str(), buf) == 1 || inet_pton(AF_INET6, h.c_str(), buf) == 1;
+}
+
+static void connect_tls_connection(SSL_CTX* ctx)
+{
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: initiating TLS connect (mode=%s)\n", tlsModeStr(g_state.tls_mode));
+
+    g_state.ssl.reset(SSL_new(ctx));
+    if (g_state.ssl == nullptr) {
+        throw AuthError(AuthErrorCode::TlsHandshakeFailed, "SSL_new failed");
+    }
+
+    SSL_set_fd(g_state.ssl.get(), g_state.ssl_socket);
+
+    const std::string server_hostname = uda::authentication::select_verification_hostname(
+        g_state.connected_hostname,
+        g_state.host != nullptr ? g_state.host->host_name : "");
+
+    if (!server_hostname.empty()) {
+        // An IP literal is not a valid SNI name (RFC 6066 §3), and it must be matched
+        // against the certificate's IP SANs, not its DNS names.
+        const bool is_ip = is_ip_literal(server_hostname);
+        if (!is_ip) {
+            SSL_set_tlsext_host_name(g_state.ssl.get(), server_hostname.c_str());
+        }
+
+        if (clientTlsVerifyHostname()) {
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: TLS %s verification enabled for '%s'\n",
+                     is_ip ? "IP address" : "hostname", server_hostname.c_str());
+            int ok;
+            if (is_ip) {
+                ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(g_state.ssl.get()),
+                                                   strip_ipv6_brackets(server_hostname).c_str());
+            } else {
+                // SSL_set1_host is deprecated in OpenSSL 4.0 and its replacement
+                // (SSL_set1_dnsname) does not exist before 4.0. SSL_set1_host was always a
+                // thin wrapper over the verify param, which is available on every version.
+                X509_VERIFY_PARAM* param = SSL_get0_param(g_state.ssl.get());
+                X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                ok = X509_VERIFY_PARAM_set1_host(param, server_hostname.c_str(), 0);
+            }
+            if (ok != 1) {
+                throw AuthError(AuthErrorCode::TlsConfigInvalid,
+                    "Failed to configure TLS hostname verification for '" + server_hostname + "'");
+            }
+        } else {
+            AUTH_LOG(UDA_LOG_WARN,
+                "Auth: TLS hostname verification is DISABLED "
+                "(UDA_CLIENT_TLS_VERIFY_HOSTNAME=0) for host '%s'\n",
+                server_hostname.c_str());
+        }
+    } else {
+        AUTH_LOG(UDA_LOG_DEBUG,
+            "Auth: TLS hostname verification skipped — server hostname unknown at connect time\n");
+    }
+
+    int rc;
+    if ((rc = SSL_connect(g_state.ssl.get())) < 1) {
+        const int ssl_err = SSL_get_error(g_state.ssl.get(), rc);
+
+        log_openssl_errors();
+
+        if (g_state.ssl != nullptr) {
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: SSL state: %s\n", SSL_state_string(g_state.ssl.get()));
+        }
+
+        const long vr = SSL_get_verify_result(g_state.ssl.get());
+        if (vr != X509_V_OK) {
+            const char* reason = X509_verify_cert_error_string(vr);
+            AUTH_LOG(UDA_LOG_ERROR,
+                "Auth: TLS certificate verification failed: %s (mode=%s host='%s')\n",
+                reason, tlsModeStr(g_state.tls_mode), server_hostname.c_str());
+
+            if (vr == X509_V_ERR_HOSTNAME_MISMATCH) {
+                throw AuthError(AuthErrorCode::TlsHostnameMismatch,
+                    std::string("TLS hostname verification failed — certificate does not match '")
+                    + server_hostname + "': " + reason);
+            }
+            throw AuthError(AuthErrorCode::TlsHandshakeFailed,
+                std::string("TLS certificate verification failed: ") + reason);
+        }
+
+        if (ssl_err == SSL_ERROR_SYSCALL) {
+            AUTH_LOG(UDA_LOG_ERROR,
+                "Auth: TLS connect failed (SSL_ERROR_SYSCALL): connection closed by server "
+                "before handshake (mode=%s) — check UDA_CLIENT_TLS_MODE / UDA_SERVER_TLS_MODE\n",
+                tlsModeStr(g_state.tls_mode));
+        } else {
+            AUTH_LOG(UDA_LOG_ERROR,
+                "Auth: TLS connect failed (ssl_err=%s mode=%s host='%s')\n",
+                ssl_error_name(ssl_err), tlsModeStr(g_state.tls_mode), server_hostname.c_str());
+        }
+
+        if (errno != 0) {
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: system error: %s\n", strerror(errno));
+        }
+
+        throw AuthError(AuthErrorCode::TlsHandshakeFailed,
+            std::string("TLS connect failed (") + ssl_error_name(ssl_err) + ")");
+    }
+
+    AUTH_LOG(UDA_LOG_INFO, "Auth: TLS connect succeeded (version=%s cipher=%s host='%s')\n",
+             SSL_get_version(g_state.ssl.get()), SSL_get_cipher(g_state.ssl.get()), server_hostname.c_str());
+
+    X509* peer = uda_get_peer_certificate(g_state.ssl.get());
+
+    if (peer != nullptr) {
+        if ((rc = SSL_get_verify_result(g_state.ssl.get())) != X509_V_OK) {
+            const char* reason = X509_verify_cert_error_string(rc);
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: server cert verification failed: %s\n", reason);
+            X509_free(peer);
+            throw AuthError(AuthErrorCode::TlsHandshakeFailed,
+                std::string("Server certificate verification failed: ") + reason);
+        }
+
+        char work[X509_STRING_SIZE];
+        AUTH_LOG(UDA_LOG_INFO, "Auth: server cert verified — subject: %s\n",
+                 X509_NAME_oneline(X509_get_subject_name(peer), work, sizeof(work)));
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: server cert issuer: %s\n",
+                 X509_NAME_oneline(X509_get_issuer_name(peer), work, sizeof(work)));
+
+        // Date verification is performed by OpenSSL during SSL_connect() above.
+        // Log dates for diagnostics only.
+        const ASN1_TIME* before = X509_get0_notBefore(peer);
+        const ASN1_TIME* after  = X509_get0_notAfter(peer);
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: server cert validity: %s to %s\n",
+                 to_string(before).c_str(), to_string(after).c_str());
+
+        X509_free(peer);
+    } else {
+        // The server always authenticates itself, in server-only and mutual mode alike;
+        // the TLS mode only decides whether the *client* presents a certificate. A server
+        // with no certificate (an anonymous cipher suite) is unauthenticated, and the
+        // bearer token would go to whoever answered.
+        throw AuthError(AuthErrorCode::TlsHandshakeFailed,
+            "Server certificate not presented for verification");
+    }
+
+    g_state.ssl_ok = true;
+}
+
+// -------------------------------------------------------------------------
+// Boundary functions — catch AuthError, translate to UDA error stack, return stable code
 
 int initUdaClientSSL()
 {
-    // Has SSL/TLS authentication already been passed?
-    if (g_sslOK) {
+    if (g_state.ssl_ok) {
         return 0;
     }
 
-    // Has the user specified the SSL protocol on the host URL?
-    // Has the user directly specified SSL/TLS authentication?
-    // Does the connection entry in the client host configuration file have the three SSL authentication files
+    try {
+        if (!isValidTlsModeEnv("UDA_CLIENT_TLS_MODE")) {
+            throw AuthError(AuthErrorCode::TlsConfigInvalid, tlsModeErrorMessage("UDA_CLIENT_TLS_MODE"));
+        }
 
-    if (!g_sslProtocol && !uda::common::env_config::evaluate_bool_param("UDA_CLIENT_SSL_AUTHENTICATE", false)) {
-        g_sslDisabled = true;
+        TlsMode mode = getClientTlsMode();
 
-        if (g_host != nullptr) {
-            // Socket connection was opened with a host entry in the configuration file
-            if (!g_host->isSSL) {
-                // 3 files are Not present or SSL:// not specified
-                return 0;
-            } else {
-                g_sslDisabled = false;
-            }
-        } else {
+        mode = uda::authentication::resolve_client_tls_mode(
+            mode,
+            isTlsModeSet("UDA_CLIENT_TLS_MODE"),
+            g_state.ssl_protocol != 0,
+            g_state.host != nullptr && g_state.host->isSSL);
+
+        g_state.tls_mode = mode;
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Client TLS mode: %s\n", tlsModeStr(mode));
+        g_state.ssl_disabled = mode == TlsMode::Off;
+        if (g_state.ssl_disabled) {
             return 0;
         }
-    } else {
-        g_sslDisabled = false;
+
+        AUTH_LOG(UDA_LOG_INFO, "Auth: Client TLS enabled\n");
+        init_ssl_library();
+
+        g_state.ctx = create_client_context();
+
+        switch (mode) {
+            case TlsMode::Off:
+                return 0;
+            case TlsMode::ServerOnly:
+                configure_client_tls_server_only(g_state.ctx.get(), g_state.host);
+                return 0;
+            case TlsMode::Mutual:
+                configure_client_tls_mutual(g_state.ctx.get(), g_state.host);
+                return 0;
+        }
+
+        throw AuthError(AuthErrorCode::TlsConfigInvalid, "Unsupported client TLS mode");
+
+    } catch (const AuthError& e) {
+        AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS init failed [%d]: %s\n",
+                 authErrorToUdaCode(e.code), e.what());
+        UDA_ADD_ERROR(authErrorToUdaCode(e.code), e.what());
+        return authErrorToUdaCode(e.code);
     }
-
-    UDA_LOG(UDA_LOG_DEBUG, "SSL Authentication is Enabled!\n");
-
-    // Initialise
-
-    init_ssl_library();
-
-    if (!(g_ctx = createUdaClientSSLContext())) {
-        UDA_THROW_ERROR(999, "Unable to create the SSL context!");
-    }
-
-    if (configureUdaClientSSLContext(g_host) != 0) {
-        UDA_THROW_ERROR(999, "Unable to configure the SSL context!");
-    }
-
-    return 0;
 }
 
 int startUdaClientSSL()
 {
-    if (g_sslDisabled) {
+    if (g_state.ssl_disabled) {
         return 0;
     }
 
-    // Bind an SSL object with the socket
-
-    g_ssl = SSL_new(g_ctx);
-    SSL_set_fd(g_ssl, g_sslSocket);
-
-    // Connect to the server
-    int rc;
-    if ((rc = SSL_connect(g_ssl)) < 1) {
-        UDA_LOG(UDA_LOG_DEBUG, "Error connecting to the server!\n");
-        if (errno != 0) {
-            UDA_ADD_SYS_ERROR("Error connecting to the server!");
-        }
-        reportSSLErrorCode(rc);
-        return 999;
+    try {
+        connect_tls_connection(g_state.ctx.get());
+        return 0;
+    } catch (const AuthError& e) {
+        AUTH_LOG(UDA_LOG_ERROR, "Auth: TLS connect failed [%d]: %s\n",
+                 authErrorToUdaCode(e.code), e.what());
+        UDA_ADD_ERROR(authErrorToUdaCode(e.code), e.what());
+        return authErrorToUdaCode(e.code);
     }
-
-    // Get the Server certificate and verify
-    X509* peer = SSL_get_peer_certificate(g_ssl);
-
-    if (peer != nullptr) {
-
-        if ((rc = SSL_get_verify_result(g_ssl)) != X509_V_OK) {
-            // returns X509_V_OK if the certificate was not obtained as no error occurred!
-            UDA_ADD_ERROR(999, X509_verify_cert_error_string(rc));
-            X509_free(peer);
-            UDA_LOG(UDA_LOG_DEBUG, "SSL Server certificate presented but verification error!\n");
-            UDA_THROW_ERROR(999, "SSL Server certificate presented but verification error!");
-        }
-
-        // Server's details - not required apart from logging
-
-        char work[X509_STRING_SIZE];
-        UDA_LOG(UDA_LOG_DEBUG, "Server certificate verified\n");
-        UDA_LOG(UDA_LOG_DEBUG, "X509 subject: %s\n",
-                X509_NAME_oneline(X509_get_subject_name(peer), work, sizeof(work)));
-        UDA_LOG(UDA_LOG_DEBUG, "X509 issuer: %s\n",
-                X509_NAME_oneline(X509_get_issuer_name(peer), work, sizeof(work)));
-
-        // Verify Date validity
-
-        const ASN1_TIME* before = X509_get_notBefore(peer);
-        const ASN1_TIME* after = X509_get_notAfter(peer);
-
-        time_t current_time = time(nullptr);
-        char* c_time_string = ctime(&current_time);
-
-        std::string before_string = to_string(before);
-
-        UDA_LOG(UDA_LOG_DEBUG, "Server X509 not before: %s\n", before_string.c_str());
-        if ((rc = compare_x509_time(before, &current_time)) >= 0) {// Not Before is after Now!
-            X509_free(peer);
-            UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-            UDA_LOG(UDA_LOG_DEBUG, "Server X509 not before date is before the current date!\n");
-            UDA_LOG(UDA_LOG_DEBUG,
-                    "The Server's SSL/x509 certificate is Not Valid - the Vaidity Date is in the future!\n");
-            UDA_THROW_ERROR(999, "The Server's SSL/x509 certificate is Not Valid - the Vaidity Date is in the future");
-        }
-
-        std::string after_string = to_string(after);
-
-        UDA_LOG(UDA_LOG_DEBUG, "Server X509 not after   : %s\n", after_string.c_str());
-        if ((rc = compare_x509_time(after, &current_time)) <= 0) {// Not After is before Now!
-            X509_free(peer);
-            UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-            UDA_LOG(UDA_LOG_DEBUG, "Server X509 not after date is after the current date!\n");
-            UDA_LOG(UDA_LOG_DEBUG, "The Server's SSL/x509 certificate is Not Valid - the Date has Expired!\n");
-            UDA_THROW_ERROR(999, "The Server's SSL/x509 certificate is Not Valid - the Date has Expired!");
-        }
-
-        UDA_LOG(UDA_LOG_DEBUG, "Current Time               : %s\n", c_time_string);
-
-        X509_free(peer);
-
-    } else {
-        X509_free(peer);
-        UDA_LOG(UDA_LOG_DEBUG, "Server certificate not presented for verification!\n");
-        UDA_THROW_ERROR(999, "Server certificate not presented for verification!");
-    }
-
-    // Print out connection details
-
-    UDA_LOG(UDA_LOG_DEBUG, "SSL version: %s\n", SSL_get_version(g_ssl));
-    UDA_LOG(UDA_LOG_DEBUG, "SSL cipher: %s\n", SSL_get_cipher(g_ssl));
-
-    // SSL/TLS authentication has been passed - do not repeat
-
-    g_sslOK = true;
-
-    return 0;
 }
 
 int writeUdaClientSSL(void* iohandle, char* buf, int count)
 {
-    // This routine is only called when there is something to write to the Server
-    // SSL uses an all or nothing approach when the socket is blocking - an SSL error or incomplete write
-    // means the write has failed
-
     int rc, err = 0;
 
-    fd_set wfds;        // File Descriptor Set for Writing to the Socket
+    fd_set wfds;
     struct timeval tv;
 
-    // Block till it's possible to write to the socket or timeout
+    udaUpdateSelectParms(g_state.ssl_socket, &wfds, &tv);
 
-    udaUpdateSelectParms(g_sslSocket, &wfds, &tv);
-
-    while ((rc = select(g_sslSocket + 1, nullptr, &wfds, nullptr, &tv)) <= 0) {
-        if (rc < 0) {    // Error
+    while ((rc = select(g_state.ssl_socket + 1, nullptr, &wfds, nullptr, &tv)) <= 0) {
+        if (rc < 0) {
             if (errno == EBADF) {
                 UDA_LOG(UDA_LOG_DEBUG, "Socket is closed! Data access failed!.\n");
             } else {
@@ -501,24 +522,21 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
 
 #ifndef _WIN32
         int fopts = 0;
-        if ((rc = fcntl(g_sslSocket, F_GETFL, &fopts)) < 0 || errno == EBADF) {
-            // Is the socket closed? Check status flags
+        if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 || errno == EBADF) {
             err = 999;
             UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
             return -1;
         }
 #endif
 
-        udaUpdateSelectParms(g_sslSocket, &wfds, &tv);
+        udaUpdateSelectParms(g_state.ssl_socket, &wfds, &tv);
     }
-
-    // set SSL_MODE_AUTO_RETRY flag of the SSL_CTX_set_mode to disable automatic renegotiation?
 
     rc = SSL_write(getUdaClientSSL(), buf, count);
 
     switch (SSL_get_error(getUdaClientSSL(), rc)) {
         case SSL_ERROR_NONE:
-            if (rc != count) {    // Check the write is complete
+            if (rc != count) {
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "Incomplete write to socket!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, "writeUdaClientSSL", err, "Incomplete write to socket!");
@@ -533,8 +551,8 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
             addIdamError(UDA_CODE_ERROR_TYPE, "writeUdaClientSSL", err, "Write to socket failed!");
 #ifndef _WIN32
             int fopts = 0;
-            if ((rc = fcntl(g_sslSocket, F_GETFL, &fopts)) < 0 ||
-                errno == EBADF) {    // Is the socket closed? Check status flags
+            if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
+                errno == EBADF) {
                 UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
             }
 #endif
@@ -552,14 +570,12 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
 
     int maxloop = 0;
 
-    // Wait till it's possible to read from socket 
+    udaUpdateSelectParms(g_state.ssl_socket, &rfds, &tv);
 
-    udaUpdateSelectParms(g_sslSocket, &rfds, &tv);
-
-    while (((rc = select(g_sslSocket + 1, &rfds, nullptr, nullptr, &tv)) <= 0)
+    while (((rc = select(g_state.ssl_socket + 1, &rfds, nullptr, nullptr, &tv)) <= 0)
             && maxloop++ < MAXLOOP) {
 
-        if (rc < 0) {    // Error
+        if (rc < 0) {
             int serrno = errno;
             addIdamError(UDA_SYSTEM_ERROR_TYPE, "readUdaClientSSL", errno, "Socket is Closed!");
             if (serrno == EBADF) {
@@ -576,29 +592,27 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
         }
 #ifndef _WIN32
         int fopts = 0;
-        if ((rc = fcntl(g_sslSocket, F_GETFL, &fopts)) < 0 ||
-            errno == EBADF) {    // Is the socket closed? Check status flags
+        if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
+            errno == EBADF) {
             err = 999;
             UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
             return -1;
         }
 #endif
 
-        udaUpdateSelectParms(g_sslSocket, &rfds, &tv);        // Keep blocking and wait for data
+        udaUpdateSelectParms(g_state.ssl_socket, &rfds, &tv);
     }
-
-// First byte of encrypted data received but need the full record in buffer before SSL can decrypt
 
     int blocked;
     do {
         blocked = 0;
         rc = SSL_read(getUdaClientSSL(), buf, count);
 
-        switch (SSL_get_error(getUdaClientSSL(), rc)) {    // check for SSL errors
-            case SSL_ERROR_NONE:                // clean read
+        switch (SSL_get_error(getUdaClientSSL(), rc)) {
+            case SSL_ERROR_NONE:
                 break;
 
-            case SSL_ERROR_ZERO_RETURN:    // connection closed by server (not caught by select?)
+            case SSL_ERROR_ZERO_RETURN:
                 reportSSLErrorCode(rc);
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "Server socket connection closed!\n");
@@ -606,42 +620,46 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
                              "Server socket connection closed!");
                 return -1;
 
-            case SSL_ERROR_WANT_READ:    // the operation did not complete, try again
+            case SSL_ERROR_WANT_READ:
                 blocked = 1;
                 break;
 
-            case SSL_ERROR_WANT_WRITE:    //the operation did not complete, error
+            case SSL_ERROR_WANT_WRITE:
                 reportSSLErrorCode(rc);
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "A read operation failed!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err, "A read operation failed!");
                 return -1;
 
-            case SSL_ERROR_SYSCALL:    //some I/O error occured - disconnect?
+            case SSL_ERROR_SYSCALL:
                 reportSSLErrorCode(rc);
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "Socket read I/O error!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err, "Socket read I/O error!");
                 return -1;
 
-            default:            //some other error
+            default:
                 reportSSLErrorCode(rc);
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "Read from socket failed!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err, "Read from socket failed!");
 #ifndef _WIN32
                 int fopts = 0;
-                if ((rc = fcntl(g_sslSocket, F_GETFL, &fopts)) < 0 ||
-                    errno == EBADF) {    // Is the socket closed? Check status flags
+                if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
+                    errno == EBADF) {
                     UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
                 }
 #endif
                 return -1;
         }
 
-    } while (SSL_pending(getUdaClientSSL()) && !blocked);    // data remaining in buffer or re-read attempt
+    // Return after one successful SSL_read, even if it filled less than `count`: XDR
+    // asks again for the rest. Looping on SSL_pending() here re-read into the start of
+    // `buf`, overwriting bytes already read, whenever a TLS record outlasted one call.
+    // WANT_READ (nothing decrypted yet) is the only reason to retry.
+    } while (blocked);
 
     return rc;
 }
 
-#endif   // !SERVERBUILD && SSLAUTHENTICATION 
+#endif   // !SERVERBUILD && SSLAUTHENTICATION

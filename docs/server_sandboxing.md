@@ -152,6 +152,12 @@ such as `etc/machine.d/<host>.cfg` or `etc/plugins.d/*.cfg`:
 UDA_LANDLOCK_READONLY_PATHS+=":/srv/uda/data"
 ```
 
+The same applies to authentication files kept outside the configuration directory: the
+TLS certificate, key, CA and CRL files, and the identity-provider file named by
+`UDA_SERVER_AUTH_CONFIG`. The server reads them after the policy is enforced, and a
+file it cannot read fails closed: the TLS handshake or every bearer token is refused. See
+[authentication](/UDA/authentication).
+
 ### Writing a policy by hand
 
 For a server launched some other way, set the lists directly. For example, after

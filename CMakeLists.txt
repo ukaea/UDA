@@ -153,6 +153,7 @@ endif()
 
 option( CLIENT_ONLY "Only build UDA client" OFF )
 option( SERVER_ONLY "Only build UDA server" OFF )
+option( ENABLE_SERVER2 "Build the experimental uda_server2 (not for production)" OFF )
 option( BUILD_SHARED_LIBS "Build shared libraries" OFF )
 option( NO_MEMCACHE "Do not attempt to build with libmemcached support" ON )
 option( ENABLE_CAPNP "Enable Cap’n Proto serialisation" OFF )
@@ -203,10 +204,51 @@ if( NOT CLIENT_ONLY AND NOT BUILD_SHARED_LIBS )
   message( FATAL_ERROR "cannot compile client AND server when BUILD_SHARED_LIBS is not set" )
 endif()
 
-if( SSLAUTHENTICATION )
-  message( "Including SSL/RTL X509 User Authentication" )
+option( ENABLE_TLS      "Enable TLS/SSL transport encryption" OFF )
+option( ENABLE_OIDC_AUTH "Enable OIDC bearer-token authentication" OFF )
+option( ENABLE_AUTH     "Enable TLS and OIDC authentication (umbrella)" OFF )
+# Legacy name for ENABLE_AUTH. It used to mean TLS only; it now also enables OIDC, which
+# brings in libcurl, jwt-cpp and toml++ (see docs/authentication.md, "Building").
+option( SSLAUTHENTICATION "Legacy umbrella; prefer ENABLE_AUTH" OFF )
+
+if( ENABLE_AUTH OR SSLAUTHENTICATION )
+  set( ENABLE_TLS      ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
+  set( ENABLE_OIDC_AUTH ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
+endif()
+
+# OIDC always comes with TLS, so a bearer token can always be sent encrypted. Sending one
+# over plain TCP for local development is a run-time choice (UDA_ALLOW_TOKEN_WITHOUT_TLS),
+# not a build option.
+if( ENABLE_OIDC_AUTH AND NOT ENABLE_TLS )
+  message( STATUS "ENABLE_OIDC_AUTH: enabling ENABLE_TLS, which OIDC requires" )
+  set( ENABLE_TLS ON CACHE BOOL "Enabled by ENABLE_OIDC_AUTH" FORCE )
+endif()
+
+if( ENABLE_TLS )
+  message( "Including TLS/SSL transport authentication" )
   add_definitions( -DSSLAUTHENTICATION )
-endif() 
+endif()
+
+if( ENABLE_OIDC_AUTH )
+  message( "Including OIDC bearer-token authentication" )
+  add_definitions( -DOIDCAUTHENTICATION )
+  # jwt-cpp defaults to picojson traits. UDA uses nlohmann everywhere, so picojson is
+  # disabled globally rather than per-include: the setting changes jwt-cpp's own types,
+  # so every translation unit that sees jwt.h must agree on it.
+  add_definitions( -DJWT_DISABLE_PICOJSON )
+endif()
+
+# External header-only dependencies (nlohmann/json, jwt-cpp): system packages where
+# available, pinned downloads otherwise. See cmake/UdaExternalDependencies.cmake.
+include( UdaExternalDependencies )
+
+# nlohmann/json is used by the client as well as the server, so it is always needed.
+uda_require_nlohmann_json()
+
+if( ENABLE_OIDC_AUTH )
+  uda_require_jwt_cpp()
+  uda_require_tomlplusplus()
+endif()
 
 if( BUILD_SHARED_LIBS )
   message( "Build shared libraries asked" )
@@ -229,6 +271,13 @@ if( TARGET LibMemcached::LibMemcached )
   set( EXTRA_LD_LIBRARY_PATHS "${LIBMEMCACHED_LIB_DIR}" )
 else()
   add_compile_definitions( NOLIBMEMCACHED )
+endif()
+
+# Old compilers' std::filesystem library (UDA_STDFS_LIBRARY, above; e.g. GCC 8 on Rocky 8).
+# Linked globally so that every target compiling a source that uses it gets it, including
+# tests that build sources such as refusal_log.cpp directly rather than linking a library.
+if( UDA_STDFS_LIBRARY )
+  link_libraries( ${UDA_STDFS_LIBRARY} )
 endif()
 
 add_subdirectory( source )

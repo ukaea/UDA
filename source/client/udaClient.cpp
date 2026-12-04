@@ -1,6 +1,7 @@
 #include "udaClient.h"
 
 #include <cstdlib>
+#include <string>
 #include <vector>
 #include <algorithm>
 #include <tuple>
@@ -36,12 +37,13 @@
 #  endif
 #endif
 
+#include <authentication/auth_log.h>
+#include <authentication/tls_mode.h>
+#include <common/uda_env_options.hpp>
+
 //------------------------------------------------ Static Globals ------------------------------------------------------
 
-#if !defined(FATCLIENT) || !defined(NOLIBMEMCACHED)
-//static int protocol_version = 9;
-#endif
-int client_version = 10;          // previous version
+int client_version = 11;
 
 //----------------------------------------------------------------------------------------------------------------------
 // FATCLIENT objects shared with server code
@@ -60,6 +62,14 @@ LOGSTRUCTLIST* g_log_struct_list = nullptr;
 
 CLIENT_BLOCK client_block;
 thread_local SERVER_BLOCK server_block;
+
+// Storage for the bearer token that client_block.authenticationBlock.payload points at.
+// client_block is copied by value into and out of per-thread state (udaLockThread /
+// udaUnlockThread), so the payload must not be heap memory that client_block owns and
+// frees: one thread would free a buffer another thread's saved copy still points to.
+// The token comes from the process environment, so one copy serves every thread; the
+// payload pointer is re-aimed at it before each send.
+static std::string g_auth_token;
 
 time_t tv_server_start = 0;
 time_t tv_server_end = 0;
@@ -518,16 +528,6 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 			time(&tv_server_start);        // Start the Clock again: Age of Server
 
             //-------------------------------------------------------------------------
-            // Connect to the server with SSL (X509) authentication
-
-#  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            // Create the SSL binding and context, and verify the server certificate
-            if ((err = initUdaClientSSL()) != 0) {
-                break;
-            }
-#  endif
-
-            //-------------------------------------------------------------------------
             // Create the XDR Record Streams
             std::tie(client_input, client_output) = clientCreateXDRStream();
 
@@ -545,9 +545,41 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 #  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
         // Create the SSL binding and context, and verify the server certificate
         if (initServer) {
+            // Create the SSL context and load certificates. This must follow
+            // createConnection(): that is where the target host-list entry and any SSL://
+            // prefix are recorded, and the TLS mode is resolved from them.
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: initialising TLS context\n");
+            if ((err = initUdaClientSSL()) != 0) {
+                break;
+            }
+            // The XDR streams were created before the TLS mode was known, and they bind
+            // plain-socket or SSL read/write callbacks at creation. Rebuild them now that
+            // initUdaClientSSL() has settled it. They are static, so the pointers that
+            // createConnection() stored in the socket list stay valid.
+            if (client_input->x_ops != nullptr) {
+                xdr_destroy(client_input);
+            }
+            if (client_output->x_ops != nullptr) {
+                xdr_destroy(client_output);
+            }
+            std::tie(client_input, client_output) = clientCreateXDRStream();
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: initiating TLS handshake\n");
             if ((err = startUdaClientSSL()) != 0) {
                 break;
             }
+        }
+#  elif !defined(FATCLIENT)
+        // This client was not compiled with TLS support.  Fail early if TLS is requested
+        // so the user gets a clear message instead of a cryptic XDR/socket error.
+        if (getClientTlsMode() != TlsMode::Off) {
+            const char* var = tlsModeSourceVar("UDA_CLIENT_TLS_MODE", "UDA_CLIENT_SSL_AUTHENTICATE");
+            const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
+                + " but this UDA client was built without SSLAUTHENTICATION support; rebuild with "
+                  "SSLAUTHENTICATION enabled or set UDA_CLIENT_TLS_MODE=off";
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg.c_str());
+            err = UDA_TLS_ERR_CONFIG_INVALID;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg.c_str());
+            break;
         }
 #  endif
 
@@ -605,6 +637,67 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 
         //------------------------------------------------------------------------------
         // User Authentication at startup
+
+        const char* token = getenv("UDA_AUTH_TOKEN");
+#ifndef FATCLIENT
+        // The protocol caps the token size. Without this check an oversized token fails
+        // inside XDR encoding as an unexplained "Protocol 10 Error".
+        if (token != nullptr && strlen(token) > UDA_MAX_AUTH_PAYLOAD_LENGTH) {
+            err = UDA_AUTH_ERR_TOKEN_INVALID;
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                "UDA_AUTH_TOKEN is %zu bytes, larger than the %u-byte maximum the UDA protocol "
+                "carries; request a smaller token (fewer groups or roles in its claims)",
+                strlen(token), UDA_MAX_AUTH_PAYLOAD_LENGTH);
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
+            break;
+        }
+#endif
+        if (token != nullptr) {
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN is set\n");
+
+            // A bearer token on an unencrypted connection is readable by anything on the
+            // path, and replayable by anyone who reads it, so it is not sent. Local
+            // development against a plain-TCP server opts in with
+            // UDA_ALLOW_TOKEN_WITHOUT_TLS=1. Judge by the mode TLS setup actually resolved
+            // (an SSL:// host means mutual TLS even with UDA_CLIENT_TLS_MODE unset), not by
+            // the environment alone.
+#  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+            const bool cleartext = getUdaClientSSLDisabled();
+#  elif !defined(FATCLIENT)
+            const bool cleartext = true;
+#  else
+            const bool cleartext = false; // no network connection in a fat client
+#  endif
+            if (cleartext) {
+                if (!uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+                    err = UDA_TLS_ERR_CONFIG_INVALID;
+                    const char* msg =
+                        "UDA_AUTH_TOKEN is set but the connection is not encrypted (TLS mode off); "
+                        "the token was not sent. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
+                        "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local development only";
+                    AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
+                    break;
+                }
+                AUTH_LOG(UDA_LOG_WARN,
+                    "Auth: sending a bearer token over an unencrypted connection because "
+                    "UDA_ALLOW_TOKEN_WITHOUT_TLS is set — do not use this in production\n");
+            }
+
+            client_block.clientFlags |= CLIENTFLAG_AUTHENTICATE;
+            client_block.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
+            g_auth_token = token;
+            // XDR only reads the payload when sending, so a non-owning pointer is enough.
+            client_block.authenticationBlock.payload =
+                reinterpret_cast<unsigned char*>(const_cast<char*>(g_auth_token.c_str()));
+            client_block.authenticationBlock.payload_length = static_cast<unsigned int>(g_auth_token.size());
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: attached authentication block type=bearer payload_length=%u\n",
+                     client_block.authenticationBlock.payload_length);
+        } else {
+            AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN not set, no bearer token will be sent\n");
+        }
 
 #ifndef FATCLIENT   // <========================== Client Server Code Only
 
@@ -1050,7 +1143,7 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //------------------------------------------------------------------------------
         // End of Error Trap Loop
 
-    } while (0);
+    } while (false);
 
     // 4 Possible Error States:
     //
@@ -1241,8 +1334,6 @@ void udaFree(int handle)
     // Free Heap Memory (Not the Data Blocks themselves: These will be re-used.)
 
     char* cptr;
-    DIMS* ddims;
-    int rank;
 
     DATA_BLOCK* data_block = getIdamDataBlock(handle);
 
@@ -1336,8 +1427,8 @@ void udaFree(int handle)
             break;
     }
 
-    rank = data_block->rank;
-    ddims = data_block->dims;
+    const int rank = static_cast<int>(data_block->rank);
+    DIMS* ddims = data_block->dims;
 
     if ((cptr = data_block->data) != nullptr) {
         free(cptr);
@@ -1653,7 +1744,7 @@ const char* getIdamServerErrorMsg()
 */
 int getIdamServerErrorStackSize()
 {
-    return server_block.idamerrorstack.nerrors;     // Server Error Stack Size (No.Records)
+    return static_cast<int>(server_block.idamerrorstack.nerrors);     // Server Error Stack Size (No.Records)
 }
 
 //! the Type of server error of a specific server error record

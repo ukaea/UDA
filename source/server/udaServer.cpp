@@ -10,6 +10,9 @@
 #include <string>
 #include <stdexcept>
 
+#include <authentication/auth_error.h>
+#include <authentication/auth_log.h>
+#include <authentication/claims.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -26,6 +29,9 @@
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
+#ifdef OIDCAUTHENTICATION
+#  include "handshake_auth.h"
+#endif
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
@@ -33,20 +39,33 @@
 #include "udaLegacyServer.h"
 #include "initPluginList.h"
 #include "landlock.h"
+#include "writer.h"
 
 #ifdef SECURITYENABLED
 #  include <security/serverAuthentication.h>
 #endif
 
+// The SECURITYENABLED path replaces handshakeClient() with authenticateClient(), which
+// never runs the bearer-token gate: with OIDC also enabled, UDA_SERVER_AUTHENTICATION=OIDC
+// would serve every client unchecked. Refuse the combination at build time.
+#if defined(SECURITYENABLED) && defined(OIDCAUTHENTICATION)
+#  error "SECURITYENABLED bypasses the OIDC bearer-token handshake; build with ENABLE_OIDC_AUTH=OFF or without SECURITYENABLED"
+#endif
+
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
 #  include <authentication/udaServerSSL.h>
 #endif
+#include <ctime>
+
+#include <authentication/auth_session.h>
+#include <authentication/refusal_log.h>
+#include <authentication/tls_mode.h>
 
 //--------------------------------------------------------------------------------------
 // static globals
 
-constexpr int server_version = 10;
-static int protocol_version = 10;
+constexpr int server_version = 11;
+static int protocol_version = 11;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
@@ -77,15 +96,18 @@ static int apply_landlock_policy(SERVER_BLOCK* server_block);
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
                          METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
                          DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown,
-                         uda::cache::UdaCache* cache,
-                         LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
-                         int* server_timeout);
+                         uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
+                         const unsigned int* total_datablock_size, int* server_timeout,
+                         const uda::authentication::PayloadType& auth_payload,
+                         const uda::authentication::AuthSession& auth_session);
 
 static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
                         SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
                         ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
                         XDR* server_input, XDR* server_output, unsigned int* total_datablock_size,
-                        int* server_tot_block_time, int* server_timeout);
+                        int* server_tot_block_time, int* server_timeout,
+                        const uda::authentication::PayloadType& auth_payload,
+                        const uda::authentication::AuthSession& auth_session);
 
 static int
 reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
@@ -100,7 +122,9 @@ static int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_b
 #else
 static int
 handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
-                LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output);
+                LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
+                uda::authentication::PayloadType& auth_payload,
+                uda::authentication::AuthSession& auth_session);
 #endif
 
 //--------------------------------------------------------------------------------------
@@ -109,8 +133,7 @@ handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* ser
 int udaServer(CLIENT_BLOCK client_block)
 {
     int err = 0;
-    METADATA_BLOCK metadata_block;
-    memset(&metadata_block, '\0', sizeof(METADATA_BLOCK));
+    METADATA_BLOCK metadata_block = {};
 
     REQUEST_BLOCK request_block;
     SERVER_BLOCK server_block;
@@ -131,6 +154,9 @@ int udaServer(CLIENT_BLOCK client_block)
     io_data.server_tot_block_time = &server_tot_block_time;
     io_data.server_timeout = &server_timeout;
 
+    uda::authentication::PayloadType auth_payload = uda::authentication::no_claims();
+    uda::authentication::AuthSession auth_session;
+
     //-------------------------------------------------------------------------
     // Initialise the Error Stack & the Server Status Structure
     // Reinitialised after each logging action
@@ -146,14 +172,16 @@ int udaServer(CLIENT_BLOCK client_block)
 
     static unsigned int total_datablock_size = 0;
 
-    if ((err = startupServer(&server_block, server_input, server_output, &io_data)) != 0) return err;
+    if ((err = startupServer(&server_block, server_input, server_output, &io_data)) != 0) {
+        return err;
+    }
 
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
 #else
     int server_closedown = 0;
     err = handshakeClient(&client_block, &server_block, &server_closedown, &log_struct_list, server_input,
-                          server_output);
+                          server_output, auth_payload, auth_session);
 #endif
 
     DATA_BLOCK_LIST data_block_list;
@@ -164,7 +192,8 @@ int udaServer(CLIENT_BLOCK client_block)
         int fatal = 0;
         doServerLoop(&request_block, &data_block_list, &client_block, &server_block, &metadata_block, &actions_desc,
                      &actions_sig, &fatal, cache, &log_struct_list, server_input, server_output,
-                     &total_datablock_size, &server_tot_block_time, &server_timeout);
+                     &total_datablock_size, &server_tot_block_time, &server_timeout, auth_payload,
+                     auth_session);
     }
 
     err = doServerClosedown(&client_block, &request_block, &data_block_list, server_tot_block_time, server_timeout);
@@ -381,7 +410,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                   METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
-                  int* server_timeout)
+                  int* server_timeout, const uda::authentication::PayloadType& auth_payload,
+                  const uda::authentication::AuthSession& auth_session)
 {
     UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #1 Loop\n");
 
@@ -392,6 +422,13 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     //       Pass Back and Await Client Instruction
 
     int err = 0;
+
+    // The client re-sends the CLIENT_BLOCK, bearer token included, on every request, and
+    // initClientBlock zeroes the authentication block. Release the previous request's
+    // decoded payload first — otherwise each request orphans up to
+    // MAX_AUTH_PAYLOAD_LENGTH for the lifetime of the connection.
+    free(client_block->authenticationBlock.payload);
+    client_block->authenticationBlock.payload = nullptr;
 
     initClientBlock(client_block, 0, "");
 
@@ -416,6 +453,37 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
         *fatal = 1;
         return err;
+    }
+
+    // The session is bounded by the token as well as by the connection: it lasts for the
+    // lifetime of the connection or the lifetime of the token, whichever is shorter.
+    //
+    // This is checked here, having just received the request, rather than before the
+    // server blocks waiting for one. The server can sit idle for minutes between
+    // requests, so a check made before the wait is a check against a time that has since
+    // passed — and it would serve one more request on an expired token.
+    //
+    // The expiry comes from the token verified at the handshake, not from whatever the
+    // client last sent: a later token is not decoded at all, let alone trusted.
+    //
+    // A client that is closing down is not refused: it is leaving anyway, the closedown
+    // test below handles it, and replying would write to a socket it has already closed.
+    const bool client_closing =
+        client_block->timeout == 0 || (client_block->clientFlags & CLIENTFLAG_CLOSEDOWN);
+    if (!client_closing && auth_session.expired(std::time(nullptr))) {
+        AUTH_LOG(UDA_LOG_INFO,
+            "Auth: bearer token for this session has expired; closing the connection\n");
+        {
+            using namespace uda::authentication;
+            auto rec = client_refusal(RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired,
+                UDA_AUTH_ERR_TOKEN_EXPIRED, "Session token expired mid-connection; connection closed",
+                client_block->version, client_block->uid);
+            rec.token_error = "expired";
+            record_refused_request(rec);
+        }
+        *server_closedown = 1;
+        UDA_THROW_ERROR(UDA_AUTH_ERR_TOKEN_EXPIRED,
+            "The bearer token for this session has expired; reconnect with a new token");
     }
 
     *server_timeout = client_block->timeout;         // User specified Server Lifetime
@@ -732,7 +800,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         int depth = 0;
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
-                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version);
+                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
+                         auth_payload);
 
         cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8, CLIENTFLAG_CACHE,
                     log_struct_list, private_flags, malloc_source);
@@ -820,7 +889,8 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                  SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
                  ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
                  XDR* server_input, XDR* server_output, unsigned int* total_datablock_size, int* server_tot_block_time,
-                 int* server_timeout)
+                 int* server_timeout, const uda::authentication::PayloadType& auth_payload,
+                 const uda::authentication::AuthSession& auth_session)
 {
     int err = 0;
 
@@ -842,12 +912,20 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         int server_closedown = 0;
         err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
-                            total_datablock_size, server_timeout);
+                            total_datablock_size, server_timeout, auth_payload, auth_session);
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
 
         if (server_closedown) {
+            // A closedown carrying an error means the server is ending the session for a
+            // reason the client needs to know — an expired session token, say. Say so
+            // before closing, or the client sees only a dropped socket and reports
+            // "No Data waiting at Socket", which explains nothing.
+            if (err != 0) {
+                reportToClient(server_block, data_block_list, client_block, err, metadata_block,
+                               log_struct_list, server_input, server_output, total_datablock_size);
+            }
             break;
         }
 
@@ -959,6 +1037,8 @@ int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, 
     fflush(nullptr);
 
     udaCloseLogging();
+    closeAuthLog();
+    uda::authentication::close_refusal_log();
 
     //----------------------------------------------------------------------------
     // Close the SSL binding and context
@@ -1030,7 +1110,9 @@ int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block)
 #endif
 
 int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
-                    LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output)
+                    LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
+                    uda::authentication::PayloadType& auth_payload,
+                    uda::authentication::AuthSession& auth_session)
 {
     // Exchange version details - once only
 
@@ -1055,6 +1137,18 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                              malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
+            if (!serverReceivedAnyBytes()) {
+                // The client connected and hung up without sending anything: a TCP health
+                // check, or a client that refused to send its token in cleartext (710). Nothing
+                // was refused, so there is nothing for the audit log.
+                UDA_LOG(UDA_LOG_DEBUG, "client closed the connection without sending a client block\n");
+            } else {
+                using namespace uda::authentication;
+                auto rec = client_refusal(RefusalStage::ClientBlock, RefusalReason::ClientBlockMalformed,
+                    err, "CLIENT_BLOCK XDR decode failure (Protocol 10)", client_block->version);
+                rec.decode_error = "Protocol 10 Error";
+                record_refused_request(rec);
+            }
         }
 
         if (err == 0) {
@@ -1072,34 +1166,81 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     if (err != 0) return err;
 
-    // Flush (mark as at EOF) the input socket buffer (not all client state data may have been read - version dependent)
+    int auth_err = 0; // non-zero: the client is refused with this code once it has been told why
 
-    // Protocol Version: Lower of the client and server version numbers
-    // This defines the set of elements within data structures passed between client and server
-    // Must be the same on both sides of the socket
-    // set in xdr_client
+#ifdef OIDCAUTHENTICATION
+    // An empty value counts as unset, in both this branch and the non-OIDC one below.
+    const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION");
+    if (auth_env != nullptr && auth_env[0] != '\0') {
+        const auto gate = uda::server::check_oidc_client_auth(client_block, auth_env);
+        if (gate.failed) {
+            UDA_ADD_ERROR(gate.error_code, gate.message.c_str());
+            concatUdaError(&server_block->idamerrorstack);
+            auth_err = gate.error_code;
+        } else {
+            auth_payload = gate.auth_payload;
+            // The session lasts for the connection or the token, whichever is shorter.
+            auth_session = uda::authentication::make_auth_session(auth_payload, gate.clock_skew_seconds);
+            const long remaining = auth_session.seconds_remaining(std::time(nullptr));
+            if (remaining >= 0) {
+                AUTH_LOG(UDA_LOG_INFO,
+                    "Auth: session authenticated; token expires in %lds, connection will close then\n",
+                    remaining);
+            } else {
+                AUTH_LOG(UDA_LOG_INFO,
+                    "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
+            }
+        }
+        // Free the XDR-decoded payload regardless of auth outcome. From here the token has
+        // served its purpose: the session runs on the claims just verified, and later
+        // copies arriving with each request are dropped without being decoded at all.
+        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_BEARER) {
+            free(client_block->authenticationBlock.payload);
+            client_block->authenticationBlock.payload = nullptr;
+        }
+        udaDiscardAuthenticationPayload(true);
+    }
+#else
+    // Built without OIDC support: if the operator asked for token authentication, refuse
+    // rather than silently serving every client unauthenticated (fail closed, as
+    // startupServer does for UDA_SERVER_TLS_MODE without SSLAUTHENTICATION).
+    if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+            "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+            "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
+            auth_env);
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
+        auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
+        UDA_ADD_ERROR(auth_err, msg);
+        concatUdaError(&server_block->idamerrorstack);
+    }
+#endif
 
-    //protocolVersion = serverVersion;
-    //if(client_block.version < serverVersion) protocolVersion = client_block.version;
-    //if(client_block.version < server_block.version) protocolVersion = client_block.version;
-
-    // Send the server block
+    // Send the server block (with any auth errors included so the client knows why)
 
     UDA_LOG(UDA_LOG_DEBUG, "Sending Initial Server Block \n");
     printServerBlock(*server_block);
 
-    int protocol_id = UDA_PROTOCOL_SERVER_BLOCK;        // Receive Server Block: Server Aknowledgement
+    int protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
 
     if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
                          server_block, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
         UDA_THROW_ERROR(err, "Protocol 11 Error (Server Block #1)");
     }
 
-    if (!xdrrec_endofrecord(server_output, 1)) {    // Send data now
+    if (!xdrrec_endofrecord(server_output, 1)) {
         UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_7, "Protocol 7 Error (Server Block)");
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "Initial Server Block sent without error\n");
+
+    // Auth failure: signal server_closedown so the caller skips the request loop.
+    // The client has already received the stable error code in the server block above.
+    if (auth_err != 0) {
+        *server_closedown = 1;
+        return auth_err;
+    }
 
     // If the protocol version is legacy (<=6), then divert full control to a legacy server
 
@@ -1188,12 +1329,26 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
     // Identify the authenticated user for service authorisation
 
     putUdaServerSSLSocket(0);
-    
+
     int err = 0;
     if ((err = startUdaServerSSL()) != 0) {
         return err;
     }
 
+#else
+    // Server was not compiled with SSL support.  Fail early if the operator has set TLS env vars —
+    // without this check the client sends a TLS ClientHello, the server tries to parse it as an
+    // XDR record mark (~369 MB length field), and both sides hang until timeout with no
+    // intelligible error message.
+    if (getServerTlsMode() != TlsMode::Off) {
+        const char* var = tlsModeSourceVar("UDA_SERVER_TLS_MODE", "UDA_SERVER_SSL_AUTHENTICATE");
+        const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
+            + " but this UDA server was built without SSLAUTHENTICATION. Rebuild with "
+              "SSLAUTHENTICATION enabled or set UDA_SERVER_TLS_MODE=off.";
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg.c_str());
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
+        return UDA_TLS_ERR_CONFIG_INVALID;
+    }
 #endif
 
     //-------------------------------------------------------------------------

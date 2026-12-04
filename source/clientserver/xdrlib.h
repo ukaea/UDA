@@ -29,6 +29,16 @@ int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);
 
+// Largest bearer token the authentication block carries, in bytes. Enforced on encode
+// and decode; the client checks it up front so an oversized token gets a clear error.
+#define UDA_MAX_AUTH_PAYLOAD_LENGTH 16384u
+
+bool_t xdr_authentication_block(XDR* xdrs, AUTHENTICATION_BLOCK* str);
+
+// Server only. After the handshake the token has already been verified and the session
+// runs on the claims from that verification, so subsequent copies are read off the wire
+// and dropped without being allocated or parsed. See the note in xdrlib.cpp.
+void udaDiscardAuthenticationPayload(bool discard);
 bool_t xdr_meta(XDR* xdrs, DATA_BLOCK* str);
 bool_t xdr_securityBlock1(XDR* xdrs, SECURITY_BLOCK* str);
 bool_t xdr_securityBlock2(XDR* xdrs, SECURITY_BLOCK* str);

@@ -44,16 +44,19 @@ void allocPluginList(int count, PLUGINLIST* plugin_list)
 void resetPlugins(const PLUGINLIST* plugin_list)
 {
     REQUEST_DATA request_block;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
+    IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
-    idam_plugin_interface.interfaceVersion = 1;
     idam_plugin_interface.housekeeping = 1;            // Force a full reset
     idam_plugin_interface.request_data = &request_block;
     for (int i = 0; i < plugin_list->count; i++) {
-        if (plugin_list->plugin[i].pluginHandle != nullptr) {
-            plugin_list->plugin[i].idamPlugin(&idam_plugin_interface);        // Call the housekeeping method
+        const PLUGIN_DATA* plugin = &plugin_list->plugin[i];
+        // A plugin registered for a newer interface than this server's is never called, so has nothing to reset
+        const unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, UDA_PLUGIN_INTERFACE_VERSION);
+        if (plugin->pluginHandle != nullptr && version != 0) {
+            idam_plugin_interface.interfaceVersion = version;
+            plugin->idamPlugin(&idam_plugin_interface);        // Call the housekeeping method
         }
     }
 }
@@ -398,7 +401,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     int err, rc;
     DATA_BLOCK data_block;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
+    IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
 
     // Initialise the Data Block
 
@@ -408,7 +411,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     // Check the Interface Compliance
 
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
+    if (plugin_list->plugin[plugin_id].interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
     }
 
@@ -418,7 +421,8 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion =
+        udaNegotiatePluginInterfaceVersion(&plugin_list->plugin[plugin_id], UDA_PLUGIN_INTERFACE_VERSION);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = client_block;
@@ -546,11 +550,11 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
                             const ENVIRONMENT* environment)
 {
     int err, rc;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
+    IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
 
     // Check the Interface Compliance
 
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
+    if (plugin_list->plugin[plugin_id].interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
         UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
     }
 
@@ -564,7 +568,8 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    idam_plugin_interface.interfaceVersion =
+        udaNegotiatePluginInterfaceVersion(&plugin_list->plugin[plugin_id], UDA_PLUGIN_INTERFACE_VERSION);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;

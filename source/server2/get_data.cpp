@@ -1030,7 +1030,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
     // Test for known File formats and Server protocols
 
     {
-        IDAM_PLUGIN_INTERFACE plugin_interface;
+        IDAM_PLUGIN_INTERFACE plugin_interface = {};
 
         UDA_LOG(UDA_LOG_DEBUG, "creating the plugin interface structure\n");
 
@@ -1039,7 +1039,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         initDataBlock(data_block);
 
         auto plugin_list = plugins_.as_plugin_list();
-        plugin_interface.interfaceVersion = 1;
+        plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
         plugin_interface.pluginVersion = 0;
         plugin_interface.sqlConnectionType = 0;
         plugin_interface.data_block = data_block;

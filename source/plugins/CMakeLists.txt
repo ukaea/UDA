@@ -65,6 +65,8 @@ set( HEADER_FILES
 add_library( plugins-objects OBJECT ${SOURCE_FILES} ${HEADER_FILES} )
 target_include_directories( plugins-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_compile_definitions( plugins-objects PRIVATE SERVERBUILD )
+# udaPlugin.cpp reads verified JWT claims through claim_access, which uses nlohmann.
+target_link_libraries( plugins-objects PRIVATE nlohmann_json::nlohmann_json )
 add_library( plugins-static STATIC $<TARGET_OBJECTS:plugins-objects> )
 if( BUILD_SHARED_LIBS )
   add_library( plugins-shared SHARED $<TARGET_OBJECTS:plugins-objects> )

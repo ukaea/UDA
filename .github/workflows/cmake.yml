@@ -45,6 +45,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/github-script@v9
         with:
@@ -73,14 +76,15 @@ jobs:
           python3-dev
           python3-pip
           python3-venv
+          libcurl4-openssl-dev
 
       # Capnproto package on Ubuntu 24.04 has broken CMake file
       - name: Fix Capnproto on Ubuntu
         if: matrix.os == 'ubuntu-latest'
-        run: >
-          sudo sed -i 's/if (yes)  # WITH_LIBATOMIC/if (no)  # WITH_LIBATOMIC/' \
-            /usr/lib/x86_64-linux-gnu/cmake/CapnProto/CapnProtoConfig.cmake
-
+        run: |
+          file=/usr/lib/x86_64-linux-gnu/cmake/CapnProto/CapnProtoConfig.cmake
+          test -f "$file"
+          sudo sed -i 's/if (yes)  # WITH_LIBATOMIC/if (no)  # WITH_LIBATOMIC/' "$file"
       - name: Install Intel compiler
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -134,6 +138,7 @@ jobs:
           dlfcn-win32
           spdlog
           liblzma
+          curl[openssl]
           zlib
 
       - name: Configure CMake (linux, macos)
@@ -141,7 +146,7 @@ jobs:
         run: |
           platform_args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            platform_args+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
+            platform_args+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)")
           else
             platform_args+=("-DENABLE_LANDLOCK=ON")
           fi
@@ -254,7 +259,7 @@ jobs:
               workspace="$PWD"
               core=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
               args=(
-                "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)"
+                "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)"
                 "-DCMAKE_CXX_FLAGS=-I$(brew --prefix boost)/include"
               )
               for formula in libxml2 openssl@3 fmt; do
@@ -289,6 +294,13 @@ jobs:
           source ${{github.workspace}}/venv/bin/activate &&
           python3 -c 'import pyuda; client=pyuda.Client()'
 
+      # Unit tests run on both ssl=ON and ssl=OFF. The authentication suites are only
+      # configured when ENABLE_OIDC_AUTH is on, which only happens on the ssl=ON job, so
+      # gating this on ssl=OFF alone means they never run at all.
+      - name: Run unit tests
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest -V --test-dir build/test/unit_tests --output-on-failure
+
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >
@@ -301,9 +313,10 @@ jobs:
           export UDA_HOST=localhost &&
           export UDA_PORT=56565 &&
           ./build/test/plugins/plugin_test_testplugin &&
-          ctest -V --test-dir build/test/unit_tests --output-on-failure &&
           uda_cli --help && uda_cli --request "help::help()"
 
+      # NB: this was previously gated on ubuntu-22.04, which is not in the matrix, so the
+      # step never ran. The matrix uses ubuntu-latest.
       - name: Run SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
         run: |
@@ -328,3 +341,36 @@ jobs:
           set -e
           export UDA_CLIENT_SSL_AUTHENTICATE=ON
           ./build/test/plugins/plugin_test_testplugin
+
+      # The OIDC end-to-end suite: a disposable Keycloak, real tokens, a real UDA server.
+      # It is the only thing that checks UDA against an actual identity provider rather
+      # than against generated keys and mock fetchers.
+      - name: Run OIDC end-to-end tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          cd test/e2e/keycloak
+          docker compose up -d --build
+          # Wait for the realm to be served, not merely for the container to start.
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 3 \
+                 http://127.0.0.1:8080/realms/uda-test/.well-known/openid-configuration \
+                 > /dev/null 2>&1; then
+              echo "keycloak ready after ${i} attempts"; break
+            fi
+            sleep 5
+          done
+          cd "$GITHUB_WORKSPACE"
+          # The earlier `sudo cmake --install` left a root-owned install_manifest.txt
+          # in build/, which a second (unprivileged) install cannot overwrite.
+          sudo rm -f build/install_manifest.txt
+          cmake --install build --prefix "$GITHUB_WORKSPACE/e2e-install"
+          UDA_INSTALL="$GITHUB_WORKSPACE/e2e-install" \
+          UDA_TOKEN_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_token_check" \
+          UDA_CONNECT_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_connect_check" \
+            ./test/e2e/keycloak/run_matrix.sh
+
+      - name: Collect end-to-end logs on failure
+        if: failure() && matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          cd test/e2e/keycloak
+          docker compose logs --tail 100 || true

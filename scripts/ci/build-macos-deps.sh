@@ -7,8 +7,8 @@
 #   PREFIX             where the dependencies are installed; the build is skipped if it is already there
 #   DEPLOYMENT_TARGET  minimum macOS version, e.g. 13.0
 #
-# The versions below are pinned. OpenSSL is kept on the 3.5 LTS line because 4.x deprecates
-# X509_cmp_time, which UDA uses.
+# The versions below are pinned. OpenSSL is kept on the 3.5 LTS line for the wheels, whose users
+# may be on older systems; UDA itself builds against OpenSSL 1.1.1 through 4.x.
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then

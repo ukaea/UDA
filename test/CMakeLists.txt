@@ -75,7 +75,12 @@ link_directories( ${CMAKE_BINARY_DIR}/source/wrappers/c++ )
 
 file( GLOB HELPER_FILES "test_helpers.*" )
 
+# libcurl is needed only when the (fat) tests link the OIDC server code.
 set( LIBRARIES )
+if( ENABLE_OIDC_AUTH )
+  find_package( CURL REQUIRED )
+  set( LIBRARIES CURL::libcurl )
+endif()
 set( EXE_FLAG )
 if( WIN32 OR MINGW )
   set( EXE_FLAG WIN32 )
@@ -151,6 +156,9 @@ endmacro( BUILD_TEST )
 add_subdirectory( plugins )
 # add_subdirectory( imas )
 add_subdirectory( unit_tests )
+if( NOT CLIENT_ONLY )
+  add_subdirectory( e2e/keycloak )
+endif()
 
 add_definitions( -D__USE_XOPEN2K8 )
 

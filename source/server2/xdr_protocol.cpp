@@ -35,6 +35,9 @@ constexpr int MaxBlockTime = 10000;
 
 int serverSocket = 0;
 
+// Called by the shared TLS reader (udaServerSSL.cpp); server2 does not use it.
+void serverNoteBytesReceived() {}
+
 void setSelectParms(int fd, fd_set* rfds, struct timeval* tv, int* server_tot_block_time)
 {
     FD_ZERO(rfds);    // Initialise the File Descriptor set
