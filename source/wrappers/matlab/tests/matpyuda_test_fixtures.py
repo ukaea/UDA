@@ -2,9 +2,9 @@
 
 import numpy as np
 import pyuda
-from matpyuda import Client
 from pyuda._string import String
 from pyuda._video import Frame
+from pyuda.matlab import Client
 
 
 class Dimension:

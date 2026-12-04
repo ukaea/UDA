@@ -5,69 +5,54 @@ The first target is MATLAB R2023a with CPython 3.9. Select a Python version
 supported by your MATLAB release and use a matching `pyuda` build.
 See the [MathWorks Python compatibility table](https://www.mathworks.com/support/requirements/python-compatibility.html).
 
-Stephen Dixon wrote the core wrapper in the standalone `matpyuda` project
-and contributed it under [Apache-2.0](matlab/LICENCE.txt). The Python wheel
-and MATLAB toolbox both include the licence.
-
 ## Windows desktop
 
 1. Open the release's `matpyuda-<version>.mltbx` in MATLAB's Files panel.
    Installing the add-on puts the parent of `+matpyuda` on the MATLAB path.
-2. In PowerShell, create a Python environment and install the matching
-   `matpyuda` wheel. For R2023a with 64-bit CPython 3.9 already installed:
+2. In PowerShell, create a Python environment and install PyUDA from the same
+   UDA release as the toolbox. With R2023a and 64-bit CPython 3.9, replace
+   `<version>` with the release version:
 
    ```powershell
    py -3.9 -m venv "$env:USERPROFILE\matpyuda-venv"
-   & "$env:USERPROFILE\matpyuda-venv\Scripts\python.exe" -m pip install "C:\Downloads\matpyuda-<version>-py3-none-any.whl"
+   & "$env:USERPROFILE\matpyuda-venv\Scripts\python.exe" -m pip install "pyuda==<version>"
    ```
 
-   Pip resolves `pyuda` and NumPy. Use a package index with a compatible
-   `pyuda` wheel for your Python version and platform.
+   Use a package index with the matching Windows wheel, or pass the path to
+   that wheel to pip. PyUDA supplies the `pyuda.matlab` adapter and depends on
+   NumPy.
 3. In a fresh MATLAB session, select that interpreter before using the client:
 
    ```matlab
    pyenv(Version=fullfile(getenv("USERPROFILE"), "matpyuda-venv", "Scripts", "python.exe"))
    which matpyuda.Client
-   py.importlib.import_module("pyuda")
-   py.importlib.import_module("matpyuda")
+   py.importlib.import_module("pyuda.matlab")
    client = matpyuda.Client();
    ```
 
 ## Managed deployment
 
-Use the UDA source archive as the EasyBuild source for both parts. Use the
-site's matching Python, NumPy and `pyuda` modules as dependencies, and install
-the Python adapter with dependency resolution disabled. The `pyuda` module
-supplies access to the UDA runtime.
+Make the MATLAB module depend on the site's matching `pyuda` module, which
+supplies the adapter and access to the UDA runtime. From the UDA source
+archive, install the MATLAB package and licence into the module prefix:
 
-An EasyBuild `PythonPackage` recipe can use the following settings once its
-sources, Python and library dependencies are defined. The build environment
-supplies setuptools, as required by `pyproject.toml`.
-
-```python
-start_dir = 'source/wrappers/matlab'
-use_pip = True
-use_pip_for_deps = False
-installopts = '--no-build-isolation'
-postinstallcmds = [
-    'mkdir -p %(installdir)s/share/matpyuda',
-    'cp -R %(start_dir)s/matlab/+matpyuda %(start_dir)s/matlab/LICENCE.txt '
-    '%(installdir)s/share/matpyuda/',
-]
-modextrapaths = {'MATLABPATH': ['share/matpyuda']}
+```sh
+install -d "$prefix/share/matpyuda"
+cp -R source/wrappers/matlab/matlab/+matpyuda \
+  source/wrappers/matlab/matlab/LICENCE.txt "$prefix/share/matpyuda/"
 ```
 
-Let EasyBuild expose the installed Python adapter using the site's normal
-Python search-path configuration. Load the module before starting MATLAB
-and confirm with `pyenv` that MATLAB uses the Python from the module stack.
+Set `modextrapaths = {'MATLABPATH': ['share/matpyuda']}` in the EasyBuild
+recipe. Load the module before starting MATLAB and confirm with `pyenv` that
+MATLAB uses the Python from the module stack.
 
 ## Source checkout
 
-With `pyuda` installed in MATLAB's selected Python environment, add
+Install PyUDA built from this checkout in MATLAB's Python environment. Add
 `source/wrappers/matlab/matlab` using MATLAB's `addpath` or `MATLABPATH`.
-Install the adapter with `python -m pip install ./source/wrappers/matlab`
-from the UDA root, or put `source/wrappers/matlab/python` on `PYTHONPATH`
-before launching MATLAB.
+
+MATLAB extensions such as `uda-mast` can subclass `pyuda.matlab.Client` from
+Python and use the core `.mltbx` as their MATLAB add-on dependency.
 
 ## API
 
@@ -115,11 +100,14 @@ use a separate MATLAB session.
 From the UDA checkout root:
 
 ```sh
-python -m pip wheel --no-deps ./source/wrappers/matlab --wheel-dir dist
 matlab -batch 'addpath("source/wrappers/matlab"); build_toolbox(fullfile(pwd,"dist"))'
 ```
 
-The wheel and the toolbox take their version from `pyproject.toml`.
+The existing PyUDA wheel build packages `pyuda.matlab`. The toolbox uses
+the UDA release tag, or the nearest release tag for development builds.
+For a development toolbox artifact, install PyUDA built from the same commit.
+When building from a release archive, pass the version as the second
+argument to `build_toolbox`.
 The toolbox build requires a licensed MATLAB session with the
 `ToolboxOptions` API. The core add-on UUID is
 `e7e7919d-c7bd-405f-897a-2d61fbebcfed`. Dependent add-ons should use this

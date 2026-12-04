@@ -5,12 +5,14 @@ on:
     branches: [develop]
     paths:
       - 'source/wrappers/matlab/**'
+      - 'source/wrappers/python/pyuda/matlab.py'
       - '.github/workflows/build_matlab_toolbox.yml'
   push:
     branches: [develop]
     tags: ['[0-9]*', 'v[0-9]*']
     paths:
       - 'source/wrappers/matlab/**'
+      - 'source/wrappers/python/pyuda/matlab.py'
       - '.github/workflows/build_matlab_toolbox.yml'
   workflow_dispatch:
 
@@ -23,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up MATLAB

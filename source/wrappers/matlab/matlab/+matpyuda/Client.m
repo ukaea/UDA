@@ -11,7 +11,7 @@ classdef Client < handle
     methods
         function obj = Client(python_client)
             if nargin == 0
-                obj.python_client = py.matpyuda.Client();
+                obj.python_client = py.pyuda.matlab.Client();
             else
                 obj.python_client = python_client;
             end

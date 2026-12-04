@@ -8,7 +8,7 @@ ORIGINAL_DISPLAY = pyuda.StructuredData._display
 
 class BatchTests(unittest.TestCase):
     def setUp(self):
-        from matpyuda import Client
+        from pyuda.matlab import Client
 
         self.client = Client()
 

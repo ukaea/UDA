@@ -1,20 +1,22 @@
-import pyuda
+"""Python adapter for the UDA MATLAB toolbox."""
+
+from ._client import Client as _Client
 
 
-class Client(pyuda.Client):
+class Client(_Client):
     """Small adapter exposing operations that are awkward to call from MATLAB."""
 
     def set_port(self, number):
-        pyuda.Client.port = number
+        _Client.port = number
 
     def get_port(self):
-        return pyuda.Client.port
+        return _Client.port
 
     def set_server(self, address):
-        pyuda.Client.server = address
+        _Client.server = address
 
     def get_server(self):
-        return pyuda.Client.server
+        return _Client.server
 
     def get_matlab_batch(self, signals, sources):
         signals = [signals] if isinstance(signals, str) else list(signals)

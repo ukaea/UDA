@@ -9,10 +9,10 @@ The UDA MATLAB wrapper exposes `matpyuda.Client` over `pyuda`. It supports
 single and batch data requests, typed signal arrays with dimensions and errors,
 structured and video data, and access to the server's BYTES plugin.
 
-Install the `.mltbx` add-on and matching Python adapter wheel for desktop
-use. For managed installations, an environment module exposes the MATLAB
-sources and the Python adapter. MATLAB must use the Python environment that
-contains the adapter, `pyuda`, and NumPy.
+Install the `.mltbx` add-on and PyUDA from the same UDA release for desktop
+use. For managed installations, the MATLAB module exposes the MATLAB
+sources and loads the site's matching PyUDA module. Use `pyenv` to select
+the Python environment that contains `pyuda.matlab`.
 
 ```matlab
 pyenv

@@ -218,11 +218,12 @@ jobs:
           pip3 install wheel Cython "numpy<2" six &&
           pip3 install ${{github.workspace}}/python_installer
 
-      - name: Test pyuda import
+      - name: Test installed pyuda
         if: matrix.os == 'ubuntu-latest'
         run: >
           source ${{github.workspace}}/venv/bin/activate &&
-          python3 -c 'import pyuda; client=pyuda.Client()'
+          python3 -c 'import pyuda; client=pyuda.Client()' &&
+          python3 -m unittest discover -s source/wrappers/matlab/tests -p test_python_adapter.py
 
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
