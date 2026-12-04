@@ -595,6 +595,7 @@ void udaResetProperties()
     }
     client_flags->flags = 0;
     client_flags->alt_rank = 0;
+    client_flags->no_dim_compression = 0;
 }
 
 //! Return the client state associated with a specific data item

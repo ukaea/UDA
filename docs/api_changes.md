@@ -15,6 +15,7 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 |:------------|:---------------------------|
 | 2.7.0 | Some accidental breaking api changes are introduced, including some name changes from idam to uda, and the introduction of a new `client_flags` argument to some functions |
 | 2.7.6 | A legacy mapping header is introduced which reintroduces the syntax that was lost in 2.7.0, while keeping the option to use new updated names (such as udaFree instead of idamFree) |
+| (next release, protocol version 11) | Dimension compression becomes lossless, and a new client option, `noDimCompression` (`NO_DIM_COMPRESSION` in Python, `PROP_NO_DIM_COMPRESSION` in C++), switches it off. `udaResetProperties()` resets this option too. See [Dimension compression](client_usage.html#dimension-compression). No existing functions change |
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
 

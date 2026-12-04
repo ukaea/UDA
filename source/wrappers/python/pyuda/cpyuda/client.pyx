@@ -26,7 +26,7 @@ _properties = {
     "verbose": ("VERBOSE", False),
     "debug": ("DEBUG", False),
     "altdata": ("ALT_DATA", True),
-    "altrank": ("ALT_RANK", False),
+    "altrank": ("ALT_RANK", True),
     "reuselasthandle": ("REUSE_LAST_HANDLE", False),
     "freeandreuselasthandle": ("FREE_AND_REUSE_LAST_HANDLE", False),
     "filecache": ("FILE_CACHE", False),

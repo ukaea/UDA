@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <client/accAPI.h>
+#include <client/udaClient.h>
 #include <clientserver/compressDim.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaDefines.h>
@@ -80,5 +82,33 @@ TEST_CASE("compressDim is serialised from protocol version 11", "[xdr_client]")
         auto result = round_trip(client_block(v11, 0), v11 - 1, v11 - 1);
         REQUIRE(result.decoded.compressDim == COMPRESS_DIM);
         REQUIRE(result.unread_bytes == 0);
+    }
+}
+
+TEST_CASE("noDimCompression property controls the client block compressDim field", "[compress_dim][client]")
+{
+    auto compress_dim_sent = [] {
+        CLIENT_BLOCK block;
+        initClientBlock(&block, 0, "");
+        updateClientBlock(&block, udaClientFlags(), 0);
+        return block.compressDim;
+    };
+
+    udaResetProperties();
+    REQUIRE(udaGetProperty("noDimCompression") == 0);
+    REQUIRE(compress_dim_sent() == COMPRESS_DIM);
+
+    udaSetProperty("noDimCompression");
+    REQUIRE(udaGetProperty("noDimCompression") == 1);
+    REQUIRE(compress_dim_sent() == 0);
+
+    SECTION("udaResetProperty restores compression") {
+        udaResetProperty("noDimCompression");
+        REQUIRE(compress_dim_sent() == COMPRESS_DIM);
+    }
+    SECTION("udaResetProperties restores compression") {
+        udaResetProperties();
+        REQUIRE(udaGetProperty("noDimCompression") == 0);
+        REQUIRE(compress_dim_sent() == COMPRESS_DIM);
     }
 }
