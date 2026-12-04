@@ -45,11 +45,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/github-script@v9
         with:
           fetch-depth: 0
           fetch-tags: true
+
+      - uses: actions/github-script@v9
+        with:
           script: |
             core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
