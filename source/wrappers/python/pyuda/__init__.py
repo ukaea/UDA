@@ -14,11 +14,12 @@ from ._version import __version__, __version_info__
 
 
 UDAException = cpyuda.UDAException
+ClientException = cpyuda.ClientException
 ProtocolException = cpyuda.ProtocolException
 ServerException = cpyuda.ServerException
 InvalidUseException = cpyuda.InvalidUseException
 Properties = cpyuda.Properties
 
 
-__all__ = ("UDAException", "ProtocolException", "ServerException", "InvalidUseException",
+__all__ = ("UDAException", "ClientException", "ProtocolException", "ServerException", "InvalidUseException",
         "Client", "Signal", "Video", "Dim", "Properties", "DEBUG", "WARNING", "INFO", "ERROR")

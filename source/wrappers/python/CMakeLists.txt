@@ -21,6 +21,12 @@ install(
   COMPONENT python-source
 )
 
+install(
+  FILES examples/parallel_client_demo.py
+  DESTINATION ${UDA_INSTALL_PYTHON_SOURCE_DIR}/examples
+  COMPONENT python-source
+)
+
 ### extra install steps for the dummy "uda" repo which will mirror "pyuda" on pypi
 set( DUMMY_REPO_FILES 
     uda/README.md

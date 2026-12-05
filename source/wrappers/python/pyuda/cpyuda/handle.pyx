@@ -15,4 +15,12 @@ cdef class Handle:
         return self._handle
 
     def __dealloc__(self):
-        uda.udaFree(self._handle)
+        if _client_pid == pyuda_getpid():
+            uda.udaFree(self._handle)
+
+
+cdef int checked_handle_id(Handle handle) except? -1:
+    if handle is None:
+        raise TypeError('expected a UDA handle')
+    check_client_pid()
+    return handle._handle
