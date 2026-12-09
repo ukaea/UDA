@@ -33,3 +33,4 @@ extlib/portablexdr-4.9.1/configure
 /.idea/uda.iml
 /.vscode
 /.devcontainer
+__pycache__/

@@ -14,6 +14,7 @@ import logging
 import math
 from progress.bar import Bar
 from collections.abc import Iterable
+import socket
 import sys
 try:
     from enum import Enum
@@ -44,16 +45,6 @@ class ClientMeta(type):
     @server.setter
     def server(cls, value):
         cpyuda.set_server_host_name(value)
-
-
-def _target(server, port, queue):
-    Client.port = port
-    Client.server = server
-    try:
-        result = cpyuda.get_data("help::help()", "")
-        queue.put(result.is_string())
-    except cpyuda.ServerException as ex:
-        print("cpyuda.ServerException: %s" % ex)
 
 
 class Client(with_metaclass(ClientMeta, object)):
@@ -237,19 +228,18 @@ class Client(with_metaclass(ClientMeta, object)):
 
     @classmethod
     def test_connection(cls, timeout=1):
-        import multiprocessing
-        queue = multiprocessing.Queue()
-        p = multiprocessing.Process(target=_target, args=(cls.server, cls.port, queue))
-        p.start()
-        p.join(timeout)
-        if p.is_alive():
-            p.terminate()
-            p.join()
-            raise TimeoutError("Connection test timed out after %1.2f seconds"
-                               % timeout)
-        if queue.empty():
+        """Check that the configured server accepts TCP connections within ``timeout`` seconds.
+
+        This only tests that the server is reachable: it does not exercise the UDA protocol, TLS or
+        authentication. Returns False if the connection fails and raises TimeoutError if it times out.
+        """
+        try:
+            with socket.create_connection((cls.server, cls.port), timeout=timeout):
+                return True
+        except socket.timeout:
+            raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+        except OSError:
             return False
-        return queue.get()
 
     @classmethod
     def query_server_version(cls):

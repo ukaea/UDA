@@ -42,6 +42,13 @@ install(
 )
 ####
 
+file( GLOB EXAMPLE_SCRIPTS examples/*.py )
+install(
+  FILES ${EXAMPLE_SCRIPTS}
+  DESTINATION ${UDA_INSTALL_PYTHON_SOURCE_DIR}/examples
+  COMPONENT python-source
+)
+
 find_package( OpenSSL REQUIRED )
 find_package( LibXml2 REQUIRED )
 find_package( fmt REQUIRED )

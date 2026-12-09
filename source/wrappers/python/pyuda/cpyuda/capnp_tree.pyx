@@ -26,11 +26,13 @@ cdef class CapnpTreeNode:
     cdef new_(Handle handle, uda.TreeReader* tree, uda.NodeReader* node):
         cdef char* data
         cdef int num
+        cdef int handle_id
         tree_node = CapnpTreeNode()
         tree_node._handle = handle
         if tree == NULL:
-            data = uda.getIdamData(int(handle))
-            num = uda.getIdamDataNum(int(handle))
+            handle_id = checked_handle_id(handle)
+            data = uda.getIdamData(handle_id)
+            num = uda.getIdamDataNum(handle_id)
             tree_node._tree = uda.uda_capnp_deserialise(data, num)
             tree_node._node = uda.uda_capnp_read_root(tree_node._tree)
         else:
@@ -39,6 +41,7 @@ cdef class CapnpTreeNode:
         return tree_node
 
     def _load_children(self):
+        check_client_pid()
         cdef size_t num_children = uda.uda_capnp_num_children(self._node)
         cdef uda.NodeReader* child
         for i in range(num_children):
@@ -52,10 +55,12 @@ cdef class CapnpTreeNode:
         return self._children
 
     def name(self):
+        check_client_pid()
         cdef const char* name = uda.uda_capnp_read_name(self._node)
         return name.decode() if name is not NULL else ""
 
     cdef _import_data(self):
+        check_client_pid()
         cdef uda.Optional_Size_t maybe_rank = uda.uda_capnp_read_rank(self._node)
         if not maybe_rank.has_value:
             return
