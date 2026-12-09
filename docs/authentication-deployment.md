@@ -86,7 +86,12 @@ export UDA_CLIENT_TLS_CA_CERT=/etc/uda/certs/ca.cert.pem
 
 The server certificate must match the name clients connect to — UDA verifies the hostname
 against the certificate. Connecting by IP to a certificate issued for a name fails with
-error 712, correctly.
+error 712, correctly. Connecting by IP address works if the certificate has a matching IP
+subject alternative name. If `UDA_AUTH_TOKEN` is set and the client has no server hostname to
+verify against, it aborts the TLS connection with error 712 and does not send the token; without
+a token the connection proceeds with certificate chain verification only, and a warning is logged.
+Likewise, with `UDA_CLIENT_TLS_VERIFY_HOSTNAME=0` the client refuses to send a token (error 712);
+the setting is honoured only for connections that carry no token.
 
 Use `mutual` instead of `server` if you want certificate-based client identity as well.
 That needs `UDA_SERVER_TLS_CA_CERT` on the server and a certificate and key on each client.

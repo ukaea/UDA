@@ -26,21 +26,32 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
+#ifndef _WIN32
+#include <cstdlib>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#include <sys/socket.h>
+
+#include "authentication/udaClientSSL.h"
+#include "clientserver/udaErrors.h"
+#endif
+
 // -------------------------------------------------------------------------
 // In-memory cert/key generation helpers
 
 namespace {
 
-struct EvpPkeyDeleter { void operator()(EVP_PKEY* p) const { if (p) EVP_PKEY_free(p); } };
+struct TestEvpPkeyDeleter { void operator()(EVP_PKEY* p) const { if (p) EVP_PKEY_free(p); } };
 struct X509Deleter    { void operator()(X509* p)     const { if (p) X509_free(p); } };
-struct SslCtxDeleter  { void operator()(SSL_CTX* p)  const { if (p) SSL_CTX_free(p); } };
-struct SslDeleter     { void operator()(SSL* p)      const { if (p) SSL_free(p); } };
+struct TestSslCtxDeleter  { void operator()(SSL_CTX* p)  const { if (p) SSL_CTX_free(p); } };
+struct TestSslDeleter     { void operator()(SSL* p)      const { if (p) SSL_free(p); } };
 struct BioDeleter     { void operator()(BIO* p)      const { if (p) BIO_free_all(p); } };
 
-using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, EvpPkeyDeleter>;
+using TestEvpPkeyPtr = std::unique_ptr<EVP_PKEY, TestEvpPkeyDeleter>;
 using X509Ptr    = std::unique_ptr<X509,     X509Deleter>;
-using SslCtxPtr  = std::unique_ptr<SSL_CTX,  SslCtxDeleter>;
-using SslPtr     = std::unique_ptr<SSL,      SslDeleter>;
+using TestSslCtxPtr  = std::unique_ptr<SSL_CTX,  TestSslCtxDeleter>;
+using TestSslPtr     = std::unique_ptr<SSL,      TestSslDeleter>;
 using BioPtr     = std::unique_ptr<BIO,      BioDeleter>;
 
 std::string openssl_last_error()
@@ -50,7 +61,7 @@ std::string openssl_last_error()
     return buf;
 }
 
-EvpPkeyPtr generate_key()
+TestEvpPkeyPtr generate_key()
 {
     EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
     EVP_PKEY_keygen_init(ctx);
@@ -61,7 +72,7 @@ EvpPkeyPtr generate_key()
         throw std::runtime_error("RSA key generation failed: " + openssl_last_error());
     }
     EVP_PKEY_CTX_free(ctx);
-    return EvpPkeyPtr(pkey);
+    return TestEvpPkeyPtr(pkey);
 }
 
 // Build and sign an X509 certificate.
@@ -156,10 +167,10 @@ std::string key_to_pem(EVP_PKEY* key)
 }
 
 // Build client SSL_CTX that trusts the given CA cert PEM
-SslCtxPtr make_client_ctx(const std::string& ca_pem,
+TestSslCtxPtr make_client_ctx(const std::string& ca_pem,
                            bool verify_peer = true)
 {
-    SslCtxPtr ctx(SSL_CTX_new(TLS_client_method()));
+    TestSslCtxPtr ctx(SSL_CTX_new(TLS_client_method()));
     if (!ctx) throw std::runtime_error("SSL_CTX_new (client) failed");
 
     BioPtr bio(BIO_new_mem_buf(ca_pem.data(), static_cast<int>(ca_pem.size())));
@@ -172,12 +183,12 @@ SslCtxPtr make_client_ctx(const std::string& ca_pem,
 }
 
 // Build server SSL_CTX with the given cert/key PEM; optionally require client cert
-SslCtxPtr make_server_ctx(const std::string& cert_pem,
+TestSslCtxPtr make_server_ctx(const std::string& cert_pem,
                            const std::string& key_pem,
                            const std::string& ca_pem    = "",
                            bool  require_client_cert    = false)
 {
-    SslCtxPtr ctx(SSL_CTX_new(TLS_server_method()));
+    TestSslCtxPtr ctx(SSL_CTX_new(TLS_server_method()));
     if (!ctx) throw std::runtime_error("SSL_CTX_new (server) failed");
 
     // Load cert from memory
@@ -223,8 +234,8 @@ std::pair<int, int> do_handshake(SSL_CTX* client_ctx,
     BIO_new_bio_pair(&server_bio_internal, 0, &server_bio_network, 0);
 
     // Cross-connect: client reads/writes through server_bio_network and vice versa
-    SslPtr client_ssl(SSL_new(client_ctx));
-    SslPtr server_ssl(SSL_new(server_ctx));
+    TestSslPtr client_ssl(SSL_new(client_ctx));
+    TestSslPtr server_ssl(SSL_new(server_ctx));
 
     SSL_set_bio(client_ssl.get(), server_bio_network, client_bio_internal);
     SSL_set_bio(server_ssl.get(), client_bio_network, server_bio_internal);
@@ -276,16 +287,16 @@ std::pair<int, int> do_handshake(SSL_CTX* client_ctx,
 namespace {
 
 struct TlsFixture {
-    EvpPkeyPtr ca_key;
+    TestEvpPkeyPtr ca_key;
     X509Ptr    ca_cert;
     std::string ca_pem;
 
-    EvpPkeyPtr server_key;
+    TestEvpPkeyPtr server_key;
     X509Ptr    server_cert;
     std::string server_cert_pem;
     std::string server_key_pem;
 
-    EvpPkeyPtr client_key;
+    TestEvpPkeyPtr client_key;
     X509Ptr    client_cert;
     std::string client_cert_pem;
     std::string client_key_pem;
@@ -328,8 +339,8 @@ const TlsFixture& fixture()
 TEST_CASE("TLS server-only: valid cert, matching hostname — handshake succeeds", "[tls_integration]")
 {
     const auto& f  = fixture();
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
@@ -340,8 +351,8 @@ TEST_CASE("TLS server-only: valid cert, matching hostname — handshake succeeds
 TEST_CASE("TLS server-only: hostname mismatch — client rejects handshake", "[tls_integration]")
 {
     const auto& f  = fixture();
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
 
     // Connect to "wrong-host.example.com" but cert only has SAN for test-server.example.com
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
@@ -352,8 +363,8 @@ TEST_CASE("TLS server-only: hostname mismatch — client rejects handshake", "[t
 TEST_CASE("TLS server-only: no hostname set — cert trust still checked", "[tls_integration]")
 {
     const auto& f  = fixture();
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
 
     // No hostname set at all (no SNI, no hostname check) — should succeed because the
     // CA is trusted and OpenSSL does not enforce hostname matching unless SSL_set1_host is called.
@@ -372,8 +383,8 @@ TEST_CASE("TLS server-only: untrusted CA — client rejects handshake", "[tls_in
     auto other_ca_cert = make_cert(other_ca_key.get(), other_ca_key.get(), nullptr, "Other CA");
     const std::string other_ca_pem = cert_to_pem(other_ca_cert.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(other_ca_pem, true); // trusts OTHER CA
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(other_ca_pem, true); // trusts OTHER CA
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
@@ -393,8 +404,8 @@ TEST_CASE("TLS server-only: expired server cert — client rejects handshake", "
     const std::string exp_cert_pem = cert_to_pem(exp_cert.get());
     const std::string exp_key_pem  = key_to_pem(exp_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(exp_cert_pem, exp_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(exp_cert_pem, exp_key_pem);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
@@ -414,8 +425,8 @@ TEST_CASE("TLS server-only: IP SAN — client matches IP address", "[tls_integra
     const std::string ip_cert_pem = cert_to_pem(ip_cert.get());
     const std::string ip_key_pem  = key_to_pem(ip_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(ip_cert_pem, ip_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(ip_cert_pem, ip_key_pem);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "127.0.0.1", true);
@@ -427,7 +438,7 @@ TEST_CASE("Mutual TLS: both certs valid — handshake succeeds", "[tls_integrati
 {
     const auto& f = fixture();
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
 
     // Load client cert/key into client_ctx
     BioPtr ccbio(BIO_new_mem_buf(f.client_cert_pem.data(), static_cast<int>(f.client_cert_pem.size())));
@@ -439,7 +450,7 @@ TEST_CASE("Mutual TLS: both certs valid — handshake succeeds", "[tls_integrati
     EVP_PKEY_free(ck);
 
     // Server requires client cert; trusts our test CA
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
@@ -452,9 +463,9 @@ TEST_CASE("Mutual TLS: no client cert — server rejects", "[tls_integration]")
     const auto& f = fixture();
 
     // Client has no client cert loaded
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
     // Server requires client cert
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
@@ -471,7 +482,7 @@ TEST_CASE("Mutual TLS: invalid (self-signed) client cert — server rejects", "[
     const std::string rogue_cert_pem = cert_to_pem(rogue_cert.get());
     const std::string rogue_key_pem  = key_to_pem(rogue_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
     BioPtr rcbio(BIO_new_mem_buf(rogue_cert_pem.data(), static_cast<int>(rogue_cert_pem.size())));
     X509Ptr rc(PEM_read_bio_X509(rcbio.get(), nullptr, nullptr, nullptr));
     SSL_CTX_use_certificate(c_ctx.get(), rc.get());
@@ -480,7 +491,7 @@ TEST_CASE("Mutual TLS: invalid (self-signed) client cert — server rejects", "[
     SSL_CTX_use_PrivateKey(c_ctx.get(), rk);
     EVP_PKEY_free(rk);
 
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", false);
@@ -497,7 +508,7 @@ TEST_CASE("Mutual TLS: expired client cert — server rejects", "[tls_integratio
     const std::string exp_cert_pem = cert_to_pem(exp_client_cert.get());
     const std::string exp_key_pem  = key_to_pem(exp_client_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
     BioPtr ccbio(BIO_new_mem_buf(exp_cert_pem.data(), static_cast<int>(exp_cert_pem.size())));
     X509Ptr cc(PEM_read_bio_X509(ccbio.get(), nullptr, nullptr, nullptr));
     SSL_CTX_use_certificate(c_ctx.get(), cc.get());
@@ -506,7 +517,7 @@ TEST_CASE("Mutual TLS: expired client cert — server rejects", "[tls_integratio
     SSL_CTX_use_PrivateKey(c_ctx.get(), ck);
     EVP_PKEY_free(ck);
 
-    SslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(f.server_cert_pem, f.server_key_pem, f.ca_pem, true);
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(),
                                               "test-server.example.com", true);
     REQUIRE( s_res != 1 ); // server must reject expired client cert
@@ -521,8 +532,8 @@ TEST_CASE("TLS server-only: IP SAN mismatch — client rejects wrong IP", "[tls_
     const std::string ip_cert_pem = cert_to_pem(ip_cert.get());
     const std::string ip_key_pem  = key_to_pem(ip_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(ip_cert_pem, ip_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(ip_cert_pem, ip_key_pem);
 
     // Cert has SAN for 127.0.0.1, but client verifies against 192.0.2.1
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(), "192.0.2.1", true);
@@ -538,8 +549,8 @@ TEST_CASE("TLS server-only: wildcard DNS SAN matches subdomain", "[tls_integrati
     const std::string wc_cert_pem = cert_to_pem(wc_cert.get());
     const std::string wc_key_pem  = key_to_pem(wc_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(wc_cert_pem, wc_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(wc_cert_pem, wc_key_pem);
 
     const auto [c_res, s_res] = do_handshake(c_ctx.get(), s_ctx.get(), "host.example.com", true);
     REQUIRE( c_res == 1 );
@@ -555,8 +566,8 @@ TEST_CASE("TLS server-only: partial wildcard rejected with NO_PARTIAL_WILDCARDS 
     const std::string wc_cert_pem = cert_to_pem(wc_cert.get());
     const std::string wc_key_pem  = key_to_pem(wc_key.get());
 
-    SslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
-    SslCtxPtr s_ctx = make_server_ctx(wc_cert_pem, wc_key_pem);
+    TestSslCtxPtr c_ctx = make_client_ctx(f.ca_pem, true);
+    TestSslCtxPtr s_ctx = make_server_ctx(wc_cert_pem, wc_key_pem);
 
     // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS means *.example.com does NOT match
     // deep.sub.example.com (only single-label wildcards are allowed)
@@ -564,3 +575,115 @@ TEST_CASE("TLS server-only: partial wildcard rejected with NO_PARTIAL_WILDCARDS 
                                               "deep.sub.example.com", true);
     REQUIRE( c_res != 1 ); // wildcard *.example.com should not match deep.sub.example.com
 }
+
+#ifndef _WIN32
+namespace {
+
+// Sets or unsets an environment variable for one scope and restores it afterwards.
+struct EnvGuard {
+    std::string name;
+    std::string old;
+    bool had;
+    EnvGuard(const char* n, const char* value) : name(n)
+    {
+        const char* o = std::getenv(n);
+        had = o != nullptr;
+        if (had) old = o;
+        if (value) setenv(n, value, 1); else unsetenv(n);
+    }
+    ~EnvGuard()
+    {
+        if (had) setenv(name.c_str(), old.c_str(), 1); else unsetenv(name.c_str());
+    }
+};
+
+struct TempFile {
+    std::string path;
+    explicit TempFile(const std::string& content)
+    {
+        char tmpl[] = "/tmp/uda_tls_ca_XXXXXX";
+        int fd = mkstemp(tmpl);
+        path = tmpl;
+        const ssize_t n = write(fd, content.data(), content.size());
+        (void)n;
+        close(fd);
+    }
+    ~TempFile() { unlink(path.c_str()); }
+};
+
+// Runs startUdaClientSSL() against one end of a socketpair (hostname unknown unless given).
+// Returns the status code and the number of bytes the client wrote to the other end.
+std::pair<int, ssize_t> run_client(const char* token, const char* hostname = "",
+                                          const char* verify_hostname = nullptr)
+{
+    const auto& f = fixture();
+    TempFile ca(f.ca_pem);
+    EnvGuard e_token("UDA_AUTH_TOKEN", token);
+    EnvGuard e_mode("UDA_CLIENT_TLS_MODE", "server");
+    EnvGuard e_ca("UDA_CLIENT_TLS_CA_CERT", ca.path.c_str());
+    EnvGuard e_verify("UDA_CLIENT_TLS_VERIFY_HOSTNAME", verify_hostname);
+    EnvGuard e_legacy_auth("UDA_CLIENT_SSL_AUTHENTICATE", nullptr);
+    EnvGuard e_legacy_ca1("UDA_CLIENT_CA_TLS_CERT", nullptr);
+    EnvGuard e_legacy_ca2("UDA_CLIENT_CA_SSL_CERT", nullptr);
+
+    struct FdPair {
+        int fd[2] = {-1, -1};
+        ~FdPair() { for (int f : fd) if (f >= 0) close(f); }
+    } sv;
+    // Resets the client's global SSL state however the scope is left.
+    struct SslStateReset {
+        ~SslStateReset() { closeUdaClientSSL(); putUdaClientSSLSocket(-1); putClientHostname(""); }
+    } reset;
+
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv.fd) == 0);
+    // Non-blocking so a handshake that starts returns WANT_READ instead of waiting for a server.
+    fcntl(sv.fd[0], F_SETFL, fcntl(sv.fd[0], F_GETFL) | O_NONBLOCK);
+
+    putClientHost(nullptr);
+    putClientHostname(hostname);
+    putUdaClientSSLSocket(sv.fd[0]);
+
+    REQUIRE(initUdaClientSSL() == 0);
+    const int rc = startUdaClientSSL();
+
+    pollfd pfd{sv.fd[1], POLLIN, 0};
+    ssize_t received = 0;
+    if (poll(&pfd, 1, 200) > 0) {
+        char buf[4096];
+        received = recv(sv.fd[1], buf, sizeof(buf), MSG_DONTWAIT);
+    }
+
+    return {rc, received};
+}
+
+} // namespace
+
+TEST_CASE("Client with a token refuses TLS to a server whose hostname is unknown", "[tls][token]")
+{
+    const auto [rc, received] = run_client("header.payload.signature");
+    REQUIRE(rc == UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received == 0); // no ClientHello left the client
+}
+
+TEST_CASE("Client without a token still starts the TLS handshake when hostname is unknown", "[tls][token]")
+{
+    const auto [rc, received] = run_client(nullptr);
+    REQUIRE(rc != UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received > 0); // ClientHello was sent
+}
+
+TEST_CASE("Client with a token refuses TLS when hostname verification is disabled", "[tls][token]")
+{
+    const auto [rc, received] = run_client("header.payload.signature", "uda.example.org", "0");
+    REQUIRE(rc == UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received == 0);
+}
+
+TEST_CASE("Client without a token still starts TLS when hostname verification is disabled", "[tls][token]")
+{
+    const auto [rc, received] = run_client(nullptr, "uda.example.org", "0");
+    REQUIRE(rc != UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received > 0);
+}
+
+#endif // _WIN32

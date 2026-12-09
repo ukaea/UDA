@@ -306,6 +306,9 @@ static void connect_tls_connection(SSL_CTX* ctx)
         g_state.connected_hostname,
         g_state.host != nullptr ? g_state.host->host_name : "");
 
+    // udaClient.cpp reads the same variable to attach the token; keep the two in step.
+    const bool has_token = std::getenv("UDA_AUTH_TOKEN") != nullptr;
+
     if (!server_hostname.empty()) {
         // An IP literal is not a valid SNI name (RFC 6066 §3), and it must be matched
         // against the certificate's IP SANs, not its DNS names.
@@ -334,14 +337,33 @@ static void connect_tls_connection(SSL_CTX* ctx)
                     "Failed to configure TLS hostname verification for '" + server_hostname + "'");
             }
         } else {
+            if (has_token) {
+                const char* msg =
+                    "UDA_AUTH_TOKEN is set but UDA_CLIENT_TLS_VERIFY_HOSTNAME disables TLS hostname "
+                    "verification; the token was not sent. Remove UDA_CLIENT_TLS_VERIFY_HOSTNAME=0 "
+                    "or unset UDA_AUTH_TOKEN";
+                AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+                throw AuthError(AuthErrorCode::TlsHostnameMismatch, msg);
+            }
             AUTH_LOG(UDA_LOG_WARN,
                 "Auth: TLS hostname verification is DISABLED "
                 "(UDA_CLIENT_TLS_VERIFY_HOSTNAME=0) for host '%s'\n",
                 server_hostname.c_str());
         }
     } else {
-        AUTH_LOG(UDA_LOG_DEBUG,
-            "Auth: TLS hostname verification skipped — server hostname unknown at connect time\n");
+        // Certificate chain verification still applies (SSL_VERIFY_PEER), but there is no
+        // name to match the certificate against. Never hand a bearer token to such a peer.
+        if (has_token) {
+            const char* msg =
+                "UDA_AUTH_TOKEN is set but the server hostname is unknown, so the TLS certificate "
+                "cannot be checked against it; the token was not sent. Connect using a host name "
+                "or IP address that appears in the server certificate";
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+            throw AuthError(AuthErrorCode::TlsHostnameMismatch, msg);
+        }
+        AUTH_LOG(UDA_LOG_WARN,
+            "Auth: TLS hostname verification skipped — server hostname unknown at connect time "
+            "(certificate chain is still verified; no bearer token is being sent)\n");
     }
 
     int rc;
