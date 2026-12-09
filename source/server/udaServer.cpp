@@ -340,15 +340,8 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     printDataBlockList(*data_block_list);
     UDA_LOG(UDA_LOG_DEBUG, "Sending Data Block Structure to Client\n");
 
-    if (protocol_version < 9) {
-        for (int i = 0; i < data_block_list->count; ++i) {
-            auto data_block = data_block_list->data[i];
-            if (data_block.data_type == UDA_TYPE_CAPNP) {
-                // client is too old to handle CAPNP data, just send back as blob.
-                data_block.data_type = UDA_TYPE_UNSIGNED_CHAR;
-            }
-        }
-    }
+    // client may be too old to handle CAPNP data, in which case it is sent back as a blob
+    legacyCapnpFallback(data_block_list, protocol_version);
 
     if ((err = protocol2(server_output, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, log_malloc_list,
                          user_defined_type_list, data_block_list, protocol_version, log_struct_list,

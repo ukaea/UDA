@@ -25,6 +25,9 @@
 
 int protocolVersionTypeTest(int protocolVersion, int type);
 
+// Relabel CAPNP blocks as UDA_TYPE_UNSIGNED_CHAR (same bytes) for peers older than protocol 9
+void legacyCapnpFallback(DATA_BLOCK_LIST* data_block_list, int protocolVersion);
+
 int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);

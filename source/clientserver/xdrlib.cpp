@@ -18,6 +18,19 @@
 #include "errorLog.h"
 #include "stringUtils.h"
 
+void legacyCapnpFallback(DATA_BLOCK_LIST* data_block_list, int protocolVersion)
+{
+    if (protocolVersion >= 9) {
+        return;
+    }
+    for (int i = 0; i < data_block_list->count; ++i) {
+        DATA_BLOCK& data_block = data_block_list->data[i];
+        if (data_block.data_type == UDA_TYPE_CAPNP) {
+            data_block.data_type = UDA_TYPE_UNSIGNED_CHAR;
+        }
+    }
+}
+
 //-----------------------------------------------------------------------
 // Test version's type passing capability
 
