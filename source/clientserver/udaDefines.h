@@ -91,6 +91,10 @@ extern "C" {
 #define CLIENTFLAG_DB_ONLY 256u             // 0001 0000 0000 Read fails for signals not in DB. No file lookup fallback
 #define CLIENTFLAG_IDLE_TIMEOUT 512u        // 0010 0000 0000 Switch between timeout mechanisms. default to total lifetime, this switch enables idletime instead.
 #define CLIENTFLAG_AUTHENTICATE 1024u       // 0100 0000 0000
+// Reserved for get-batch (protocol 11, no wire fields of their own): bit positions are fixed here so
+// that all 2.10 features agree. See docs/protocol/protocol-11.md.
+#define CLIENTFLAG_BATCH_REPLY 2048u        // 1000 0000 0000
+#define CLIENTFLAG_BATCH_COLLECT 4096u      // 0001 0000 0000 0000
 
 //--------------------------------------------------------
 // Authentication
