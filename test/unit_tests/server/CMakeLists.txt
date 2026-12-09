@@ -1,3 +1,6 @@
+# Server unit tests. Only built on UNIX (see ../CMakeLists.txt); the weak link stub in
+# server_subset.test.cpp also needs GCC/Clang.
+
 add_executable( test_server_resources server_resources.test.cpp )
 target_link_libraries( test_server_resources PRIVATE Catch2::Catch2WithMain server-shared ${LINK_LIB} )
 if( CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.1 )
@@ -6,3 +9,14 @@ elseif( CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VE
   target_link_libraries( test_server_resources PRIVATE c++fs )
 endif()
 add_test( NAME TestServerResources COMMAND test_server_resources )
+
+# Reproduction tests for server-side subsetting (serverSubsetData.cpp).
+# Each case is its own ctest entry so that a sanitizer abort in one does not hide the others.
+add_executable( test_server_subset server_subset.test.cpp )
+target_include_directories( test_server_subset PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_subset PRIVATE server-static client-static Catch2::Catch2WithMain )
+foreach( CASE rank1_stride3 rank1_stride3_errors rank1_stride_exact rank1_negative_stride rank1_stride0
+              rank2_dim0_stride1 rank2_dim1_stride1 rank2_dim0_stride3 rank2_dim1_stride3 rank2_both_stride rank2_negative_stride
+              range_checks empty_slice rank3_rejected value_rank1 value_rank2 value_nearest value_errors value_unsigned value_float value_compressed )
+  add_test( NAME ServerSubset_${CASE} COMMAND test_server_subset "[${CASE}]" )
+endforeach()

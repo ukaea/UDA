@@ -5,6 +5,7 @@
 //
 //--------------------------------------------------------------------------------------------------------------------
 
+#include <type_traits>
 #include "serverSubsetData.h"
 #include "getServerEnvironment.h"
 #include "clientserver/parseOperation.h"
@@ -51,6 +52,12 @@
 //
 
 static int get_subset_indices(const std::string& operation, DIMS* dim, double value, unsigned int* subset_indices);
+
+// Number of elements visited by a loop over [start, end) in steps of |stride| (rounded up)
+static int subset_count(int start, int end, int stride)
+{
+    return end > start ? (end - start + abs(stride) - 1) / abs(stride) : 0;
+}
 
 int apply_sub_setting(DIMS* dims, int rank, int dim_id,
                       char* data, int ndata, int data_type, int not_operation,
@@ -375,6 +382,11 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
             continue;    // subset spans the complete dimension
         }
 
+        // Rank is final here (structure extraction above may raise it). Reject before allocating anything.
+        if (data_block->rank > 2) {
+            UDA_THROW_ERROR(9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
+        }
+
         //----------------------------------------------------------------------------------------------------------------------------
         // Decompress the dimensional data if necessary & free Heap Associated with Compression
 
@@ -422,7 +434,8 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
         int reshape = 0;                // Sub-setting has been defined using array indexing notation
 
-        auto not_operation = (operation[0] == '!');        // a NOT operator => One or Two subsets
+        // A NOT operator ("!=", "!~=", "!<", ... or the word "ne") => One or Two subsets
+        auto not_operation = (operation[0] == '!' || boost::iequals(operation, "ne"));
 
         if (operation[0] == '*') {
             continue;        // This means No dimensional subset - Part of an array Reshape Operation
@@ -448,14 +461,24 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
             if (end < 0) {
                 end = dim->dim_n + end;
             }
+            const bool empty_slice = (start == end);        // [N:N] selects nothing and is not an error
 
             stride = (int)(maybe_stride.init ? maybe_stride.value : 1);
 
+            if (stride == 0) {
+                UDA_THROW_ERROR(999, "stride must not be zero");
+            }
+            if (end > dim->dim_n) {
+                end = dim->dim_n;
+            }
+            if (start < 0 || start > dim->dim_n || (start == dim->dim_n && !empty_slice)) {
+                UDA_THROW_ERROR(999, "start is outside the dimension");
+            }
             if (start > end) {
-                UDA_THROW_ERROR(999, "start must be before end")
+                UDA_THROW_ERROR(999, "start must be before end");
             }
             reshape = 1;
-            dim_n = abs((end - start) / stride);
+            dim_n = subset_count(start, end, stride);
         }
 
         if (operation[0] == '#') {            // Reshape Operation - Highest array position (last value)
@@ -471,17 +494,19 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
             auto subset_indices = (unsigned int*)malloc(dim->dim_n * sizeof(unsigned int));
 
+            // Negated comparisons map onto a single complementary comparison (one contiguous range)
             if (operation == "!<") {
                 operation = ">=";
-            }
-            if (operation == "!>") {
+                not_operation = false;
+            } else if (operation == "!>") {
                 operation = "<=";
-            }
-            if (operation == "!<=") {
+                not_operation = false;
+            } else if (operation == "!<=") {
                 operation = ">";
-            }
-            if (operation == "!<=") {
+                not_operation = false;
+            } else if (operation == "!>=") {
                 operation = "<";
+                not_operation = false;
             }
 
             if ((dim_n = get_subset_indices(operation, dim, value, subset_indices)) == 0) {
@@ -489,35 +514,38 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
                 UDA_THROW_ERROR(9999, "No Data were found that satisfies a subset");
             }
 
-            // Start and End of Subset Ranges
+            // Start and (exclusive) End of Subset Ranges, as consumed by apply_sub_setting
 
             start = (int)subset_indices[0];
-            end = (int)subset_indices[dim_n - 1];
+            end = (int)subset_indices[dim_n - 1] + 1;
 
             if (not_operation && dim_n > 1) {        // Double Range	?
-                int range2 = 0;
                 if (dim_n == dim->dim_n) {
                     not_operation = false;            // No Second Range found so switch OFF NOT Operation
                 } else {
-                    end1 = (int)subset_indices[dim_n - 1];
+                    bool gap = false;
                     for (int k = 0; k < dim_n; k++) {
                         if (subset_indices[k] != subset_indices[0] + k) {
-                            end = (int)subset_indices[k - 1];
+                            end = (int)subset_indices[k - 1] + 1;
                             start1 = (int)subset_indices[k];
+                            end1 = (int)subset_indices[dim_n - 1] + 1;
+                            gap = true;
                             break;
                         }
                     }
-                    range2 = end1 - start1 + 1;
+                    if (!gap) {
+                        not_operation = false;        // Excluded value was at an end: only one range
+                    }
                 }
-                if (dim_n != end - start + 1 + range2) {        // Dimension array is Not well ordered!
-                    free(subset_indices);
-                    UDA_THROW_ERROR(9999, "The Dimensional Array is Not Ordered: Unable to Subset");
-                }
-            } else {
-                if (dim_n != end - start + 1) {        // Dimension array is Not well ordered!
-                    free(subset_indices);
-                    UDA_THROW_ERROR(9999, "The Dimensional Array is Not Ordered: Unable to Subset");
-                }
+            }
+
+            int expected = end - start;
+            if (not_operation && dim_n > 1) {
+                expected += end1 - start1;
+            }
+            if (dim_n != expected) {        // Dimension array is Not well ordered!
+                free(subset_indices);
+                UDA_THROW_ERROR(9999, "The Dimensional Array is Not Ordered, or the subset excludes non-contiguous elements: Unable to Subset");
             }
             free(subset_indices);
         }
@@ -1659,24 +1687,37 @@ int get_subset_indices_for_type(const std::string& operation, DIMS* dim, double 
     T* p = (T*)dim->dim;
     std::string op_lower = boost::to_lower_copy(operation);
 
+    if (dim->dim_n <= 0) {
+        return 0;
+    }
+
+    // Compare in double so that unsigned dimensions do not wrap and integer dimensions do not truncate the
+    // bound (e.g. "= 2.5" matches nothing on an integer dimension and ">= 2.5" excludes 2). Single precision
+    // dimensions compare against the bound as a float, so that "= 0.1" still matches 0.1f.
+    // Note: 64-bit integer coordinates above 2^53 lose precision when compared as doubles.
+    double bound = value;
+    if (std::is_same<T, float>::value && std::fabs(value) <= (double)FLT_MAX) {
+        bound = (double)(float)value;
+    }
+
     if (op_lower == "eq" || operation[0] == '=' || operation == "~=") {
         for (int k = 0; k < dim->dim_n; k++) {
-            if (p[k] == (T)value) {
+            if (static_cast<double>(p[k]) == bound) {
                 subset_indices[count++] = k;
             }
         }
         if (count == 0 && operation == "~=") {
             for (int k = 0; k < dim->dim_n; k++) {
-                if (uda::abs(p[k] - (T)value) <= EpsilonSelector<T>::Epsilon) {
+                if (std::fabs(static_cast<double>(p[k]) - value) <= static_cast<double>(EpsilonSelector<T>::Epsilon)) {
                     subset_indices[count++] = k;
                 }
             }
             if (count == 0) {
-                int index = -1;
+                int index = 0;
                 double delta;
-                double minvalue = uda::abs((T)value - p[0]);
+                double minvalue = std::fabs(value - static_cast<double>(p[0]));
                 for (int k = 0; k < dim->dim_n; k++) {
-                    delta = uda::abs((T)value - p[k]);
+                    delta = std::fabs(value - static_cast<double>(p[k]));
                     if (delta < minvalue) {                        // Look for the Single Nearest Value
                         minvalue = delta;
                         index = k;
@@ -1690,11 +1731,11 @@ int get_subset_indices_for_type(const std::string& operation, DIMS* dim, double 
                         index == dim->dim_n - 1) {                // Check not an end point by default
                         if (dim->dim_n > 1) {
                             if (index == 0) {
-                                delta = uda::abs(p[1] - p[0]);
+                                delta = std::fabs(static_cast<double>(p[1]) - static_cast<double>(p[0]));
                             } else {
-                                delta = uda::abs(p[dim->dim_n - 1] - p[dim->dim_n - 2]);
+                                delta = std::fabs(static_cast<double>(p[dim->dim_n - 1]) - static_cast<double>(p[dim->dim_n - 2]));
                             }
-                            if (uda::abs((T)value - p[index]) > delta) count = 0;    // Suspect match!
+                            if (std::fabs(value - static_cast<double>(p[index])) > delta) count = 0;    // Suspect match!
                         }
                     }
                 }
@@ -1703,71 +1744,70 @@ int get_subset_indices_for_type(const std::string& operation, DIMS* dim, double 
     } else {
         if (op_lower == "lt" || operation == "<") {
             for (int k = 0; k < dim->dim_n; k++) {
-                if (p[k] < (T)value) {
+                if (static_cast<double>(p[k]) < bound) {
                     subset_indices[count++] = k;
                 }
             }
         } else if (op_lower == "gt" || operation == ">") {
             for (int k = 0; k < dim->dim_n; k++) {
-                if (p[k] > (T)value) {
+                if (static_cast<double>(p[k]) > bound) {
                     subset_indices[count++] = k;
                 }
             }
         } else if (op_lower == "le" || operation == "<=") {
             for (int k = 0; k < dim->dim_n; k++) {
-                if (p[k] <= (T)value) {
+                if (static_cast<double>(p[k]) <= bound) {
                     subset_indices[count++] = k;
                 }
             }
         } else if (op_lower == "ge" || operation == ">=") {
             for (int k = 0; k < dim->dim_n; k++) {
-                if (p[k] >= (T)value) {
+                if (static_cast<double>(p[k]) >= bound) {
                     subset_indices[count++] = k;
                 }
             }
         } else if (op_lower == "ne" || operation == "!=" || operation == "!~=") {
-            if (boost::starts_with(operation, "!~=")) {
+            if (!boost::starts_with(operation, "!~=")) {
+                // "!=" and "ne" drop every exact match
                 for (int k = 0; k < dim->dim_n; k++) {
-                    if (p[k] != (T)value) {
+                    if (static_cast<double>(p[k]) != bound) {
                         subset_indices[count++] = k;
                     }
                 }
             } else {
-                int index = -1;
-                double delta, minvalue = uda::abs((T)value - p[0]);
+                // "!~=" drops the single nearest value
+                int index = 0;
+                double delta, minvalue = std::fabs(value - static_cast<double>(p[0]));
                 for (int k = 0; k < dim->dim_n; k++) {
-                    delta = uda::abs((T)value - p[k]);
-                    if (delta <
-                        minvalue) {                        // Look for the Single Nearest Value
+                    delta = std::fabs(value - static_cast<double>(p[k]));
+                    if (delta < minvalue) {                        // Look for the Single Nearest Value
                         minvalue = delta;
                         index = k;
                     }
                 }
-                if (index >= 0) {
-                    for (int k = 0; k < dim->dim_n; k++) {
-                        if (k != index) {
-                            subset_indices[count++] = k;
-                        }            // Drop the single nearest value
-                    }
-                    if (index == 0 || index == dim->dim_n - 1) {
-                        // Check not an end point by default
-                        if (dim->dim_n > 1) {
-                            if (index == 0) {
-                                delta = uda::abs(p[1] - p[0]);
-                            } else {
-                                delta = uda::abs(p[dim->dim_n - 1] - p[dim->dim_n - 2]);
-                            }
-                            if (uda::abs((T)value - p[index]) > delta) {
-                                count = 0;
-                            }    // Suspect match!
+                for (int k = 0; k < dim->dim_n; k++) {
+                    if (k != index) {
+                        subset_indices[count++] = k;
+                    }            // Drop the single nearest value
+                }
+                if (index == 0 || index == dim->dim_n - 1) {
+                    // Check not an end point by default
+                    if (dim->dim_n > 1) {
+                        if (index == 0) {
+                            delta = std::fabs(static_cast<double>(p[1]) - static_cast<double>(p[0]));
+                        } else {
+                            delta = std::fabs(static_cast<double>(p[dim->dim_n - 1]) - static_cast<double>(p[dim->dim_n - 2]));
                         }
+                        if (std::fabs(value - static_cast<double>(p[index])) > delta) {
+                            count = 0;
+                        }    // Suspect match!
                     }
                 }
             }
         }
     }
 
-    return 0;
+    return count;
 }
 
 
@@ -1812,7 +1852,7 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
     // Allocate heap for the reshaped array
 
     T* p = nullptr;
-    if ((p = (T*)malloc(ndata * sizeof(T))) == nullptr) {
+    if ((p = (T*)malloc((ndata > 0 ? ndata : 1) * sizeof(T))) == nullptr) {
         UDA_THROW_ERROR(9999, "Unable to Allocate Heap memory");
     }
 
@@ -1827,7 +1867,17 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
                 for (int i = start; i < end; i += stride) {
                     p[k++] = dp[i];
                 }
+                if (not_operation) {
+                    for (int i = start1; i < end1; i += stride) {
+                        p[k++] = dp[i];
+                    }
+                }
             } else {
+                if (not_operation) {
+                    for (int i = end1 - 1; i >= start1; i += stride) {
+                        p[k++] = dp[i];
+                    }
+                }
                 for (int i = end - 1; i >= start; i += stride) {
                     p[k++] = dp[i];
                 }
@@ -1855,12 +1905,12 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
 
             if (dim_id == 0) {
                 new_rows = dims[1].dim_n;
-                new_cols = end - start + 1;
-                if (not_operation) new_cols = new_cols + end1 - start1 + 1;
+                new_cols = subset_count(start, end, stride);
+                if (not_operation) new_cols += subset_count(start1, end1, stride);
             } else {
                 new_cols = dims[0].dim_n;
-                new_rows = end - start + 1;
-                if (not_operation) new_rows = new_rows + end1 - start1 + 1;
+                new_rows = subset_count(start, end, stride);
+                if (not_operation) new_rows += subset_count(start1, end1, stride);
             }
 
             auto pa = (T**)malloc(new_rows * sizeof(T*));
@@ -1893,7 +1943,7 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
                                 count++;
                             }
                         }
-                        for (int i = end; i >= start; i += stride) {
+                        for (int i = end - 1; i >= start; i += stride) {
                             pa[j][k++] = dpa[j][i];
                             count++;
                         }
@@ -1938,10 +1988,16 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
                 }
             }
 
-            *new_data = (void*)&pa[0][0];
+            free(dpa);
+            free(pa);
+            *new_data = (void*)p;
             *n = count;
             break;
         }
+
+        default:
+            free(p);
+            UDA_THROW_ERROR(9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
     }
 
     return 0;

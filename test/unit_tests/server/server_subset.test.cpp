@@ -1,0 +1,714 @@
+// Server-side subsetting regression tests (serverSubsetData.cpp).
+//
+// Contract under test:
+//  - [start:end:stride] on an N-element dimension yields ceil((end-start)/|stride|) elements; dim_n and
+//    data_n always agree with the number of elements produced, and nothing is written outside the allocation.
+//  - A zero stride, a start outside the dimension and rank > 2 are errors; an end beyond the dimension is
+//    clamped; [N:N] is an empty slice.
+//  - Value subsets (<, >, <=, >=, !=, !<, !>, !<=, !>=, !~=, and the word forms) select the matching
+//    elements of both the data and the coordinate array. "!=" and "ne" drop every exact match; "!~=" drops
+//    the single nearest value. Unrepresentable values and no match are errors, not undefined behaviour.
+//
+// Run under -fsanitize=address,undefined to also catch out-of-bounds access and undefined conversions.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdlib>
+#include <cstring>
+
+#include <clientserver/initStructs.h>
+#include <clientserver/parseXML.h>
+#include <clientserver/udaStructs.h>
+#include <clientserver/udaTypes.h>
+#include <server/serverSubsetData.h>
+#include <plugins/udaPlugin.h>
+
+#include <vector>
+
+// Link-time stub: only serverParseServerSide (not exercised here) refers to it, and pulling in the
+// real plugin loader would drag in the whole server. Weak symbols need GCC/Clang; the test is not
+// built with MSVC (see CMakeLists.txt).
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) int findPluginRequestByFormat(const char*, const PLUGINLIST*) { return -1; }
+#endif
+
+// Not declared in the header: the rotateRZ path reaches it with rank > 2, which serverSubsetData() itself rejects.
+int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST* logmalloclist);
+
+namespace {
+
+SUBSET make_subset(int dim_id, long start, long end, long stride)
+{
+    SUBSET s;
+    initSubset(&s);
+    s.nbound = 1;
+    s.dimid[0] = dim_id;
+    std::strcpy(s.operation[0], ":");
+    s.lbindex[0] = {true, start};
+    s.ubindex[0] = {true, end};
+    s.stride[0] = {true, stride};
+    s.isindex[0] = true;
+    return s;
+}
+
+// Value-based subset, e.g. op "<" with bound 4 on dimension dim_id.
+SUBSET make_value_subset(int dim_id, const char* op, double bound)
+{
+    SUBSET s;
+    initSubset(&s);
+    s.nbound = 1;
+    s.dimid[0] = dim_id;
+    std::strcpy(s.operation[0], op);
+    s.bound[0] = bound;
+    s.isindex[0] = false;
+    return s;
+}
+
+ACTION make_action(const SUBSET& s)
+{
+    ACTION a;
+    initAction(&a);
+    a.actionType = UDA_SUBSET_TYPE;
+    a.subset = s;
+    return a;
+}
+
+// malloc'd so serverSubsetData may free() them, as it does in production.
+template <typename T> T* make_array(int n, T scale = 1)
+{
+    auto* p = (T*)std::malloc(n * sizeof(T));
+    for (int i = 0; i < n; ++i) p[i] = (T)i * scale;
+    return p;
+}
+
+// Rank-1 double block of n elements with a double dimension (uncompressed).
+void make_rank1(DATA_BLOCK& db, int n, bool errors)
+{
+    initDataBlock(&db);
+    db.rank = 1;
+    db.data_type = UDA_TYPE_DOUBLE;
+    db.data_n = n;
+    db.data = (char*)make_array<double>(n, 10.0);
+    db.dims = (DIMS*)std::malloc(sizeof(DIMS));
+    initDimBlock(&db.dims[0]);
+    db.dims[0].data_type = UDA_TYPE_DOUBLE;
+    db.dims[0].dim_n = n;
+    db.dims[0].compressed = 0;
+    db.dims[0].dim = (char*)make_array<double>(n);
+    if (errors) {
+        db.dims[0].error_type = UDA_TYPE_DOUBLE;
+        db.dims[0].errhi = (char*)make_array<double>(n);
+        db.dims[0].errlo = (char*)make_array<double>(n);
+    }
+}
+
+// Rank-2: dims[0] has `cols` elements (fast index), dims[1] has `rows` elements.
+void make_rank2(DATA_BLOCK& db, int cols, int rows)
+{
+    initDataBlock(&db);
+    db.rank = 2;
+    db.data_type = UDA_TYPE_DOUBLE;
+    db.data_n = cols * rows;
+    db.data = (char*)make_array<double>(cols * rows, 1.0);
+    db.dims = (DIMS*)std::malloc(2 * sizeof(DIMS));
+    int n[2] = {cols, rows};
+    for (int d = 0; d < 2; ++d) {
+        initDimBlock(&db.dims[d]);
+        db.dims[d].data_type = UDA_TYPE_DOUBLE;
+        db.dims[d].dim_n = n[d];
+        db.dims[d].compressed = 0;
+        db.dims[d].dim = (char*)make_array<double>(n[d]);
+    }
+}
+
+// Values of dimension k (a double dimension) as a vector, sized from the reported dim_n.
+std::vector<double> dim_values(const DATA_BLOCK& db, int k)
+{
+    auto* d = (double*)db.dims[k].dim;
+    return std::vector<double>(d, d + db.dims[k].dim_n);
+}
+
+std::vector<double> data_values(const DATA_BLOCK& db)
+{
+    auto* d = (double*)db.data;
+    return std::vector<double>(d, d + db.data_n);
+}
+
+using V = std::vector<double>;
+
+// Releases everything a test case's DATA_BLOCK owns (serverSubsetData replaces buffers with malloc'd ones).
+struct OwnedBlock {
+    DATA_BLOCK db;
+    OwnedBlock() { initDataBlock(&db); }
+    ~OwnedBlock()
+    {
+        for (unsigned k = 0; k < db.rank && db.dims != nullptr; ++k) {
+            std::free(db.dims[k].dim);
+            std::free(db.dims[k].errhi);
+            std::free(db.dims[k].errlo);
+        }
+        std::free(db.dims);
+        std::free(db.data);
+        std::free(db.errhi);
+        std::free(db.errlo);
+    }
+    OwnedBlock(const OwnedBlock&) = delete;
+    OwnedBlock& operator=(const OwnedBlock&) = delete;
+};
+
+} // namespace
+
+// [0:10:3] on 10 elements -> indices 0,3,6,9 -> 4 elements. dim_n and data_n must both be 4.
+TEST_CASE("rank-1 [0:10:3] dim and data counts agree", "[rank1_stride3]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    auto a = make_action(make_subset(0, 0, 10, 3));
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.data_n == 4);
+    CHECK(db.dims[0].dim_n == 4);
+    auto* d = (double*)db.data;
+    CHECK(d[0] == 0.0);
+    CHECK(d[1] == 30.0);
+    CHECK(d[2] == 60.0);
+    CHECK(d[3] == 90.0);
+    CHECK(dim_values(db, 0) == V{0, 3, 6, 9});
+}
+
+// Same with error arrays on the dimension: the errhi/errlo buffers are sized from dim_n.
+TEST_CASE("rank-1 [0:10:3] with dimension errors", "[rank1_stride3_errors]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, 0, 10, 3));
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.data_n == db.dims[0].dim_n);
+}
+
+// Stride dividing the range exactly: [0:9:3] -> 0,3,6 -> 3 elements. Control case, should be clean.
+TEST_CASE("rank-1 [0:9:3] control", "[rank1_stride_exact]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, 0, 9, 3));
+    CHECK(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.data_n == 3);
+    CHECK(db.dims[0].dim_n == 3);
+    CHECK(dim_values(db, 0) == V{0, 3, 6});
+}
+
+// Negative stride [0:10:-3] on 10 elements.
+TEST_CASE("rank-1 [0:10:-3] negative stride", "[rank1_negative_stride]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, 0, 10, -3));
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.data_n == db.dims[0].dim_n);
+    CHECK(dim_values(db, 0) == V{9, 6, 3, 0});
+}
+
+// Zero stride must be rejected with an error code, not divide by zero or loop forever.
+TEST_CASE("rank-1 stride 0 is rejected", "[rank1_stride0]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    auto a = make_action(make_subset(0, 0, 10, 0));
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc != 0);
+}
+
+// Rank-2 data 5 cols x 4 rows. Subset dims[0] (columns) [0:5:1] -> all 5 columns kept.
+TEST_CASE("rank-2 subset dim0 stride 1", "[rank2_dim0_stride1]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 5, 4);
+    auto a = make_action(make_subset(0, 1, 4, 1)); // columns 1,2,3
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.dims[0].dim_n == 3);
+    CHECK(db.data_n == 3 * 4);
+    // Result must be a dense 4 rows x 3 cols array: element (row r, new col c) = original r*5 + (c+1).
+    auto* d = (double*)db.data;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 3; ++c)
+            CHECK(d[r * 3 + c] == (double)(r * 5 + c + 1));
+    CHECK(dim_values(db, 0) == V{1, 2, 3});
+}
+
+TEST_CASE("rank-2 subset dim1 stride 1", "[rank2_dim1_stride1]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 5, 4);
+    auto a = make_action(make_subset(1, 1, 3, 1)); // rows 1,2
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.dims[1].dim_n == 2);
+    CHECK(db.data_n == 5 * 2);
+    auto* d = (double*)db.data; // rows 1 and 2 of the original, dense
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 5; ++c)
+            CHECK(d[r * 5 + c] == (double)((r + 1) * 5 + c));
+    CHECK(dim_values(db, 1) == V{1, 2});
+}
+
+TEST_CASE("rank-2 subset dim0 stride 3", "[rank2_dim0_stride3]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 10, 4);
+    auto a = make_action(make_subset(0, 0, 10, 3)); // columns 0,3,6,9
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.dims[0].dim_n == 4);
+    CHECK(db.data_n == 4 * 4);
+    // dense 4 rows x 4 cols: element (r, c) = original r*10 + 3c
+    auto* d = (double*)db.data;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK(d[r * 4 + c] == (double)(r * 10 + 3 * c));
+    CHECK(dim_values(db, 0) == V{0, 3, 6, 9});
+}
+
+TEST_CASE("rank-2 subset dim1 stride 3", "[rank2_dim1_stride3]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 4, 10);
+    auto a = make_action(make_subset(1, 0, 10, 3)); // rows 0,3,6,9
+    int rc = serverSubsetData(&db, a, nullptr);
+    CHECK(rc == 0);
+    CHECK(db.dims[1].dim_n == 4);
+    CHECK(db.data_n == 4 * 4);
+    // rows 0,3,6,9 of a 4-column array
+    auto* d = (double*)db.data;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK(d[r * 4 + c] == (double)(3 * r * 4 + c));
+    CHECK(dim_values(db, 1) == V{0, 3, 6, 9});
+}
+
+// Both dimensions strided in turn: columns [0:10:3] then rows [0:4:2], values checked.
+TEST_CASE("rank-2 strided on both dimensions", "[rank2_both_stride]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 10, 4);
+    auto a0 = make_action(make_subset(0, 0, 10, 3));
+    REQUIRE(serverSubsetData(&db, a0, nullptr) == 0);
+    auto a1 = make_action(make_subset(1, 0, 4, 2));
+    REQUIRE(serverSubsetData(&db, a1, nullptr) == 0);
+    CHECK(db.dims[0].dim_n == 4);
+    CHECK(db.dims[1].dim_n == 2);
+    CHECK(db.data_n == 8);
+    auto* d = (double*)db.data;
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK(d[r * 4 + c] == (double)(2 * r * 10 + 3 * c));
+    CHECK(dim_values(db, 0) == V{0, 3, 6, 9});
+    CHECK(dim_values(db, 1) == V{0, 2});
+}
+
+// Rank-2 negative stride along dim 0 stays inside the array and reverses.
+TEST_CASE("rank-2 negative stride dim0", "[rank2_negative_stride]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank2(db, 5, 2);
+    auto a = make_action(make_subset(0, 0, 5, -2)); // columns 4,2,0
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.dims[0].dim_n == 3);
+    CHECK(db.data_n == 6);
+    auto* d = (double*)db.data;
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 3; ++c)
+            CHECK(d[r * 3 + c] == (double)(r * 5 + 4 - 2 * c));
+    CHECK(dim_values(db, 0) == V{4, 2, 0});
+}
+
+// Rank-1 values for positive and negative strides.
+TEST_CASE("rank-1 negative stride values", "[rank1_negative_stride]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, 0, 10, -3)); // 9,6,3,0
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    REQUIRE(db.data_n == 4);
+    auto* d = (double*)db.data;
+    CHECK(d[0] == 90.0);
+    CHECK(d[1] == 60.0);
+    CHECK(d[2] == 30.0);
+    CHECK(d[3] == 0.0);
+    CHECK(dim_values(db, 0) == V{9, 6, 3, 0});
+}
+
+TEST_CASE("start outside the dimension is an error", "[range_checks]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    auto a = make_action(make_subset(0, 10, 12, 1));
+    CHECK(serverSubsetData(&db, a, nullptr) != 0);
+}
+
+TEST_CASE("end beyond the dimension is clamped", "[range_checks]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, 2, 50, 3)); // 2,5,8
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.data_n == 3);
+    CHECK(db.dims[0].dim_n == 3);
+    CHECK(((double*)db.data)[2] == 80.0);
+    CHECK(dim_values(db, 0) == V{2, 5, 8});
+}
+
+// [N:N] is an empty slice, not an error (it was accepted before the range checks were added).
+TEST_CASE("[N:N] is an empty slice", "[empty_slice]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    auto a = make_action(make_subset(0, 10, 10, 1));
+    CHECK(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.data_n == 0);
+    CHECK(db.dims[0].dim_n == 0);
+}
+
+// Only rank 1 and 2 can be subset; higher ranks must be rejected cleanly (and without leaking).
+TEST_CASE("rank-3 subset is rejected", "[rank3_rejected]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    initDataBlock(&db);
+    db.rank = 3;
+    db.data_type = UDA_TYPE_DOUBLE;
+    db.data_n = 2 * 3 * 4;
+    db.data = (char*)make_array<double>(db.data_n);
+    db.dims = (DIMS*)std::malloc(3 * sizeof(DIMS));
+    int n[3] = {2, 3, 4};
+    for (int d = 0; d < 3; ++d) {
+        initDimBlock(&db.dims[d]);
+        db.dims[d].data_type = UDA_TYPE_DOUBLE;
+        db.dims[d].dim_n = n[d];
+        db.dims[d].compressed = 0;
+        db.dims[d].dim = (char*)make_array<double>(n[d]);
+    }
+    auto a = make_action(make_subset(2, 1, 3, 1));
+    CHECK(serverSubsetData(&db, a, nullptr) != 0);
+    // Directly, so the check in process_subset_operation itself is exercised before any allocation
+    CHECK(process_subset_operation(0, a.subset, &db, nullptr) != 0);
+    CHECK(db.data_n == 24);
+    CHECK(db.dims[2].dim_n == 4);
+}
+
+// Value-based subsets on a rank-1 dimension holding 0..9 (data = 10 * index).
+TEST_CASE("rank-1 value subsets", "[value_rank1]")
+{
+    struct Case { const char* op; double bound; V indices; };
+    const std::vector<Case> cases = {
+        {"<", 4, {0, 1, 2, 3}},
+        {">", 6, {7, 8, 9}},
+        {"<=", 4, {0, 1, 2, 3, 4}},
+        {">=", 6, {6, 7, 8, 9}},
+        {"lt", 4, {0, 1, 2, 3}},                  // word forms behave like the symbols
+        {"GT", 6, {7, 8, 9}},
+        {"!=", 4, {0, 1, 2, 3, 5, 6, 7, 8, 9}},   // drops exact matches
+        {"ne", 4, {0, 1, 2, 3, 5, 6, 7, 8, 9}},   // "ne" is "!=": two ranges, so it needs the NOT handling
+        {"!=", 4.4, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}},  // no exact match: nothing dropped
+        {"!~=", 4.4, {0, 1, 2, 3, 5, 6, 7, 8, 9}},    // drops the single nearest value
+        {"!~=", 9, {0, 1, 2, 3, 4, 5, 6, 7, 8}},
+        {"~=", 0.4, {0}},                         // nearest value is element 0
+        {"!~=", 0, {1, 2, 3, 4, 5, 6, 7, 8, 9}},  // excluded value at an end: one range
+        {"!=", 9, {0, 1, 2, 3, 4, 5, 6, 7, 8}},
+        {"!<", 4, {4, 5, 6, 7, 8, 9}},
+        {"!>", 4, {0, 1, 2, 3, 4}},
+        {"!<=", 4, {5, 6, 7, 8, 9}},
+        {"!>=", 4, {0, 1, 2, 3}},                 // "!>=" used to be unmapped
+    };
+    for (const auto& c : cases) {
+        INFO("operation " << c.op << " " << c.bound);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 10, true);
+        auto a = make_action(make_value_subset(0, c.op, c.bound));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        REQUIRE(db.dims[0].dim_n == (int)c.indices.size());
+        REQUIRE(db.data_n == (int)c.indices.size());
+        V expected_data;
+        for (double i : c.indices) expected_data.push_back(10 * i);
+        CHECK(dim_values(db, 0) == c.indices);
+        CHECK(data_values(db) == expected_data);
+        CHECK(((double*)db.dims[0].errhi)[c.indices.size() - 1] == c.indices.back());
+    }
+}
+
+// Value-based subsets on rank 2 (5 columns x 4 rows, data = r*5 + c), along each dimension.
+TEST_CASE("rank-2 value subsets", "[value_rank2]")
+{
+    SECTION("columns <")
+    {
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        auto a = make_action(make_value_subset(0, "<", 3));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        CHECK(dim_values(db, 0) == V{0, 1, 2});
+        REQUIRE(db.data_n == 12);
+        V expected;
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 3; ++c) expected.push_back(r * 5 + c);
+        CHECK(data_values(db) == expected);
+    }
+    SECTION("rows >")
+    {
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        auto a = make_action(make_value_subset(1, ">", 0));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        CHECK(dim_values(db, 1) == V{1, 2, 3});
+        REQUIRE(db.data_n == 15);
+        V expected;
+        for (int i = 5; i < 20; ++i) expected.push_back(i);
+        CHECK(data_values(db) == expected);
+    }
+    SECTION("columns !=")
+    {
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        auto a = make_action(make_value_subset(0, "!=", 2));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        CHECK(dim_values(db, 0) == V{0, 1, 3, 4});
+        REQUIRE(db.data_n == 16);
+        V expected;
+        for (int r = 0; r < 4; ++r) for (int c : {0, 1, 3, 4}) expected.push_back(r * 5 + c);
+        CHECK(data_values(db) == expected);
+    }
+    SECTION("rows !=")
+    {
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        auto a = make_action(make_value_subset(1, "!=", 1));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        CHECK(dim_values(db, 1) == V{0, 2, 3});
+        REQUIRE(db.data_n == 15);
+        V expected;
+        for (int r : {0, 2, 3}) for (int c = 0; c < 5; ++c) expected.push_back(r * 5 + c);
+        CHECK(data_values(db) == expected);
+    }
+}
+
+// Replace the dimension of a rank-1 block with the given values.
+void set_dim(DATA_BLOCK& db, const std::vector<double>& values)
+{
+    auto* d = (double*)db.dims[0].dim;
+    for (size_t i = 0; i < values.size(); ++i) d[i] = values[i];
+}
+
+std::vector<int> dim_values_int(const DATA_BLOCK& db)
+{
+    auto* d = (int*)db.dims[0].dim;
+    return std::vector<int>(d, d + db.dims[0].dim_n);
+}
+
+int value_subset(DATA_BLOCK& db, const char* op, double bound)
+{
+    auto a = make_action(make_value_subset(0, op, bound));
+    return serverSubsetData(&db, a, nullptr);
+}
+
+TEST_CASE("!~= drops only the first of several equal nearest values", "[value_nearest]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 6, false);
+    set_dim(db, {0, 1, 2, 2, 3, 4});
+    REQUIRE(value_subset(db, "!~=", 2) == 0);
+    CHECK(dim_values(db, 0) == V{0, 1, 2, 3, 4});
+    CHECK(data_values(db) == V{0, 10, 30, 40, 50});
+}
+
+TEST_CASE("!~= with a value far outside the dimension is rejected", "[value_nearest]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    CHECK(value_subset(db, "!~=", 100) != 0);
+}
+
+TEST_CASE("!= with duplicate values drops all of them", "[value_nearest]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 6, false);
+    set_dim(db, {0, 1, 2, 2, 3, 4});
+    REQUIRE(value_subset(db, "!=", 2) == 0);
+    CHECK(dim_values(db, 0) == V{0, 1, 3, 4});
+    CHECK(data_values(db) == V{0, 10, 40, 50});
+}
+
+TEST_CASE("a value subset on a non-monotonic dimension is rejected", "[value_errors]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 5, false);
+    set_dim(db, {0, 5, 1, 6, 2});
+    CHECK(value_subset(db, "<", 3) != 0);
+    CHECK(db.data_n == 5);
+}
+
+TEST_CASE("a value subset matching nothing is an error", "[value_errors]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    CHECK(value_subset(db, ">", 100) != 0);
+    CHECK(db.data_n == 10);
+    CHECK(db.dims[0].dim_n == 10);
+}
+
+// A negative bound cannot be converted to an unsigned dimension type (undefined behaviour); it must be
+// reported as no match, and an in-range bound must still work.
+TEST_CASE("value subsets on an unsigned dimension", "[value_unsigned]")
+{
+    auto make_unsigned = [](DATA_BLOCK& db) {
+        make_rank1(db, 10, false);
+        std::free(db.dims[0].dim);
+        db.dims[0].data_type = UDA_TYPE_UNSIGNED_INT;
+        db.dims[0].dim = (char*)make_array<unsigned int>(10);
+    };
+    {
+        OwnedBlock owned;
+        make_unsigned(owned.db);
+        CHECK(value_subset(owned.db, "<", -3) != 0);
+        CHECK(owned.db.data_n == 10);
+    }
+    {
+        OwnedBlock owned;
+        make_unsigned(owned.db);
+        CHECK(value_subset(owned.db, "<", 3) == 0);
+        CHECK(owned.db.data_n == 3);
+        auto* d = (unsigned int*)owned.db.dims[0].dim;
+        CHECK((d[0] == 0 && d[1] == 1 && d[2] == 2));
+    }
+}
+
+// Bounds are compared in double: nothing wraps (unsigned) or truncates (integer dimensions).
+TEST_CASE("bounds outside or between the values of integer dimensions", "[value_unsigned]")
+{
+    auto make_unsigned = [](DATA_BLOCK& db) {
+        make_rank1(db, 10, false);
+        std::free(db.dims[0].dim);
+        db.dims[0].data_type = UDA_TYPE_UNSIGNED_INT;
+        db.dims[0].dim = (char*)make_array<unsigned int>(10);
+    };
+    for (const char* op : {">", ">=", "!=", "ne"}) {
+        INFO("unsigned dimension, operation " << op << " -1");
+        OwnedBlock owned;
+        make_unsigned(owned.db);
+        REQUIRE(value_subset(owned.db, op, -1) == 0);
+        CHECK(owned.db.data_n == 10);
+        CHECK(owned.db.dims[0].dim_n == 10);
+    }
+    {
+        OwnedBlock owned;
+        make_unsigned(owned.db);
+        CHECK(value_subset(owned.db, "<=", -1) != 0);       // nothing is <= -1
+    }
+    {
+        OwnedBlock owned;                                  // int dimension 0..9
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 10, false);
+        std::free(db.dims[0].dim);
+        db.dims[0].data_type = UDA_TYPE_INT;
+        db.dims[0].dim = (char*)make_array<int>(10);
+        CHECK(value_subset(db, "=", 2.5) != 0);              // no element equals 2.5
+        CHECK(db.data_n == 10);
+    }
+    {
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 10, false);
+        std::free(db.dims[0].dim);
+        db.dims[0].data_type = UDA_TYPE_INT;
+        db.dims[0].dim = (char*)make_array<int>(10);
+        REQUIRE(value_subset(db, ">=", 2.5) == 0);           // excludes 2
+        CHECK(dim_values_int(db) == std::vector<int>{3, 4, 5, 6, 7, 8, 9});
+    }
+}
+
+// Single-precision dimensions compare against the bound as a float: 0.1f must equal 0.1 and not be < 0.1.
+TEST_CASE("value subsets on a float dimension", "[value_float]")
+{
+    auto make_float = [](DATA_BLOCK& db) {
+        make_rank1(db, 5, false);
+        std::free(db.dims[0].dim);
+        db.dims[0].data_type = UDA_TYPE_FLOAT;
+        auto* d = (float*)std::malloc(5 * sizeof(float));
+        const float v[5] = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f};
+        for (int i = 0; i < 5; ++i) d[i] = v[i];
+        db.dims[0].dim = (char*)d;
+    };
+    {
+        OwnedBlock owned;
+        make_float(owned.db);
+        REQUIRE(value_subset(owned.db, "=", 0.1) == 0);
+        REQUIRE(owned.db.dims[0].dim_n == 1);
+        CHECK(((float*)owned.db.dims[0].dim)[0] == 0.1f);
+        CHECK(data_values(owned.db) == V{10});
+    }
+    {
+        OwnedBlock owned;
+        make_float(owned.db);
+        REQUIRE(value_subset(owned.db, "<", 0.1) == 0);
+        REQUIRE(owned.db.dims[0].dim_n == 1);              // only 0.0f: 0.1f is not < 0.1
+        CHECK(((float*)owned.db.dims[0].dim)[0] == 0.0f);
+    }
+}
+
+// Distances are computed in double, so a value below an unsigned element must not wrap around.
+TEST_CASE("~= on an unsigned dimension with the value below an element", "[value_unsigned]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    std::free(db.dims[0].dim);
+    db.dims[0].data_type = UDA_TYPE_UNSIGNED_INT;
+    auto* d = (unsigned int*)std::malloc(10 * sizeof(unsigned int));
+    for (unsigned i = 0; i < 10; ++i) d[i] = 10 + i;     // 10..19
+    db.dims[0].dim = (char*)d;
+    REQUIRE(value_subset(db, "~=", 9.6) == 0);         // below the first element (10): must not wrap
+    REQUIRE(db.data_n == 1);
+    CHECK(((unsigned int*)db.dims[0].dim)[0] == 10);
+}
+
+TEST_CASE("value subset on a compressed dimension", "[value_compressed]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, false);
+    std::free(db.dims[0].dim);
+    db.dims[0].dim = nullptr;
+    db.dims[0].compressed = 1;
+    db.dims[0].method = 0;
+    db.dims[0].dim0 = 0.0;
+    db.dims[0].diff = 1.0;
+    REQUIRE(value_subset(db, ">", 6) == 0);
+    CHECK(db.dims[0].compressed == 0);
+    CHECK(dim_values(db, 0) == V{7, 8, 9});
+    CHECK(data_values(db) == V{70, 80, 90});
+}
