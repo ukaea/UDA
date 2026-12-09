@@ -15,6 +15,7 @@
 #include <structures/struct.h>
 
 #include "applyXML.h"
+#include "getPluginAddress.h"
 #include "getServerEnvironment.h"
 #include "makeServerRequestBlock.h"
 #include "serverPlugin.h"
@@ -1116,10 +1117,17 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
                 UDA_THROW_ERROR(999, "Access to this data class is not available.");
             }
 #endif
-            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL &&
-                pluginlist->plugin[id].status == UDA_PLUGIN_OPERATIONAL &&
-                pluginlist->plugin[id].pluginHandle != nullptr &&
-                pluginlist->plugin[id].idamPlugin != nullptr) {
+            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL) {
+
+                // A registered plugin whose library or entry point failed to load (e.g. blocked by Landlock) must be
+                // reported: falling through would send the client an empty data block as a success.
+                if (pluginlist->plugin[id].status != UDA_PLUGIN_OPERATIONAL ||
+                    pluginlist->plugin[id].idamPlugin == nullptr) {
+                    UDA_LOG(UDA_LOG_ERROR, "Plugin %s requested but not loaded (library %s, symbol %s)\n",
+                            pluginlist->plugin[id].format, pluginlist->plugin[id].library,
+                            pluginlist->plugin[id].symbol);
+                    UDA_THROW_ERROR(999, pluginLoadFailure(&pluginlist->plugin[id]).c_str());
+                }
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
 

@@ -15,6 +15,22 @@ elseif( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plugin )
+  # A registered plugin whose library fails to load must give the client an error and leave later plugins usable.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    set( LOAD_FAILURE_ARGS --missing-library )
+    if( ENABLE_LANDLOCK )
+      list( APPEND LOAD_FAILURE_ARGS --landlock )    # enforcement is on by default: the test grants its own paths
+    endif()
+    add_test( NAME Plugin_load_failure
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/landlock/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:help_plugin> ${LOAD_FAILURE_ARGS} )
+    set_tests_properties( Plugin_load_failure PROPERTIES TIMEOUT 30 )
+  endif()
+endif()
+
 if( NO_WRAPPERS )
   message( WARNING "C++ wrapper not built - skipping wrapper tests" )
   return()
