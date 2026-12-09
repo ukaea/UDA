@@ -11,3 +11,7 @@ add_subdirectory( common )
 add_subdirectory( authentication )
 add_subdirectory( clientserver )
 add_subdirectory( plugins )
+
+if( UNIX )
+  add_subdirectory( server )
+endif()

@@ -25,6 +25,7 @@ set( SRC_FILES
   initPluginList.cpp
   landlock_config.cpp
   makeServerRequestBlock.cpp
+  pluginStreamRedirect.cpp
   serverGetData.cpp
   serverLegacyPlugin.cpp
   serverPlugin.cpp
