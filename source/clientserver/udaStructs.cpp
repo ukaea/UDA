@@ -3,6 +3,8 @@
 #include <logging/logging.h>
 #include <clientserver/makeRequestBlock.h>
 
+#include <structures/sizeUserDefinedData.h>
+
 #include "makeRequestBlock.h"
 #include "udaTypes.h"
 
@@ -216,54 +218,73 @@ void freeReducedDataBlock(DATA_BLOCK* data_block)
 
 unsigned int countDataBlockListSize(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block)
 {
-    unsigned int total = 0;
+    return countDataBlockListSize2(data_block_list, client_block, nullptr, nullptr);
+}
+
+unsigned int countDataBlockListSize2(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                                     LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    unsigned long long total = 0;
     for (int i = 0; i < data_block_list->count; ++i) {
-        total += countDataBlockSize(&data_block_list->data[i], client_block);
+        total += countDataBlockSize64(&data_block_list->data[i], client_block, logmalloclist, userdefinedtypelist);
     }
-    return total;
+    return uda_saturate_uint(total);
+}
+
+unsigned int countDataBlockSize2(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                 LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    return uda_saturate_uint(countDataBlockSize64(data_block, client_block, logmalloclist, userdefinedtypelist));
 }
 
 unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block)
 {
-    int factor;
-    DIMS dim;
-    unsigned int count = sizeof(DATA_BLOCK);
+    return uda_saturate_uint(countDataBlockSize64(data_block, client_block, nullptr, nullptr));
+}
 
-    count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->data_type) * data_block->data_n);
+unsigned long long countDataBlockSize64(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                        LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    // All arithmetic is 64 bit: element counts times element sizes exceed 4 GiB for large reads
+    typedef unsigned long long ull;
+    DIMS dim;
+    ull count = sizeof(DATA_BLOCK);
+    const ull n = data_block->data_n > 0 ? (ull)data_block->data_n : 0;
+
+    count += (ull)getSizeOf((UDA_TYPE)data_block->data_type) * n;
 
     if (data_block->error_type != UDA_TYPE_UNKNOWN) {
-        count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->error_type) * data_block->data_n);
+        count += (ull)getSizeOf((UDA_TYPE)data_block->error_type) * n;
     }
     if (data_block->errasymmetry) {
-        count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->error_type) * data_block->data_n);
+        count += (ull)getSizeOf((UDA_TYPE)data_block->error_type) * n;
     }
 
     if (data_block->rank > 0) {
         for (unsigned int k = 0; k < data_block->rank; k++) {
             count += sizeof(DIMS);
             dim = data_block->dims[k];
+            const ull dim_n = dim.dim_n > 0 ? (ull)dim.dim_n : 0;
             if (!dim.compressed) {
-                count += (unsigned int)(getSizeOf((UDA_TYPE)dim.data_type) * dim.dim_n);
-                factor = 1;
-                if (dim.errasymmetry) factor = 2;
+                count += (ull)getSizeOf((UDA_TYPE)dim.data_type) * dim_n;
+                ull factor = dim.errasymmetry ? 2 : 1;
                 if (dim.error_type != UDA_TYPE_UNKNOWN) {
-                    count += (unsigned int)(factor * getSizeOf((UDA_TYPE)dim.error_type) * dim.dim_n);
+                    count += factor * (ull)getSizeOf((UDA_TYPE)dim.error_type) * dim_n;
                 }
-            } else {;
+            } else {
                 switch (dim.method) {
                     case 0:
-                        count += +2 * sizeof(double);
+                        count += 2 * sizeof(double);
                         break;
                     case 1:
                         for (unsigned int i = 0; i < dim.udoms; i++) {
-                            count += (unsigned int)(*((long*)dim.sams + i) * getSizeOf((UDA_TYPE)dim.data_type));
+                            const long sams = *((long*)dim.sams + i);
+                            count += (sams > 0 ? (ull)sams : 0ull) * getSizeOf((UDA_TYPE)dim.data_type);
                         }
                         break;
                     case 2:
-                        count += dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
-                        break;
                     case 3:
-                        count += dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
+                        count += (ull)dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
                         break;
                 }
             }
@@ -273,6 +294,13 @@ unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* clie
     if (client_block->get_meta) {
         count += sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
                  sizeof(SIGNAL_DESC);
+    }
+
+    // Structured data: data_type is UDA_TYPE_COMPOUND, which has no atomic size, so the payload is not included above
+    if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES && data_block->opaque_block != nullptr) {
+        count += udaSizeOfUserDefinedData(logmalloclist, userdefinedtypelist,
+                                          (USERDEFINEDTYPE*)data_block->opaque_block, data_block->data,
+                                          data_block->data_n);
     }
 
     return count;

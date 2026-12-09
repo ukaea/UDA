@@ -11,6 +11,9 @@
 
 #include "struct.h"
 
+// NOTE: sizeUserDefinedData.cpp (udaSizeOfUserDefinedData) mirrors this traversal and its type rules to size the
+// payload for access logging. A change to which fields are encoded, or how, must also be made there.
+
 static int recursiveDepth = 0;    // Keep count of recursive calls
 
 int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* log_struct_list,
