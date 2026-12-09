@@ -21,7 +21,9 @@
 *-----------------------------------------------------------------------------*/
 #include "readBytesNonOptimally.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 
 #include <logging/logging.h>
@@ -42,59 +44,61 @@
 
 int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const std::string& checksum, bool opaque)
 {
-    int err = 0;
-
     // Read File (Consider using memory mapped I/O & new type to avoid heap free at end if this is too slow!)
 
+    // The byte count is an int throughout the data block: read at most INT_MAX bytes (or max_bytes if given)
+    const int limit = max_bytes > 0 ? max_bytes : INT_MAX;
+    const int chunk_size = 1024 * 1024;
     int nchar = 0;
-    int buf_offset = 0;
-    int buf_size = 1024 * 1024;
-    if (max_bytes > 0 && max_bytes < buf_size) {
-        buf_size = max_bytes;
-    }
 
-    data_block->data_n = buf_size;    // 1 less than no. bytes read: Last Byte is an EOF
-
-    if (offset >= 0) {
-        fseek(fh, offset, SEEK_SET);
+    clearerr(fh);
+    if (offset >= 0 && fseek(fh, offset, SEEK_SET) != 0) {
+        addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", errno, "");
+        addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR, "Unable to Open the File for Read Access");
+        return BYTE_FILE_READ_ERROR;
     }
 
     char* bp = nullptr;
-    while (!feof(fh)) {
-        char* newp = (char*)realloc(bp, (size_t)data_block->data_n);
+    while (nchar < limit) {
+        const int to_read = std::min(chunk_size, limit - nchar);
+        char* newp = (char*)realloc(bp, (size_t)nchar + (size_t)to_read);
         if (newp == nullptr) {
-            if (bp != nullptr) free(bp);
-            err = BYTE_FILE_HEAP_ERROR;
-            addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", err, "Unable to Allocate Heap Memory for the File");
-            break;
+            free(bp);
+            addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
+                         "Unable to Allocate Heap Memory for the File");
+            return BYTE_FILE_HEAP_ERROR;
         }
         bp = newp;
 
         errno = 0;
-        int n_read = (int)fread(bp + buf_offset, sizeof(char), (size_t)buf_size, fh);
-
-        int serrno = errno;
-        if (n_read == 0 || serrno != 0) {
-            int err = BYTE_FILE_READ_ERROR;
-            if (serrno != 0) {
-                addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", serrno, "");
-            }
-            addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", err, "Unable to Open the File for Read Access");
-        }
-
+        const int n_read = (int)fread(bp + nchar, sizeof(char), (size_t)to_read, fh);
         nchar += n_read;
-        if (max_bytes > 0 && nchar >= max_bytes) {
+
+        // A short read is either end of file (not an error, including a file ending exactly on a chunk boundary)
+        // or a stream error: only the latter is reported
+        if (n_read < to_read) {
+            if (ferror(fh)) {
+                const int serrno = errno;
+                free(bp);
+                if (serrno != 0) {
+                    addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", serrno, "");
+                }
+                addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR,
+                             "Unable to Open the File for Read Access");
+                return BYTE_FILE_READ_ERROR;
+            }
             break;
         }
-        buf_offset = nchar;
-        data_block->data_n = nchar + buf_size + 1;
     }
 
-    if (err != 0) {
-        return err;
+    // No explicit limit and the count is full: the file must end here, as the data block cannot hold more
+    if (max_bytes <= 0 && nchar == INT_MAX && fgetc(fh) != EOF) {
+        free(bp);
+        addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
+                     "File exceeds the maximum readable size (INT_MAX bytes)");
+        return BYTE_FILE_HEAP_ERROR;
     }
 
-    //nchar--;                     // Remove EOF Character from end of Byte Block
     data_block->data_n = nchar;
     data_block->data = bp;
 
@@ -131,5 +135,5 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
         data_block->data_type = UDA_TYPE_CHAR;
     }
 
-    return err;
+    return 0;
 }
