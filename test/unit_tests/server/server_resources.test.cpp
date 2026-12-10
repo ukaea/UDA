@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <system_error>
 
@@ -12,6 +13,7 @@
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <server/createXDRStream.h>
+#include <server/initPluginList.h>
 #include <server/pluginStreamRedirect.hpp>
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
@@ -125,6 +127,42 @@ TEST_CASE("Server record streams can be reopened and closed safely")
         CHECK(streams.input()->x_ops == nullptr);
         CHECK(streams.output()->x_ops == nullptr);
     }
+}
+
+TEST_CASE("The plugin registry grows while preserving registration order")
+{
+    TestDirectory directory;
+    const auto config = directory.path / "plugins.conf";
+    REQUIRE(setenv("UDA_PLUGIN_CONFIG", config.c_str(), 1) == 0);
+    ENVIRONMENT environment{};
+
+    for (int count : {0, 2, 105}) {
+        CAPTURE(count);
+        {
+            std::ofstream file(config);
+            REQUIRE(file.is_open());
+            for (int i = 0; i < count; ++i) {
+                file << "DEVICE" << i << ",device,UDA,localhost,56565,1,0,1,Test device,example\n";
+            }
+        }
+
+        PLUGINLIST list{};
+        std::unique_ptr<PLUGINLIST, decltype(&freePluginList)> cleanup{&list, freePluginList};
+        initPluginList(&list, &environment);
+        REQUIRE(list.count == count + 4);
+        CHECK(list.mcount >= list.count);
+        if (count <= 2) {
+            CHECK(list.mcount < REQUEST_PLUGIN_MCOUNT);
+        }
+        CHECK(std::string(list.plugin[0].format) == "GENERIC");
+        CHECK(std::string(list.plugin[1].format) == "SERVERSIDE");
+        CHECK(std::string(list.plugin[2].format) == "SSIDE");
+        CHECK(std::string(list.plugin[3].format) == "SS");
+        for (int i = 0; i < count; ++i) {
+            CHECK(std::string(list.plugin[i + 4].format) == "DEVICE" + std::to_string(i));
+        }
+    }
+    REQUIRE(unsetenv("UDA_PLUGIN_CONFIG") == 0);
 }
 
 TEST_CASE("Extensionless source probes release their command pipes")

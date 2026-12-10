@@ -2,6 +2,7 @@
 * Identify the correct UDA Data Server Plugin
 *---------------------------------------------------------------------------------------------------------------------*/
 #include "serverPlugin.h"
+#include "initPluginList.h"
 
 #ifndef FATCLIENT
 #  include "pluginStreamRedirect.hpp"
@@ -28,16 +29,11 @@
 #include <clientserver/protocol.h>
 #include <structures/struct.h>
 
-#define REQUEST_READ_START      1000
-#define REQUEST_PLUGIN_MCOUNT   100    // Maximum initial number of plugins that can be registered
-#define REQUEST_PLUGIN_MSTEP    10    // Increase heap by 10 records once the maximum is exceeded
-
 void allocPluginList(int count, PLUGINLIST* plugin_list)
 {
-    if (count >= plugin_list->mcount) {
-        plugin_list->mcount = plugin_list->mcount + REQUEST_PLUGIN_MSTEP;
-        plugin_list->plugin = (PLUGIN_DATA*)realloc((void*)plugin_list->plugin,
-                                                    plugin_list->mcount * sizeof(PLUGIN_DATA));
+    if (count >= plugin_list->mcount &&
+        !reservePluginList(plugin_list, static_cast<std::size_t>(count) + 1)) {
+        UDA_ADD_ERROR(999, "Unable to grow the server plugin list");
     }
 }
 
