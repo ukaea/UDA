@@ -1,21 +1,52 @@
 #include "initPluginList.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstdlib>
+#include <limits>
 
 #include <cache/memcache.hpp>
 #include <clientserver/stringUtils.h>
+#include <clientserver/unique_resource.hpp>
 #include <server/serverPlugin.h>
 #include <fmt/format.h>
 
 #include "getPluginAddress.h"
 
+namespace {
+constexpr std::size_t initial_plugin_capacity = 8;
+}
+
+bool reservePluginList(PLUGINLIST* plugin_list, std::size_t required)
+{
+    const auto current = static_cast<std::size_t>(plugin_list->mcount);
+    if (required <= current) {
+        return true;
+    }
+
+    constexpr auto max_capacity = std::min<std::size_t>(
+            std::numeric_limits<int>::max(), std::numeric_limits<std::size_t>::max() / sizeof(PLUGIN_DATA));
+    if (required > max_capacity) {
+        return false;
+    }
+
+    const auto capacity = std::max({initial_plugin_capacity, required, std::min(current * 2, max_capacity)});
+    auto* entries = static_cast<PLUGIN_DATA*>(std::realloc(plugin_list->plugin, capacity * sizeof(PLUGIN_DATA)));
+    if (entries == nullptr) {
+        return false;
+    }
+    plugin_list->plugin = entries;
+    plugin_list->mcount = static_cast<int>(capacity);
+    return true;
+}
+
 void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
 {
-    // initialise the Plugin List and Allocate heap for the list
-
-    plugin_list->count = 0;
-    plugin_list->plugin = (PLUGIN_DATA*)malloc(REQUEST_PLUGIN_MCOUNT * sizeof(PLUGIN_DATA));
-    plugin_list->mcount = REQUEST_PLUGIN_MCOUNT;
+    *plugin_list = {};
+    if (!reservePluginList(plugin_list, initial_plugin_capacity)) {
+        UDA_ADD_ERROR(999, "Unable to allocate the server plugin list");
+        return;
+    }
 
     for (int i = 0; i < plugin_list->mcount; i++) {
         initPluginData(&plugin_list->plugin[i]);
@@ -33,7 +64,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
     strcpy(plugin_list->plugin[plugin_list->count].desc,
            "Generic Data Access request - no file format or server name specified, only the shot number");
     strcpy(plugin_list->plugin[plugin_list->count].example, R"(udaGetAPI("signal name", "12345"))");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     //----------------------------------------------------------------------------------------------------------------------
     // Complete Common Registration
@@ -50,13 +81,13 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
     int pluginCount = plugin_list->count;        // Number of internal plugins before adding server-side
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SERVERSIDE");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SSIDE");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SS");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     for (int i = pluginCount; i < plugin_list->count; i++) {
         plugin_list->plugin[i].request = REQUEST_READ_GENERIC;
@@ -81,7 +112,6 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         char buffer[STRING_LENGTH];
         char* root;
         char* config = getenv("UDA_PLUGIN_CONFIG");            // Server plugin configuration file
-        FILE* conf = nullptr;
         const char* filename = "udaPlugins.conf";                // Default name
         std::string work;
 
@@ -101,12 +131,10 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         // Read the registration file
 
         errno = 0;
-        if ((conf = fopen(work.c_str(), "r")) == nullptr || errno != 0) {
+        uda::UniqueFile conf{fopen(work.c_str(), "r")};
+        if (!conf || errno != 0) {
             UDA_ADD_SYS_ERROR(strerror(errno));
             UDA_ADD_ERROR(999, "No Server Plugin Configuration File found!");
-            if (conf != nullptr) {
-                fclose(conf);
-            }
             return;
         }
 
@@ -131,12 +159,16 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         cachePermission and publicUse may use one of the following values: "Y|N,1|0,T|F,True|False"
         */
 
-        while (fgets(buffer, STRING_LENGTH - 1, conf) != nullptr) {
+        while (fgets(buffer, STRING_LENGTH - 1, conf.get()) != nullptr) {
             convertNonPrintable2(buffer);
             LeftTrimString(TrimString(buffer));
             do {
                 if (buffer[0] == '#') break;
                 if (strlen(buffer) == 0) break;
+                if (!reservePluginList(plugin_list, static_cast<std::size_t>(plugin_list->count) + 1)) {
+                    UDA_ADD_ERROR(999, "Unable to grow the server plugin list");
+                    return;
+                }
                 char* next = buffer;
                 initPluginData(&plugin_list->plugin[plugin_list->count]);
                 for (int i = 0; i < 10; i++) {
@@ -341,11 +373,10 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
                 }
 
-                allocPluginList(plugin_list->count++, plugin_list);
+                ++plugin_list->count;
 
             } while (0);
         }
 
-        fclose(conf);
     }
 }

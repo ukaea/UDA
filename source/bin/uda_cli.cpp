@@ -4,6 +4,7 @@
 
 #include <string>
 #include <iostream>
+#include <memory>
 #include <boost/program_options.hpp>
 #include <boost/range/combine.hpp>
 #include <gsl/span>
@@ -275,9 +276,11 @@ void print_capnp_node(TreeReader* tree, NodeReader* node, const std::string& ind
 
 void print_capnp(const char* bytes, size_t len)
 {
-    TreeReader* tree = uda_capnp_deserialise(bytes, len);
-    NodeReader* root = uda_capnp_read_root(tree);
-    print_capnp_node(tree, root, "");
+    std::unique_ptr<TreeReader, decltype(&uda_capnp_free_tree_reader)> tree{
+        uda_capnp_deserialise(bytes, len), uda_capnp_free_tree_reader
+    };
+    NodeReader* root = uda_capnp_read_root(tree.get());
+    print_capnp_node(tree.get(), root, "");
 }
 #endif // CAPNP_ENABLED
 

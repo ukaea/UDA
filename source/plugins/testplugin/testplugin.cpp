@@ -21,6 +21,7 @@
 
 #include <cstdlib>
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #ifdef __GNUC__
@@ -3948,14 +3949,16 @@ int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface)
 }
 
 #ifdef CAPNP_ENABLED
+using CapnpTreeBuilder = std::unique_ptr<TreeBuilder, decltype(&uda_capnp_free_tree_builder)>;
+
 int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    auto tree = uda_capnp_new_tree();
-    auto root = uda_capnp_get_root(tree);
+    CapnpTreeBuilder tree{uda_capnp_new_tree(), uda_capnp_free_tree_builder};
+    auto root = uda_capnp_get_root(tree.get());
     uda_capnp_set_node_name(root, "root");
     uda_capnp_add_children(root, 3);
 
-    auto child = uda_capnp_get_child(tree, root, 0);
+    auto child = uda_capnp_get_child(tree.get(), root, 0);
     uda_capnp_set_node_name(child, "double_array");
 
     std::vector<double> vec(30);
@@ -3964,7 +3967,7 @@ int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_f64(child, vec.data(), vec.size());
 
-    child = uda_capnp_get_child(tree, root, 1);
+    child = uda_capnp_get_child(tree.get(), root, 1);
     uda_capnp_set_node_name(child, "i32_array");
 
     std::vector<int32_t> ivec(100);
@@ -3973,12 +3976,12 @@ int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_i32(child, ivec.data(), ivec.size());
 
-    child = uda_capnp_get_child(tree, root, 2);
+    child = uda_capnp_get_child(tree.get(), root, 2);
     uda_capnp_set_node_name(child, "i64_scalar");
 
     uda_capnp_add_i64(child, 999);
 
-    auto buffer = uda_capnp_serialise(tree);
+    auto buffer = uda_capnp_serialise(tree.get());
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
@@ -3993,12 +3996,12 @@ int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
 int do_capnp_complex_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    auto tree = uda_capnp_new_tree();
-    auto root = uda_capnp_get_root(tree);
+    CapnpTreeBuilder tree{uda_capnp_new_tree(), uda_capnp_free_tree_builder};
+    auto root = uda_capnp_get_root(tree.get());
     uda_capnp_set_node_name(root, "root");
     uda_capnp_add_children(root, 3);
 
-    auto child = uda_capnp_get_child(tree, root, 0);
+    auto child = uda_capnp_get_child(tree.get(), root, 0);
     uda_capnp_set_node_name(child, "complex_array");
 
     std::vector<COMPLEX> complex_vec(30);
@@ -4007,7 +4010,7 @@ int do_capnp_complex_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_complex(child, complex_vec.data(), complex_vec.size());
 
-    child = uda_capnp_get_child(tree, root, 1);
+    child = uda_capnp_get_child(tree.get(), root, 1);
     uda_capnp_set_node_name(child, "dcomplex_array");
 
     std::vector<DCOMPLEX> dcomplex_vec(100);
@@ -4016,12 +4019,12 @@ int do_capnp_complex_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_dcomplex(child, dcomplex_vec.data(), dcomplex_vec.size());
 
-    child = uda_capnp_get_child(tree, root, 2);
+    child = uda_capnp_get_child(tree.get(), root, 2);
     uda_capnp_set_node_name(child, "complex_scalar");
 
     uda_capnp_add_complex(child, COMPLEX{5,3});
 
-    auto buffer = uda_capnp_serialise(tree);
+    auto buffer = uda_capnp_serialise(tree.get());
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
@@ -4036,17 +4039,17 @@ int do_capnp_complex_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
 int do_nested_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    auto tree = uda_capnp_new_tree();
-    auto root = uda_capnp_get_root(tree);
+    CapnpTreeBuilder tree{uda_capnp_new_tree(), uda_capnp_free_tree_builder};
+    auto root = uda_capnp_get_root(tree.get());
     uda_capnp_set_node_name(root, "a");
     uda_capnp_add_children(root, 2);
 
-    auto child_b = uda_capnp_get_child(tree, root, 0);
+    auto child_b = uda_capnp_get_child(tree.get(), root, 0);
     uda_capnp_set_node_name(child_b, "b");
 
     uda_capnp_add_children(child_b, 4);
 
-    auto child_c = uda_capnp_get_child(tree, root, 1);
+    auto child_c = uda_capnp_get_child(tree.get(), root, 1);
     uda_capnp_set_node_name(child_c, "c");
 
     std::vector<double> vec(30);
@@ -4055,16 +4058,16 @@ int do_nested_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_f64(child_c, vec.data(), vec.size());
 
-    auto child_d = uda_capnp_get_child(tree, child_b, 0);
+    auto child_d = uda_capnp_get_child(tree.get(), child_b, 0);
     uda_capnp_set_node_name(child_d, "d");
 
-    auto child_e1 = uda_capnp_get_child(tree, child_b, 1);
+    auto child_e1 = uda_capnp_get_child(tree.get(), child_b, 1);
     uda_capnp_set_node_name(child_e1, "e");
 
-    auto child_e2 = uda_capnp_get_child(tree, child_b, 2);
+    auto child_e2 = uda_capnp_get_child(tree.get(), child_b, 2);
     uda_capnp_set_node_name(child_e2, "e");
 
-    auto child_e3 = uda_capnp_get_child(tree, child_b, 3);
+    auto child_e3 = uda_capnp_get_child(tree.get(), child_b, 3);
     uda_capnp_set_node_name(child_e3, "e");
 
     std::vector<int32_t> ivec(100);
@@ -4077,7 +4080,7 @@ int do_nested_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     uda_capnp_add_i64(child_e2, 200);
     uda_capnp_add_i64(child_e3, 300);
 
-    auto buffer = uda_capnp_serialise(tree);
+    auto buffer = uda_capnp_serialise(tree.get());
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
@@ -4092,8 +4095,8 @@ int do_nested_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
 int do_long_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    auto tree = uda_capnp_new_tree();
-    auto root = uda_capnp_get_root(tree);
+    CapnpTreeBuilder tree{uda_capnp_new_tree(), uda_capnp_free_tree_builder};
+    auto root = uda_capnp_get_root(tree.get());
     uda_capnp_set_node_name(root, "root");
 
     constexpr int N = 1000;
@@ -4101,22 +4104,22 @@ int do_long_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     for (int i = 0; i < N; ++i) {
         std::string name = "node/" + std::to_string(i);
-        auto child = uda_capnp_get_child(tree, root, i);
+        auto child = uda_capnp_get_child(tree.get(), root, i);
         uda_capnp_set_node_name(child, name.c_str());
 
         uda_capnp_add_children(child, 2);
 
-        auto shape = uda_capnp_get_child(tree, child, 0);
+        auto shape = uda_capnp_get_child(tree.get(), child, 0);
         uda_capnp_set_node_name(shape, "shape");
         std::vector<int> vals(0);
         uda_capnp_add_array_i32(shape, vals.data(), vals.size());
 
-        auto data = uda_capnp_get_child(tree, child, 1);
+        auto data = uda_capnp_get_child(tree.get(), child, 1);
         uda_capnp_set_node_name(data, "data");
         uda_capnp_add_i32(data, i + 1);
     }
 
-    auto buffer = uda_capnp_serialise(tree);
+    auto buffer = uda_capnp_serialise(tree.get());
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
@@ -4131,12 +4134,12 @@ int do_long_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
 int do_large_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    auto tree = uda_capnp_new_tree();
-    auto root = uda_capnp_get_root(tree);
+    CapnpTreeBuilder tree{uda_capnp_new_tree(), uda_capnp_free_tree_builder};
+    auto root = uda_capnp_get_root(tree.get());
     uda_capnp_set_node_name(root, "root");
     uda_capnp_add_children(root, 1);
 
-    auto child = uda_capnp_get_child(tree, root, 0);
+    auto child = uda_capnp_get_child(tree.get(), root, 0);
     uda_capnp_set_node_name(child, "double_array");
 
     constexpr size_t N = 134'217'728; // 1GB worth of doubles
@@ -4146,7 +4149,7 @@ int do_large_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     uda_capnp_add_array_f64(child, vec.data(), vec.size());
 
-    auto buffer = uda_capnp_serialise(tree);
+    auto buffer = uda_capnp_serialise(tree.get());
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);

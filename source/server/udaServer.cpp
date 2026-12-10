@@ -1,5 +1,6 @@
 #include <fmt/format.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #if defined(__GNUC__)
 #  include <strings.h>
@@ -7,7 +8,7 @@
 #  define strncasecmp _strnicmp
 #endif
 
-#include <tuple>
+#include <memory>
 #include <string>
 #include <stdexcept>
 
@@ -71,11 +72,8 @@ static int protocol_version = 11;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
-static USERDEFINEDTYPELIST* user_defined_type_list = nullptr;            // User Defined Structure Types from Data Files & Plugins
 static LOGMALLOCLIST* log_malloc_list = nullptr;                        // List of all Heap Allocations for Data: Freed after data is dispatched
 int malloc_source = UDA_MALLOC_SOURCE_NONE;
-
-USERDEFINEDTYPELIST parsed_user_defined_type_list;              // Initial set of User Defined Structure Types
 
 // Total amount sent for the last data request
 
@@ -92,7 +90,7 @@ typedef struct MetadataBlock {
     DATA_SYSTEM data_system;
 } METADATA_BLOCK;
 
-static int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_output, IoData* io_data);
+static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
 
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
@@ -100,6 +98,7 @@ static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_bloc
                          DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown,
                          uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
                          const unsigned int* total_datablock_size, int* server_timeout,
+                         USERDEFINEDTYPELIST* user_defined_type_list,
                          const uda::authentication::PayloadType& auth_payload,
                          const uda::authentication::AuthSession& auth_session);
 
@@ -114,7 +113,7 @@ static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_bloc
 static int
 reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
                METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-               unsigned int* total_datablock_size);
+               unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list);
 
 static int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                              int server_tot_block_time, int server_timeout);
@@ -145,9 +144,6 @@ int udaServer(CLIENT_BLOCK client_block)
     ACTIONS actions_desc;
     ACTIONS actions_sig;
 
-    XDR* server_input = nullptr;
-    XDR* server_output = nullptr;
-
     LOGSTRUCTLIST log_struct_list;
     initLogStructList(&log_struct_list);
 
@@ -157,6 +153,7 @@ int udaServer(CLIENT_BLOCK client_block)
     IoData io_data = {};
     io_data.server_tot_block_time = &server_tot_block_time;
     io_data.server_timeout = &server_timeout;
+    ServerXdrStreams streams;
 
     uda::authentication::PayloadType auth_payload = uda::authentication::no_claims();
     uda::authentication::AuthSession auth_session;
@@ -176,9 +173,11 @@ int udaServer(CLIENT_BLOCK client_block)
 
     static unsigned int total_datablock_size = 0;
 
-    if ((err = startupServer(&server_block, server_input, server_output, &io_data)) != 0) {
+    if ((err = startupServer(&server_block, streams, &io_data)) != 0) {
         return err;
     }
+    XDR* server_input = streams.input();
+    XDR* server_output = streams.output();
 
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
@@ -200,6 +199,7 @@ int udaServer(CLIENT_BLOCK client_block)
                      auth_session);
     }
 
+    streams.close();
     if (const int cleanup_error = redirect.close(); cleanup_error != 0) {
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, cleanup_error, std::strerror(cleanup_error));
     }
@@ -211,7 +211,7 @@ int udaServer(CLIENT_BLOCK client_block)
 int
 reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
                METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-               unsigned int* total_datablock_size)
+               unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
 {
     //----------------------------------------------------------------------------
     // Gather Server Error State
@@ -409,7 +409,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                   METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
-                  int* server_timeout, const uda::authentication::PayloadType& auth_payload,
+                  int* server_timeout, USERDEFINEDTYPELIST* user_defined_type_list,
+                  const uda::authentication::PayloadType& auth_payload,
                   const uda::authentication::AuthSession& auth_session)
 {
     UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #1 Loop\n");
@@ -884,6 +885,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     return err;
 }
 
+static void destroyRequestTypeList(USERDEFINEDTYPELIST* types)
+{
+    freeUserDefinedTypeList(types);
+    std::free(types);
+}
+
 int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
                  SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
                  ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
@@ -898,12 +905,11 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
     do {
         UDA_LOG(UDA_LOG_DEBUG, "Start of Server Wait Loop\n");
 
-        // Create a new userdefinedtypelist for the request by copying the parseduserdefinedtypelist structure
-        //copyUserDefinedTypeList(&userdefinedtypelist);
-
-        getInitialUserDefinedTypeList(&user_defined_type_list);
-        parsed_user_defined_type_list = *user_defined_type_list;
-        printUserDefinedTypeList(*user_defined_type_list);
+        USERDEFINEDTYPELIST* types = nullptr;
+        getInitialUserDefinedTypeList(&types);
+        std::unique_ptr<USERDEFINEDTYPELIST, decltype(&destroyRequestTypeList)>
+                request_types{types, destroyRequestTypeList};
+        printUserDefinedTypeList(*request_types);
 
         log_malloc_list = (LOGMALLOCLIST*)malloc(sizeof(LOGMALLOCLIST));
         initLogMallocList(log_malloc_list);
@@ -911,7 +917,8 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         int server_closedown = 0;
         err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
-                            total_datablock_size, server_timeout, auth_payload, auth_session);
+                            total_datablock_size, server_timeout, request_types.get(), auth_payload,
+                            auth_session);
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
@@ -923,7 +930,8 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
             // "No Data waiting at Socket", which explains nothing.
             if (err != 0) {
                 reportToClient(server_block, data_block_list, client_block, err, metadata_block,
-                               log_struct_list, server_input, server_output, total_datablock_size);
+                               log_struct_list, server_input, server_output, total_datablock_size,
+                               request_types.get());
             }
             break;
         }
@@ -931,7 +939,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         UDA_LOG(UDA_LOG_DEBUG, "Handle Request Error: %d [%d]\n", err, *fatal);
 
         err = reportToClient(server_block, data_block_list, client_block, err, metadata_block,
-                             log_struct_list, server_input, server_output, total_datablock_size);
+                             log_struct_list, server_input, server_output, total_datablock_size, request_types.get());
 
         UDA_LOG(UDA_LOG_DEBUG, "Data structures sent to client\n");
         UDA_LOG(UDA_LOG_DEBUG, "Report To Client Error: %d [%d]\n", err, *fatal);
@@ -946,9 +954,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         //----------------------------------------------------------------------------
         // Free Data Block Heap Memory
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeUserDefinedTypeList\n");
-        freeUserDefinedTypeList(user_defined_type_list);
-        user_defined_type_list = nullptr;
+        request_types.reset();
 
         freeMallocLogList(log_malloc_list);
         free(log_malloc_list);
@@ -1013,11 +1019,6 @@ int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, 
     // Free Data Block Heap Memory in case by-passed
 
     freeDataBlockList(data_block_list);
-
-    //----------------------------------------------------------------------------
-    // Free Structure Definition List (don't free the structure as stack variable)
-
-    //freeUserDefinedTypeList(&parseduserdefinedtypelist);
 
     //----------------------------------------------------------------------------
     // Free Plugin List and Close all open library entries
@@ -1129,7 +1130,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
         int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK;        // Recieve Client Block
 
-        if ((err = protocol2(server_input, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, user_defined_type_list,
+        if ((err = protocol2(server_input, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, nullptr,
                              client_block, protocol_version, log_struct_list, 0,
                              malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
@@ -1221,7 +1222,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     int protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
 
-    if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
+    if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, nullptr,
                          server_block, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
         UDA_THROW_ERROR(err, "Protocol 11 Error (Server Block #1)");
     }
@@ -1244,7 +1245,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     if (client_block->version <= legacy_server_version) {
         UDA_LOG(UDA_LOG_DEBUG, "Diverting to the Legacy Server\n");
         UDA_LOG(UDA_LOG_DEBUG, "Client protocol %d\n", client_block->version);
-        return legacyServer(*client_block, &pluginList, log_malloc_list, user_defined_type_list, &socket_list,
+        return legacyServer(*client_block, &pluginList, log_malloc_list, nullptr, &socket_list,
                             protocol_version, server_input, server_output, 0, malloc_source);
     }
 
@@ -1295,7 +1296,7 @@ int apply_landlock_policy(SERVER_BLOCK* server_block)
     return 0;
 }
 
-int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_output, IoData* io_data)
+int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data)
 {
     static int socket_list_initialised = 0;
     static int plugin_list_initialised = 0;
@@ -1351,7 +1352,14 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
     //-------------------------------------------------------------------------
     // Create the XDR Record Streams
 
-    std::tie(server_input, server_output) = serverCreateXDRStream(io_data);
+    if (!streams.open(io_data)) {
+        UDA_LOG(UDA_LOG_ERROR, "Unable to create XDR record streams\n");
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        closeUdaServerSSL();
+#endif
+        udaCloseLogging();
+        return 999;
+    }
 
     UDA_LOG(UDA_LOG_DEBUG, "XDR Streams Created\n");
 
@@ -1362,30 +1370,6 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
         initSocketList(&socket_list);
         socket_list_initialised = 1;
     }
-
-    //----------------------------------------------------------------------
-    // Initialise General Structure Passing
-
-    // this step needs doing once only - the first time a generalised user defined structure is encountered.
-    // For FAT clients use a static state variable to prevent multiple parsing
-
-/*
-    if (!fileParsed) {
-        fileParsed = 1;
-        initUserDefinedTypeList(&parseduserdefinedtypelist);
-
-        char* token = nullptr;
-        if ((token = getenv("UDA_SARRAY_CONFIG")) == nullptr) {
-            UDA_THROW_ERROR(999, "No Environment variable UDA_SARRAY_CONFIG");
-        }
-
-        UDA_LOG(UDA_LOG_DEBUG, "Parsing structure definition file: %s\n", token);
-        parseIncludeFile(&parseduserdefinedtypelist, token); // file containing the SARRAY structure definition
-        printUserDefinedTypeList(parseduserdefinedtypelist);
-    }
-*/
-
-    user_defined_type_list = nullptr;                                     // Startup State
 
     //----------------------------------------------------------------------
     // Initialise the Data Reader Plugin list

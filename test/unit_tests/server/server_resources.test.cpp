@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -13,8 +14,11 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
+#include <server/createXDRStream.h>
+#include <server/initPluginList.h>
 #include <server/pluginStreamRedirect.hpp>
 #include <server/serverPlugin.h>
+#include <structures/struct.h>
 
 namespace {
 
@@ -97,7 +101,123 @@ size_t inheritable_descriptor_count()
 }
 #endif
 
+// Sets an environment variable for the lifetime of the object, then restores its previous state.
+class EnvironmentVariable {
+public:
+    EnvironmentVariable(const char* name, const char* value) : name_(name)
+    {
+        if (const char* old = std::getenv(name)) {
+            old_ = old;
+            had_old_ = true;
+        }
+        REQUIRE(setenv(name, value, 1) == 0);
+    }
+    ~EnvironmentVariable()
+    {
+        if (had_old_) {
+            setenv(name_.c_str(), old_.c_str(), 1);
+        } else {
+            unsetenv(name_.c_str());
+        }
+    }
+    EnvironmentVariable(const EnvironmentVariable&) = delete;
+    EnvironmentVariable& operator=(const EnvironmentVariable&) = delete;
+
+private:
+    std::string name_;
+    std::string old_;
+    bool had_old_ = false;
+};
+
 } // namespace
+
+TEST_CASE("Encoding compound fields preserves their shape")
+{
+    for (int rank : {1, 2}) {
+        CAPTURE(rank);
+        int shape[] = {3, 2};
+        COMPOUNDFIELD source{};
+        source.rank = rank;
+        source.count = rank == 1 ? shape[0] : shape[0] * shape[1];
+        source.shape = shape;
+
+        char wire[1024]{};
+        XDR stream{};
+        xdrmem_create(&stream, wire, sizeof(wire), XDR_ENCODE);
+        const bool encoded = xdr_compoundfield(&stream, &source);
+        const auto size = xdr_getpos(&stream);
+        xdr_destroy(&stream);
+        REQUIRE(encoded);
+        CHECK(source.shape == shape);
+
+        COMPOUNDFIELD decoded{};
+        xdrmem_create(&stream, wire, size, XDR_DECODE);
+        const bool received = xdr_compoundfield(&stream, &decoded);
+        const auto consumed = xdr_getpos(&stream);
+        xdr_destroy(&stream);
+        CHECK(received);
+        CHECK(consumed == size);
+        CHECK(decoded.rank == rank);
+        CHECK(decoded.count == source.count);
+        CHECK((decoded.shape == nullptr) == (rank == 1));
+        if (rank == 2 && decoded.shape != nullptr) {
+            CHECK(decoded.shape[0] == shape[0]);
+            CHECK(decoded.shape[1] == shape[1]);
+        }
+        freeCompoundField(&decoded);
+    }
+}
+
+TEST_CASE("Server record streams open once, close idempotently and refuse a second open")
+{
+    IoData io_data{};
+    ServerXdrStreams streams;
+    streams.close();
+
+    REQUIRE(streams.open(&io_data));
+    CHECK(streams.input()->x_op == XDR_DECODE);
+    CHECK(streams.output()->x_op == XDR_ENCODE);
+    CHECK_FALSE(streams.open(&io_data));
+    streams.close();
+    streams.close();
+    CHECK(streams.input()->x_ops == nullptr);
+    CHECK(streams.output()->x_ops == nullptr);
+}
+
+TEST_CASE("The plugin registry grows while preserving registration order")
+{
+    TestDirectory directory;
+    const auto config = directory.path / "plugins.conf";
+    EnvironmentVariable plugin_config("UDA_PLUGIN_CONFIG", config.c_str());
+    ENVIRONMENT environment{};
+
+    for (int count : {0, 2, 105}) {
+        CAPTURE(count);
+        {
+            std::ofstream file(config);
+            REQUIRE(file.is_open());
+            for (int i = 0; i < count; ++i) {
+                file << "DEVICE" << i << ",device,UDA,localhost,56565,1,0,1,Test device,example\n";
+            }
+        }
+
+        PLUGINLIST list{};
+        std::unique_ptr<PLUGINLIST, decltype(&freePluginList)> cleanup{&list, freePluginList};
+        initPluginList(&list, &environment);
+        REQUIRE(list.count == count + 4);
+        CHECK(list.mcount >= list.count);
+        if (count <= 2) {
+            CHECK(list.mcount < REQUEST_PLUGIN_MCOUNT);
+        }
+        CHECK(std::string(list.plugin[0].format) == "GENERIC");
+        CHECK(std::string(list.plugin[1].format) == "SERVERSIDE");
+        CHECK(std::string(list.plugin[2].format) == "SSIDE");
+        CHECK(std::string(list.plugin[3].format) == "SS");
+        for (int i = 0; i < count; ++i) {
+            CHECK(std::string(list.plugin[i + 4].format) == "DEVICE" + std::to_string(i));
+        }
+    }
+}
 
 TEST_CASE("Extensionless source probes release their command pipes")
 {
