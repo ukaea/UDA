@@ -513,14 +513,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                   METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
-<<<<<<< HEAD
                   int* server_timeout, USERDEFINEDTYPELIST* user_defined_type_list,
                   const uda::authentication::PayloadType& auth_payload,
-                  const uda::authentication::AuthSession& auth_session)
-=======
-                  int* server_timeout, const uda::authentication::PayloadType& auth_payload,
                   const uda::authentication::AuthSession& auth_session, SessionAbortDeferral& abort_deferral)
->>>>>>> 148-request-break-2.10
 {
     UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #1 Loop\n");
 
@@ -1052,11 +1047,8 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         int server_closedown = 0;
         err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
-<<<<<<< HEAD
-                            total_datablock_size, server_timeout, request_types.get(), auth_payload, auth_session);
-=======
-                            total_datablock_size, server_timeout, auth_payload, auth_session, abort_deferral);
->>>>>>> 148-request-break-2.10
+                            total_datablock_size, server_timeout, request_types.get(), auth_payload,
+                            auth_session, abort_deferral);
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
