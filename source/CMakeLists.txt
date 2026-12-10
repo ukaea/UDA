@@ -43,6 +43,12 @@ set( LOGGING_BACKEND "FILE" CACHE STRING "Choose logging backend [FILE;SYSLOG]" 
 
 include_directories( ${CMAKE_CURRENT_BINARY_DIR} )
 
+# uda_cli is written against the C++ wrapper: it cannot be built without it
+if( (NO_WRAPPERS OR NO_CXX_WRAPPER) AND NOT NO_CLI )
+  message( STATUS "uda_cli needs the C++ wrapper: not building it (NO_WRAPPERS/NO_CXX_WRAPPER set)" )
+  set( NO_CLI ON )
+endif()
+
 add_subdirectory( bin )
 add_subdirectory( cache )
 add_subdirectory( logging )

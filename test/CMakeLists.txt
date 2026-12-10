@@ -31,9 +31,17 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plu
   endif()
 endif()
 
-if( NO_WRAPPERS )
-  message( WARNING "C++ wrapper not built - skipping wrapper tests" )
-  return()
+# The wrapper tests (and the plugin tests, which are written against the C++ wrapper) need the wrapper library;
+# the unit tests do not.
+set( BUILD_WRAPPER_TESTS ON )
+if( NO_WRAPPERS OR NO_CXX_WRAPPER )
+  if( NO_WRAPPERS )
+    set( WRAPPER_TESTS_REASON "NO_WRAPPERS" )
+  else()
+    set( WRAPPER_TESTS_REASON "NO_CXX_WRAPPER" )
+  endif()
+  message( WARNING "C++ wrapper not built (${WRAPPER_TESTS_REASON}) - skipping wrapper tests" )
+  set( BUILD_WRAPPER_TESTS OFF )
 endif()
 
 enable_testing()
@@ -169,7 +177,9 @@ macro( BUILD_TEST NAME SOURCE )
   endif()
 endmacro( BUILD_TEST )
 
-add_subdirectory( plugins )
+if( BUILD_WRAPPER_TESTS )
+  add_subdirectory( plugins )
+endif()
 # add_subdirectory( imas )
 add_subdirectory( unit_tests )
 if( NOT CLIENT_ONLY )
@@ -178,6 +188,8 @@ endif()
 
 add_definitions( -D__USE_XOPEN2K8 )
 
-foreach( TEST ${TESTS} )
-  BUILD_TEST( ${TEST} ${TEST}.cpp )
-endforeach()
+if( BUILD_WRAPPER_TESTS )
+  foreach( TEST ${TESTS} )
+    BUILD_TEST( ${TEST} ${TEST}.cpp )
+  endforeach()
+endif()

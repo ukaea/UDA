@@ -57,10 +57,10 @@ Cmake configuration options
 |SERVER_ONLY:BOOL | OFF | Only build UDA server|
 |ENABLE_CAPNP:BOOL | ON | Enable Cap’n Proto serialisation|
 |NO_MEMCACHE:BOOL | ON | Do not attempt to build with libmemcached support|
-|NO_WRAPPERS:BOOL | OFF | Don't build any UDA client wrappers|
-|NO_CLI:BOOL | OFF | Don't build UDA CLI|
+|NO_WRAPPERS:BOOL | OFF | Don't build any UDA client wrappers (this also skips the CLI, which needs the C++ wrapper)|
+|NO_CLI:BOOL | OFF | Don't build UDA CLI (it needs the C++ wrapper and is skipped when NO_WRAPPERS or NO_CXX_WRAPPER is set)|
 |UDA_CLI_BOOST_STATIC:BOOL | OFF | compile commandline interface with static boost libraries|
-|NO_CXX_WRAPPER:BOOL | OFF | Don't build C++ wrapper|
+|NO_CXX_WRAPPER:BOOL | OFF | Don't build C++ wrapper (this also skips the CLI)|
 |NO_IDL_WRAPPER:BOOL | OFF | Don't build IDL wrapper|
 |FAT_IDL:BOOL | OFF | Build IDL wrapper using fat-client|
 |NO_JAVA_WRAPPER:BOOL | OFF | Don't build Java wrapper|
