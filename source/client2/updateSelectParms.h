@@ -9,7 +9,7 @@
 #ifndef _WIN32
 #  include <sys/select.h>
 #else
-#  include <winsock.h>
+#  include <winsock2.h>
 #endif
 
 void udaUpdateSelectParms(int fd, fd_set* rfds, struct timeval* tv);

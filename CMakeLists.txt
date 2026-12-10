@@ -95,10 +95,6 @@ else()
   if( NOT WIN32 OR MINGW )
     set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99" )
     set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11" )
-
-    if( NOT APPLE AND NOT ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Intel" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "IntelLLVM") )
-      set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-use-after-free" )
-    endif()
   endif()
 endif()
 
@@ -132,7 +128,8 @@ add_definitions(
 )
 
 if( WIN32 OR MINGW )
-  add_definitions( -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX )
+  # Keep windows.h from pulling in Winsock 1 before a Winsock 2 include.
+  add_definitions( -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -DWIN32_LEAN_AND_MEAN )
   set( CMAKE_FIND_LIBRARY_PREFIXES "lib" "" )
   set( CMAKE_FIND_LIBRARY_SUFFIXES ".dll.a" ".dll.lib" ".a" ".lib" )
   find_package( XDR REQUIRED )

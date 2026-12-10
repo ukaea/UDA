@@ -3882,10 +3882,8 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     int seconds = 1;
     FIND_INT_VALUE(request->nameValueList, seconds);
-    [[maybe_unused]] bool subprocess = findValue(&request->nameValueList, "subprocess");
-
 #ifndef _WIN32
-    if (subprocess) {
+    if (findValue(&request->nameValueList, "subprocess")) {
         const std::string command = fmt::format("sleep {}", seconds);
         FILE* child = popen(command.c_str(), "r");
         if (child == nullptr) {
