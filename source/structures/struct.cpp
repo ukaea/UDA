@@ -2029,7 +2029,7 @@ bool_t xdr_compoundfield(XDR* xdrs, COMPOUNDFIELD* str)
             }
         }
         rc = rc && xdr_vector(xdrs, (char*)str->shape, (u_int)str->rank, sizeof(int), (xdrproc_t)xdr_int);
-    } else {
+    } else if (xdrs->x_op == XDR_DECODE) {
         str->shape = nullptr;
     }
     return rc;

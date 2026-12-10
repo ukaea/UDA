@@ -13,6 +13,7 @@
 #include <clientserver/makeRequestBlock.h>
 #include <server/pluginStreamRedirect.hpp>
 #include <server/serverPlugin.h>
+#include <structures/struct.h>
 
 namespace {
 
@@ -71,6 +72,43 @@ size_t descriptor_count()
 #endif
 
 } // namespace
+
+TEST_CASE("Encoding compound fields preserves their shape")
+{
+    for (int rank : {1, 2}) {
+        CAPTURE(rank);
+        int shape[] = {3, 2};
+        COMPOUNDFIELD source{};
+        source.rank = rank;
+        source.count = rank == 1 ? shape[0] : shape[0] * shape[1];
+        source.shape = shape;
+
+        char wire[1024]{};
+        XDR stream{};
+        xdrmem_create(&stream, wire, sizeof(wire), XDR_ENCODE);
+        const bool encoded = xdr_compoundfield(&stream, &source);
+        const auto size = xdr_getpos(&stream);
+        xdr_destroy(&stream);
+        REQUIRE(encoded);
+        CHECK(source.shape == shape);
+
+        COMPOUNDFIELD decoded{};
+        xdrmem_create(&stream, wire, size, XDR_DECODE);
+        const bool received = xdr_compoundfield(&stream, &decoded);
+        const auto consumed = xdr_getpos(&stream);
+        xdr_destroy(&stream);
+        CHECK(received);
+        CHECK(consumed == size);
+        CHECK(decoded.rank == rank);
+        CHECK(decoded.count == source.count);
+        CHECK((decoded.shape == nullptr) == (rank == 1));
+        if (rank == 2 && decoded.shape != nullptr) {
+            CHECK(decoded.shape[0] == shape[0]);
+            CHECK(decoded.shape[1] == shape[1]);
+        }
+        freeCompoundField(&decoded);
+    }
+}
 
 TEST_CASE("Extensionless source probes release their command pipes")
 {
