@@ -5,6 +5,9 @@
 #include "auth_log.h"
 
 #include <chrono>
+#include <cmath>
+#include <ctime>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -122,6 +125,19 @@ std::string curl_http_fetch(const std::string& url)
 // TokenVerifier — resolves JWKS URI and verifies tokens
 
 namespace detail {
+
+// True when the payload carries an `exp` that make_auth_session will turn into an expiry.
+static bool has_usable_exp(const PayloadType& claims)
+{
+    const auto it = claims.find("exp");
+    if (it == claims.end() || !it->is_number()) {
+        return false;
+    }
+    const double value = it->get<double>();
+    return std::isfinite(value) && value > 0
+        && value < static_cast<double>(std::numeric_limits<std::time_t>::max());
+}
+
 
 class TokenVerifier {
 public:
@@ -432,6 +448,16 @@ private:
         PayloadType claims = decoded.get_payload_json();
         if (!claims.is_object()) {
             throw AuthError(AuthErrorCode::TokenInvalid, "Token payload is not a JSON object");
+        }
+        // jwt-cpp validates exp only when present. Without a usable one the token never
+        // expires and the session it opens lasts as long as the connection. "Usable" means
+        // what make_auth_session (auth_session.cpp) accepts: a finite, positive number within
+        // time_t range. The is_number() test is deliberate belt-and-braces ahead of get<double>().
+        if (!cfg_.allow_no_exp && !has_usable_exp(claims)) {
+            throw AuthError(AuthErrorCode::TokenInvalid,
+                "Token has no usable 'exp' (expiry) claim; the server refuses tokens that never "
+                "expire. Set allow_no_exp = true for this provider (or UDA_SERVER_OIDC_ALLOW_NO_EXP=1 "
+                "when configured from the environment) to accept them");
         }
         return claims;
     }

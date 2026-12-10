@@ -133,6 +133,7 @@ See `docs/authentication.md` for the full table. The ones a deployment normally 
 | `UDA_SERVER_OIDC_JWKS_URI` | recommended: skips the discovery request, halving the IdP requests each connection makes (see [Requests to the IdP](#requests-to-the-idp)). Also needed when the issuer is reachable under a different URL than the one in `iss` |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | default 300s. Has no effect under inetd/systemd socket activation, where each connection is a new process (see below) |
 | `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | default 60 |
+| `UDA_SERVER_OIDC_ALLOW_NO_EXP` | default off. Tokens without an `exp` claim are refused (error 704) because they never expire; set `1` only for an issuer that cannot add one |
 | `UDA_SERVER_OIDC_ALLOWED_ALGS` | default `RS256`; add `ES256` for issuers that use EC keys |
 
 Never set in production: `UDA_SERVER_OIDC_POLICY=none`, `UDA_SERVER_OIDC_ALLOW_HTTP=1`,

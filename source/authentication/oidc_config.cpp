@@ -37,6 +37,7 @@ constexpr const char* PROVIDER_ENV_VARS[] = {
     "UDA_SERVER_OIDC_VERIFY_ISSUER",
     "UDA_SERVER_OIDC_VERIFY_AUDIENCE",
     "UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS",
+    "UDA_SERVER_OIDC_ALLOW_NO_EXP",
     "UDA_SERVER_OIDC_POLICY",
     "UDA_SERVER_KEYCLOAK_REALM",
     "UDA_SERVER_KEYCLOAK_CLIENT_ID",
@@ -162,7 +163,7 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
 {
     reject_unknown_keys(table,
         {"name", "issuer", "audience", "jwks_uri", "allowed_algs", "required_claims",
-         "verify_issuer", "verify_audience", "clock_skew_seconds", "policy"},
+         "verify_issuer", "verify_audience", "clock_skew_seconds", "allow_no_exp", "policy"},
         where);
 
     OidcConfig cfg;
@@ -205,6 +206,7 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
 
     cfg.verify_issuer   = get_bool(table, "verify_issuer", where).value_or(true);
     cfg.verify_audience = get_bool(table, "verify_audience", where).value_or(!cfg.audience.empty());
+    cfg.allow_no_exp    = get_bool(table, "allow_no_exp", where).value_or(false);
 
     if (const auto skew = get_integer(table, "clock_skew_seconds", where)) {
         cfg.clock_skew_seconds = checked_clock_skew(*skew, where, "clock_skew_seconds");
@@ -283,6 +285,7 @@ OidcConfig OidcConfig::from_env()
 
     cfg.verify_issuer   = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_VERIFY_ISSUER", true);
     cfg.verify_audience = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_VERIFY_AUDIENCE", !cfg.audience.empty());
+    cfg.allow_no_exp    = uda::common::env_config::evaluate_bool_param("UDA_SERVER_OIDC_ALLOW_NO_EXP", false);
 
     if (const char* v = getenv("UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS")) {
         char* end = nullptr;

@@ -36,11 +36,12 @@ TEST_CASE("OidcConfig::from_env returns secure defaults when no vars are set", "
         "UDA_SERVER_OIDC_AUDIENCE", "UDA_SERVER_OIDC_JWKS_URI",
         "UDA_SERVER_OIDC_ALLOWED_ALGS", "UDA_SERVER_OIDC_REQUIRED_CLAIMS",
         "UDA_SERVER_OIDC_VERIFY_ISSUER", "UDA_SERVER_OIDC_VERIFY_AUDIENCE",
-        "UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS",
+        "UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS", "UDA_SERVER_OIDC_ALLOW_NO_EXP",
         "UDA_SERVER_KEYCLOAK_REALM", "UDA_SERVER_KEYCLOAK_CLIENT_ID",
     };
 
     const OidcConfig cfg = OidcConfig::from_env();
+    REQUIRE( cfg.allow_no_exp == false );
 
     REQUIRE( cfg.issuer.empty() );
     REQUIRE( cfg.client_id.empty() );
@@ -214,5 +215,18 @@ TEST_CASE("OidcConfig::from_env parses verify flags case-insensitively and fails
         EnvGuard aud("UDA_SERVER_OIDC_AUDIENCE", "uda");
         EnvGuard v("UDA_SERVER_OIDC_VERIFY_AUDIENCE", "Yes");
         REQUIRE(OidcConfig::from_env().verify_audience);
+    }
+}
+
+TEST_CASE("OidcConfig::from_env reads UDA_SERVER_OIDC_ALLOW_NO_EXP", "[oidc_config]")
+{
+    EnvCleaner clean{"UDA_SERVER_OIDC_ALLOW_NO_EXP"};
+    {
+        EnvGuard allow("UDA_SERVER_OIDC_ALLOW_NO_EXP", "1");
+        REQUIRE( OidcConfig::from_env().allow_no_exp );
+    }
+    {
+        EnvGuard deny("UDA_SERVER_OIDC_ALLOW_NO_EXP", "0");
+        REQUIRE_FALSE( OidcConfig::from_env().allow_no_exp );
     }
 }

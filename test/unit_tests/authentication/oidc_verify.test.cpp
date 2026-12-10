@@ -170,6 +170,8 @@ struct TokenBuilder {
     std::string kid       = "test-key-1";
     int         exp_secs  = 300; // seconds from now; negative for already-expired
     std::string sign_alg  = "RS256"; // "RS256", "RS384", or "RS512"
+    bool        omit_exp  = false;   // true: sign a token with no exp claim
+    double      extra_exp = 0;       // when omit_exp and non-zero: set this raw numeric exp
 
     std::string build(const RsaTestKey& k) const
     {
@@ -181,9 +183,14 @@ struct TokenBuilder {
             .set_issuer(issuer)
             .set_audience(audience)
             .set_issued_at(now)
-            .set_expires_at(exp)
             .set_payload_claim("azp",   jwt::claim(azp))
             .set_payload_claim("scope", jwt::claim(scope));
+
+        if (!omit_exp) {
+            creator.set_expires_at(exp);
+        } else if (extra_exp != 0) {
+            creator.set_payload_claim("exp", jwt::claim(nlohmann::json(extra_exp)));
+        }
 
         if (!kid.empty()) {
             creator.set_key_id(kid);
@@ -291,6 +298,63 @@ TEST_CASE("authenticate rejects expired token", "[oidc_verify]")
     const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
 
     require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::TokenExpired);
+}
+
+// ---------------------------------------------------------------------------
+// No exp claim: refused unless the provider opts in
+
+TEST_CASE("authenticate rejects a token with no exp claim by default", "[oidc_verify][exp]")
+{
+    const auto& k = test_key();
+    TokenBuilder tb;
+    tb.omit_exp = true;
+    const std::string token = tb.build(k);
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+
+    const OidcConfig cfg = make_cfg();
+    REQUIRE_FALSE( cfg.allow_no_exp );
+    require_auth_error([&]{ authenticate(token, cfg, fetch); }, AuthErrorCode::TokenInvalid);
+}
+
+TEST_CASE("authenticate accepts a token with no exp claim when allow_no_exp is set", "[oidc_verify][exp]")
+{
+    const auto& k = test_key();
+    TokenBuilder tb;
+    tb.omit_exp = true;
+    const std::string token = tb.build(k);
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+
+    OidcConfig cfg = make_cfg();
+    cfg.allow_no_exp = true;
+    REQUIRE_NOTHROW( authenticate(token, cfg, fetch) );
+}
+
+TEST_CASE("authenticate rejects a token whose exp is absurdly far in the future", "[oidc_verify][exp]")
+{
+    // Beyond time_t range. Depending on the platform jwt-cpp's own check rejects it first
+    // (as expired, after the conversion overflows) or our usable-exp check does (704); either
+    // way it must not be accepted by default.
+    const auto& k = test_key();
+    TokenBuilder tb;
+    tb.omit_exp = true;
+    tb.extra_exp = 1e300;
+    const std::string token = tb.build(k);
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+
+    const OidcConfig cfg = make_cfg();
+    REQUIRE_THROWS_AS( authenticate(token, cfg, fetch), AuthError );
+}
+
+TEST_CASE("a token with exp is accepted whatever allow_no_exp says", "[oidc_verify][exp]")
+{
+    const auto& k = test_key();
+    const std::string token = TokenBuilder{}.build(k);
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+
+    OidcConfig cfg = make_cfg();
+    REQUIRE_NOTHROW( authenticate(token, cfg, fetch) );
+    cfg.allow_no_exp = true;
+    REQUIRE_NOTHROW( authenticate(token, cfg, fetch) );
 }
 
 // ---------------------------------------------------------------------------

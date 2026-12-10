@@ -15,6 +15,7 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 |:------------|:---------------------------|
 | 2.7.0 | Some accidental breaking api changes are introduced, including some name changes from idam to uda, and the introduction of a new `client_flags` argument to some functions |
 | 2.7.6 | A legacy mapping header is introduced which reintroduces the syntax that was lost in 2.7.0, while keeping the option to use new updated names (such as udaFree instead of idamFree) |
+| 2.10.0 | Server authentication (unreleased before 2.10): bearer tokens without an `exp` claim are now refused (error 704). Deployments that issue exp-less tokens must set `UDA_SERVER_OIDC_ALLOW_NO_EXP=1` (or `allow_no_exp = true` per provider) |
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
 

@@ -120,6 +120,24 @@ audience = "uda"
     CHECK(p.allowed_algs == std::vector<std::string>{"RS256"});
     CHECK(p.clock_skew_seconds == 60);
     CHECK_FALSE(p.policy_none);
+    CHECK_FALSE(p.allow_no_exp); // tokens without exp are refused by default
+}
+
+TEST_CASE("allow_no_exp opts one provider in to tokens without exp", "[auth_config]")
+{
+    const auto config = AuthConfig::from_toml(R"(
+[[oidc.provider]]
+issuer = "https://idp.example.com"
+audience = "uda"
+allow_no_exp = true
+
+[[oidc.provider]]
+issuer = "https://idp-b.example.org"
+audience = "uda"
+)", "auth.toml");
+    REQUIRE(config.providers.size() == 2);
+    CHECK(config.providers[0].allow_no_exp);
+    CHECK_FALSE(config.providers[1].allow_no_exp);
 }
 
 TEST_CASE("several providers parse, each with its own settings", "[auth_config]")
@@ -342,6 +360,34 @@ TEST_CASE("the file and per-provider environment variables together are an error
         CHECK(e.code == AuthErrorCode::ConfigInvalid);
         CHECK(contains(e.what(), "UDA_SERVER_OIDC_AUDIENCE"));
     }
+}
+
+TEST_CASE("UDA_SERVER_OIDC_ALLOW_NO_EXP alongside the file is a conflict, not silently ignored", "[auth_config]")
+{
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ALLOW_NO_EXP"};
+    TempFile file(TWO_PROVIDERS);
+    EnvGuard path("UDA_SERVER_AUTH_CONFIG", file.path.c_str());
+    EnvGuard allow("UDA_SERVER_OIDC_ALLOW_NO_EXP", "1");
+
+    try {
+        (void)AuthConfig::load();
+        FAIL("expected a conflict error");
+    } catch (const AuthError& e) {
+        CHECK(e.code == AuthErrorCode::ConfigInvalid);
+        CHECK(contains(e.what(), "UDA_SERVER_OIDC_ALLOW_NO_EXP"));
+    }
+}
+
+TEST_CASE("an environment-only configuration refuses tokens without exp by default", "[auth_config]")
+{
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ALLOW_NO_EXP", "UDA_SERVER_OIDC_ISSUER",
+                     "UDA_SERVER_OIDC_AUDIENCE"};
+    EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", "https://idp.example.com");
+    EnvGuard audience("UDA_SERVER_OIDC_AUDIENCE", "uda");
+
+    const auto config = AuthConfig::load();
+    REQUIRE(config.providers.size() == 1);
+    CHECK_FALSE(config.providers[0].allow_no_exp);
 }
 
 TEST_CASE("process-wide settings may be set alongside the file", "[auth_config]")

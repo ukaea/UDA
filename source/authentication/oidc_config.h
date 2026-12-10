@@ -32,6 +32,9 @@ namespace authentication {
 //   UDA_SERVER_OIDC_VERIFY_ISSUER=1|0       (default: 1)
 //   UDA_SERVER_OIDC_VERIFY_AUDIENCE=1|0     (default: 1 if audience set, else 0)
 //   UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS=<n>  (default: 60)
+//   UDA_SERVER_OIDC_ALLOW_NO_EXP=1|0       accept tokens that carry no `exp` claim (default: 0).
+//                                  Such a token never expires, so its session lasts as long
+//                                  as the connection. TOML key: allow_no_exp.
 //   UDA_SERVER_OIDC_POLICY=none  — accept any valid token (no audience/claims policy);
 //                                  only for development/testing; logs a warning.
 //
@@ -46,7 +49,8 @@ namespace authentication {
 //   UDA_SERVER_OIDC_JWKS_CACHE_TTL   JWKS cache lifetime in seconds
 //
 // Note: jwt-cpp always validates exp and nbf when present in the token; there is no
-// supported mechanism to disable these checks. Clock skew tolerance is configurable.
+// supported mechanism to disable these checks. A token with no exp is refused unless
+// allow_no_exp is set. Clock skew tolerance is configurable.
 
 // One trusted identity provider.
 struct OidcConfig {
@@ -65,6 +69,10 @@ struct OidcConfig {
     static constexpr int MAX_CLOCK_SKEW_SECONDS = 3600;
 
     std::string required_claims;
+
+    // Accept a validly signed token that has no `exp` claim. Off by default: such a token
+    // never expires, so the session it opens is bounded only by the connection.
+    bool allow_no_exp = false;
 
     // Accept any validly signed token from this issuer, with no audience or claim policy.
     // Development and testing only: UDA_SERVER_OIDC_POLICY=none, or policy = "none".

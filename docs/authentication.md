@@ -204,13 +204,17 @@ is never ambiguous which policy is in force.
 | `UDA_SERVER_OIDC_VERIFY_ISSUER` | `1` | Verify the `iss` claim |
 | `UDA_SERVER_OIDC_VERIFY_AUDIENCE` | `1` when an audience is set | Verify the `aud` claim |
 | `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | `60` | Leeway applied to `exp` and `nbf`. An integer from 0 to 3600; anything else is a configuration error |
+| `UDA_SERVER_OIDC_ALLOW_NO_EXP` | `0` | Accept validly signed tokens that carry no `exp` claim. Such a token never expires, so its session lasts as long as the connection. Refused (error 704) by default |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | Lifetime of the in-process JWKS cache, seconds. Applies with the config file too. Under inetd each connection is a new process, so the cache is never reused and every connection fetches the keys; see `authentication-deployment.md`, "Requests to the IdP" |
 | `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below. `required` (the default) or `none`; anything else is a configuration error |
 | `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
 | `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
 `exp` and `nbf` are always validated when present; there is no option to disable that.
-Clock skew tolerance is configurable, the checks themselves are not.
+Clock skew tolerance is configurable, the checks themselves are not. A token with no `exp`
+claim is refused with error 704 unless `UDA_SERVER_OIDC_ALLOW_NO_EXP=1` (or `allow_no_exp = true`
+for that provider in the config file) is set; tokens from standard providers such as Keycloak
+always carry `exp`.
 
 The algorithm is pinned by `UDA_SERVER_OIDC_ALLOWED_ALGS`, not taken from the token's own
 `alg` header. A token whose header asks for an algorithm outside the whitelist is
@@ -276,6 +280,7 @@ Each provider takes these keys:
 | `verify_issuer` | `true` | May be `false` only when there is a single provider |
 | `verify_audience` | `true` when an audience is set | Verify the `aud` claim |
 | `clock_skew_seconds` | `60` | Leeway applied to `exp` and `nbf`, 0–3600 |
+| `allow_no_exp` | `false` | Accept tokens with no `exp` claim. They never expire, so the session lasts as long as the connection |
 | `policy` | `"required"` | `"none"` accepts any valid token from this issuer. Testing only |
 
 How a token is matched to a provider:
@@ -394,7 +399,7 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
 | 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, wrong issuer, no `jwks_uri`) |
 | 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material) |
-| 704 | `TOKEN_INVALID` | Signature invalid, malformed token, or unknown key id |
+| 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, or no usable `exp` claim (unless `allow_no_exp` is set) |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
 | 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer, or names no configured provider |
