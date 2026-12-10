@@ -8,7 +8,6 @@
 #  define strncasecmp _strnicmp
 #endif
 
-#include <tuple>
 #include <memory>
 #include <string>
 #include <stdexcept>
@@ -72,7 +71,7 @@ typedef struct MetadataBlock {
     DATA_SYSTEM data_system;
 } METADATA_BLOCK;
 
-static int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_output, IoData* io_data);
+static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
 
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
@@ -121,9 +120,6 @@ int udaServer(CLIENT_BLOCK client_block)
     ACTIONS actions_desc;
     ACTIONS actions_sig;
 
-    XDR* server_input = nullptr;
-    XDR* server_output = nullptr;
-
     LOGSTRUCTLIST log_struct_list;
     initLogStructList(&log_struct_list);
 
@@ -133,6 +129,7 @@ int udaServer(CLIENT_BLOCK client_block)
     IoData io_data = {};
     io_data.server_tot_block_time = &server_tot_block_time;
     io_data.server_timeout = &server_timeout;
+    ServerXdrStreams streams;
 
     //-------------------------------------------------------------------------
     // Initialise the Error Stack & the Server Status Structure
@@ -149,7 +146,9 @@ int udaServer(CLIENT_BLOCK client_block)
 
     static unsigned int total_datablock_size = 0;
 
-    if ((err = startupServer(&server_block, server_input, server_output, &io_data)) != 0) return err;
+    if ((err = startupServer(&server_block, streams, &io_data)) != 0) return err;
+    XDR* server_input = streams.input();
+    XDR* server_output = streams.output();
 
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
@@ -170,6 +169,7 @@ int udaServer(CLIENT_BLOCK client_block)
                      &total_datablock_size, &server_tot_block_time, &server_timeout);
     }
 
+    streams.close();
     if (const int cleanup_error = redirect.close(); cleanup_error != 0) {
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, cleanup_error, std::strerror(cleanup_error));
     }
@@ -1159,7 +1159,7 @@ int apply_landlock_policy(SERVER_BLOCK* server_block)
     return 0;
 }
 
-int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_output, IoData* io_data)
+int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data)
 {
     static int socket_list_initialised = 0;
     static int plugin_list_initialised = 0;
@@ -1201,7 +1201,14 @@ int startupServer(SERVER_BLOCK* server_block, XDR*& server_input, XDR*& server_o
     //-------------------------------------------------------------------------
     // Create the XDR Record Streams
 
-    std::tie(server_input, server_output) = serverCreateXDRStream(io_data);
+    if (!streams.open(io_data)) {
+        UDA_LOG(UDA_LOG_ERROR, "Unable to create XDR record streams\n");
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        closeUdaServerSSL();
+#endif
+        udaCloseLogging();
+        return 999;
+    }
 
     UDA_LOG(UDA_LOG_DEBUG, "XDR Streams Created\n");
 

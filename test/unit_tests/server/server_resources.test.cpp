@@ -11,6 +11,7 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
+#include <server/createXDRStream.h>
 #include <server/pluginStreamRedirect.hpp>
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
@@ -107,6 +108,22 @@ TEST_CASE("Encoding compound fields preserves their shape")
             CHECK(decoded.shape[1] == shape[1]);
         }
         freeCompoundField(&decoded);
+    }
+}
+
+TEST_CASE("Server record streams can be reopened and closed safely")
+{
+    IoData io_data{};
+    ServerXdrStreams streams;
+    streams.close();
+
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(streams.open(&io_data));
+        CHECK(streams.input()->x_op == XDR_DECODE);
+        CHECK(streams.output()->x_op == XDR_ENCODE);
+        streams.close();
+        CHECK(streams.input()->x_ops == nullptr);
+        CHECK(streams.output()->x_ops == nullptr);
     }
 }
 
