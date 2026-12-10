@@ -10,6 +10,11 @@
 
 #include "udaGetAPI.h"
 
+#include <mutex>
+#ifndef _WIN32
+#  include <pthread.h>
+#endif
+
 #ifndef _WIN32
 #  include <strings.h>
 #endif
@@ -22,12 +27,70 @@
 #include "makeClientRequestBlock.h"
 #include "startup.h"
 #include "udaClient.h"
+#include "connection.h"
+#include "interruptCancel.h"
 #include "accAPI.h"
 #include "getEnvironment.h"
 
 #ifdef MEMDEBUG
 #include <mcheck.h>
 #endif
+
+namespace {
+
+// Child of fork() shares the parent's connection: stop cancel (and a SIGINT handler inherited from a
+// request in progress in the parent) from acting on it. Async-signal-safe.
+void reset_cancel_after_fork()
+{
+    forgetConnectionAfterFork();
+    uda::client::resetInterruptCancelAfterFork();
+}
+
+// Cancellation is only effective while a get is in progress (see setGetScopeActive).
+struct GetScope {
+    GetScope()
+    {
+        registerForkHandler();
+        setGetScopeActive(1);
+    }
+    ~GetScope() { setGetScopeActive(0); }
+    GetScope(const GetScope&) = delete;
+    GetScope& operator=(const GetScope&) = delete;
+
+    // Reset the cancel state in the child of fork() (pthread_atfork also covers Python's os.fork).
+    // Registered on first use, not at library load, and never removed (no unregister).
+    static void registerForkHandler()
+    {
+#ifndef _WIN32
+        static std::once_flag once;
+        std::call_once(once, [] { pthread_atfork(nullptr, nullptr, reset_cancel_after_fork); });
+#endif
+    }
+};
+
+} // namespace
+
+int udaCancelAPI(void)
+{
+    // Deliberately not under udaLockThread(): the request thread holds that lock.
+    return cancelConnection();
+}
+
+int udaSetInterruptCancel(int enable)
+{
+    return uda::client::setInterruptCancel(enable != 0);
+}
+
+int udaGetInterruptCancel(void)
+{
+    return uda::client::interruptCancelEnabled() ? 1 : 0;
+}
+
+int udaSetThreadInterruptCancel(int setting)
+{
+    return uda::client::setThreadInterruptCancel(setting);
+}
+
 
 //! the principal IDAM API
 /** All requests are passed via two string arguments. These take multiple forms or patterns.\n\n
@@ -232,7 +295,11 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
 #endif
 
     int handle;
-    err = idamClient(&request_block, &handle);
+    {
+        GetScope get_scope;
+        uda::client::InterruptCancelScope interrupt_cancel;
+        err = idamClient(&request_block, &handle);
+    }
     if (err < 0) {
         handle = err;
     }
@@ -343,7 +410,11 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     return -1;
 #endif
 
-    err = idamClient(&request_block, handles);
+    {
+        GetScope get_scope;
+        uda::client::InterruptCancelScope interrupt_cancel;
+        err = idamClient(&request_block, handles);
+    }
 
     //-------------------------------------------------------------------------
     // Memory Debugger Exit

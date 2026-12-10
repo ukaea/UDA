@@ -301,6 +301,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: ctest -V --test-dir build/test/unit_tests --output-on-failure
 
+      # Session abort (#148): runs the server per connection (inetd style, no systemd needed),
+      # plain TCP and, on the ssl=ON job, TLS; checks the SIGURG exit status.
+      - name: Run session-abort tests
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest --test-dir build/test -R SessionCancel --output-on-failure
+
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >

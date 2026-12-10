@@ -12,5 +12,5 @@ LimitNOFILE=30
 
 StandardOutput=file:@UDA_INSTALL_FULL_LOGDIR@/uda.logfile
 StandardError=inherit
-SuccessExitStatus=0
+SuccessExitStatus=0 151
 LogLevelMax=info

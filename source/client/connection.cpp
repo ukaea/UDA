@@ -11,6 +11,8 @@
 
 #include "connection.h"
 
+#include <atomic>
+
 #include <cstdlib>
 #include <cerrno>
 #include <csignal>
@@ -45,6 +47,7 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/manageSockets.h>
+#include <clientserver/sessionCancel.h>
 #include <client/udaClient.h>
 #include <client/udaClientHostList.h>
 #include <logging/logging.h>
@@ -66,10 +69,42 @@
 
 static int client_socket = -1;
 static SOCKETLIST client_socketlist;   // List of open sockets
+static uda::client::SessionCanceller canceller;
+// True only while idamGetAPI/idamGetBatchAPI are fetching: cancelling outside a get (an idle
+// session, a put) must not abort the session, because a put is not atomic on the server.
+static std::atomic<bool> get_scope_active{false};
 
 int connectionOpen()
 {
     return client_socket != -1;
+}
+
+int connectionCancelled()
+{
+    return canceller.cancelled() ? 1 : 0;
+}
+
+int cancelConnection()
+{
+#ifdef FATCLIENT
+    return static_cast<int>(uda::client::CancelResult::Unsupported);
+#else
+    if (!get_scope_active.load()) {
+        return static_cast<int>(uda::client::CancelResult::Nothing);
+    }
+    return static_cast<int>(canceller.cancel());
+#endif
+}
+
+void setGetScopeActive(int active)
+{
+    get_scope_active.store(active != 0);
+}
+
+void forgetConnectionAfterFork()
+{
+    canceller.forget_after_fork();
+    get_scope_active.store(false);
 }
 
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
@@ -128,6 +163,7 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         client_socket = client_socketlist.sockets[newsocketId].fh;
         *client_input = client_socketlist.sockets[newsocketId].Input;
         *client_output = client_socketlist.sockets[newsocketId].Output;
+        canceller.publish(client_socket);
 
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
@@ -565,6 +601,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     putUdaClientSSLSocket(client_socket);
 #endif
 
+    canceller.publish(client_socket);
+
     return 0;
 }
 
@@ -575,6 +613,8 @@ void closeAllConnections()
 
 void closeConnection(ClosedownType type)
 {
+    // Stop cancelConnection() using a descriptor before it can be closed and reused.
+    canceller.retract();
     if (client_socket >= 0 && type != ClosedownType::CLOSE_ALL) {
         closeClientSocket(&client_socketlist, client_socket);
     } else {
@@ -582,6 +622,7 @@ void closeConnection(ClosedownType type)
     }
 
     client_socket = -1;
+    canceller.reset();
 }
 
 int clientWriteout(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)

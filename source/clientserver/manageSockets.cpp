@@ -139,12 +139,20 @@ int getSocket(SOCKETLIST* socks, int type, int* status, char* host, int port, in
 
 int getSocketRecordId(SOCKETLIST* socks, int fh)
 {
+    // A descriptor number is reused once its socket is closed, so a stale record may carry the same
+    // number as the open one: prefer the open record.
+    int closed = -1;
     for (int i = 0; i < socks->nsocks; i++) {
         if (socks->sockets[i].fh == fh) {
-            return i;
+            if (socks->sockets[i].status == 1) {
+                return i;
+            }
+            if (closed < 0) {
+                closed = i;
+            }
         }
     }
-    return -1;    // Failed - No Socket
+    return closed;    // -1 if there is no such socket
 }
 
 void closeClientSocket(SOCKETLIST* socks, int fh)

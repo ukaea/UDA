@@ -39,6 +39,19 @@ class ClientMeta(type):
         cpyuda.set_server_port(value)
 
     @property
+    def interruptible(cls):
+        """
+        When Ctrl-C aborts a blocked request: False (default) never, "main" when Ctrl-C would
+        raise KeyboardInterrupt in the requesting thread, True on any thread.
+        See cpyuda.set_interrupt_cancel; PYUDA_INTERRUPT_CANCEL sets the initial mode.
+        """
+        return cpyuda.get_interrupt_cancel()
+
+    @interruptible.setter
+    def interruptible(cls, value):
+        cpyuda.set_interrupt_cancel(value)
+
+    @property
     def server(cls):
         return cpyuda.get_server_host_name()
 
@@ -173,7 +186,7 @@ class Client(with_metaclass(ClientMeta, object)):
 
         return signal
 
-    def get_batch(self, signals, sources, time_first=False, time_last=False, **kwargs):
+    def get_batch(self, signals, sources, time_first=False, time_last=False, cancellable=False, **kwargs):
         if not isinstance(signals, Iterable) or isinstance(signals, str):
             raise ValueError("first argument must be a non-string iterable collection")
         if isinstance(sources, str):
@@ -185,23 +198,26 @@ class Client(with_metaclass(ClientMeta, object)):
                 sources = [str(sources)] * len(signals)
         if len(signals) != len(sources):
             raise ValueError("arguments must have the same number of elements")
-        results = cpyuda.get_data_batch(signals, sources)
+        results = cpyuda.get_data_batch(signals, sources, cancellable=cancellable)
         signals = []
         for result in results:
             signals.append(self._unpack(result, time_first, time_last))
         return signals
 
-    def get(self, signal, source="", time_first=False, time_last=False, **kwargs):
+    def get(self, signal, source="", time_first=False, time_last=False, cancellable=False, **kwargs):
         """
         UDA get data method.
 
         :param signal: the name of the signal to get
         :param source: the source of the signal
+        :param cancellable: allow another thread to abort this request with Client.cancel();
+            while it runs, other threads must not use pyuda except to call Client.cancel()
         :param kwargs: additional optional keywords for geometry data
         :return: a subclass of pyuda.Data
+        :raises CancelledException: if the request was aborted with Client.cancel()
         """
         # Standard signal
-        result = cpyuda.get_data(str(signal), str(source))
+        result = cpyuda.get_data(str(signal), str(source), cancellable=cancellable)
         return self._unpack(result, time_first, time_last)
 
     def __getattr__(self, item):
@@ -217,6 +233,20 @@ class Client(with_metaclass(ClientMeta, object)):
     @classmethod
     def set_property(cls, prop, value=None):
         cpyuda.set_property(prop, value)
+
+    @classmethod
+    def cancel(cls):
+        """
+        Abort the server session that a cancellable get() in another thread is using.
+
+        That get() raises CancelledException and the next request reconnects. The
+        whole session is aborted, including every request of a batch. The server
+        is stopped promptly when it runs per connection (xinetd or systemd), but
+        not through SSH tunnels or proxies that drop TCP urgent data.
+
+        :return: True if an abort was initiated, False if there was nothing to abort
+        """
+        return cpyuda.cancel() == 1
 
     @classmethod
     def close_connection(cls):

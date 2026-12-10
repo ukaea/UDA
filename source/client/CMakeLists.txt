@@ -51,6 +51,7 @@ set( SRC_FILES
   startup.cpp
   closedown.cpp
   connection.cpp
+  interruptCancel.cpp
   clientXDRStream.cpp
   updateSelectParms.cpp
   getEnvironment.cpp

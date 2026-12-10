@@ -83,6 +83,17 @@ public:
     {}
 };
 
+// The request's server session was aborted, by Client::cancel() or by Ctrl-C
+// (see Client::setInterruptCancel()).
+class UDA_CXX_API CancelledException : public UDAException {
+public:
+    CancelledException(std::string what, std::vector<std::string> backtrace) : UDAException(what, backtrace)
+    {}
+
+    explicit CancelledException(std::string what) throw() : UDAException(what)
+    {}
+};
+
 class UDA_CXX_API InvalidUseException : public UDAException {
 public:
     InvalidUseException(std::string what, std::vector<std::string> backtrace) : UDAException(what, backtrace)
@@ -150,6 +161,16 @@ public:
 
     static std::string serverHostName();
     static int serverPort();
+
+    // Abort the server session that a get() blocked in another thread is using;
+    // that get() throws CancelledException. Thread- and async-signal-safe.
+    // Returns true if an abort was initiated. See udaCancelAPI().
+    static bool cancel();
+
+    // Let Ctrl-C abort a blocked get() (off by default; process-wide). The
+    // application's own SIGINT handler still runs. See udaSetInterruptCancel().
+    static void setInterruptCancel(bool enable);
+    static bool interruptCancel();
 
     const char *getErrorMsg(int handle); 
 

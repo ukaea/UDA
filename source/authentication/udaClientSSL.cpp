@@ -27,6 +27,7 @@
 
 #include "auth_log.h"
 #include "utils.h"
+#include "sigpipeGuard.h"
 
 static ClientSslState g_state;
 
@@ -97,7 +98,11 @@ void closeUdaClientSSL()
     if (g_state.ssl_disabled) {
         return;
     }
-    if (g_state.ssl) SSL_shutdown(g_state.ssl.get());
+    if (g_state.ssl) {
+        // After udaCancelAPI() the socket is shut down: close_notify cannot be sent.
+        uda::authentication::SigpipeGuard sigpipe_guard;
+        SSL_shutdown(g_state.ssl.get());
+    }
 #ifdef _WIN32
     _putenv_s("UDA_SSL_INITIALISED", nullptr);
 #else
@@ -367,7 +372,11 @@ static void connect_tls_connection(SSL_CTX* ctx)
     }
 
     int rc;
-    if ((rc = SSL_connect(g_state.ssl.get())) < 1) {
+    {
+        uda::authentication::SigpipeGuard sigpipe_guard;
+        rc = SSL_connect(g_state.ssl.get());
+    }
+    if (rc < 1) {
         const int ssl_err = SSL_get_error(g_state.ssl.get(), rc);
 
         log_openssl_errors();
@@ -554,7 +563,10 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
         udaUpdateSelectParms(g_state.ssl_socket, &wfds, &tv);
     }
 
-    rc = SSL_write(getUdaClientSSL(), buf, count);
+    {
+        uda::authentication::SigpipeGuard sigpipe_guard;
+        rc = SSL_write(getUdaClientSSL(), buf, count);
+    }
 
     switch (SSL_get_error(getUdaClientSSL(), rc)) {
         case SSL_ERROR_NONE:
@@ -628,7 +640,10 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
     int blocked;
     do {
         blocked = 0;
-        rc = SSL_read(getUdaClientSSL(), buf, count);
+        {
+            uda::authentication::SigpipeGuard sigpipe_guard; // TLS may write while reading
+            rc = SSL_read(getUdaClientSSL(), buf, count);
+        }
 
         switch (SSL_get_error(getUdaClientSSL(), rc)) {
             case SSL_ERROR_NONE:

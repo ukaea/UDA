@@ -12,7 +12,10 @@ model the server is actually written against, and several behaviours under test 
 it: the per-connection process identity in refused_requests.log, the append-only audit
 log, and the single-authentication-per-connection design.
 
-    ./inetd_shim.py --server /path/to/uda_server --port 56565
+    ./inetd_shim.py --server /path/to/uda_server --port 56565 [--status-log status.log]
+
+With --status-log, each finished server appends a line "<pid> exit <status>" or
+"<pid> signal <number>" to that file (the session-abort tests check exit statuses).
 """
 
 import argparse
@@ -27,6 +30,7 @@ def main() -> int:
     ap.add_argument("--server", required=True, help="path to the uda_server binary")
     ap.add_argument("--port", type=int, default=56565)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--status-log", help="append the exit status of each finished server to this file")
     args = ap.parse_args()
 
     if not os.access(args.server, os.X_OK):
@@ -40,7 +44,19 @@ def main() -> int:
     # server calls system() during startup, so the disposition is restored to SIG_DFL in
     # the child below. Without that the server fails on Linux with "mkdir command failed",
     # while working on macOS — whose system() tolerates it.
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    def reap(*_):
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            what = f"exit {os.WEXITSTATUS(status)}" if os.WIFEXITED(status) else f"signal {os.WTERMSIG(status)}"
+            with open(args.status_log, "a") as log:
+                log.write(f"{pid} {what}\n")
+
+    signal.signal(signal.SIGCHLD, reap if args.status_log else signal.SIG_IGN)
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -53,7 +69,7 @@ def main() -> int:
             conn, _peer = listener.accept()
         except KeyboardInterrupt:
             break
-        except OSError:
+        except OSError:  # includes EINTR from the SIGCHLD handler
             continue
 
         pid = os.fork()

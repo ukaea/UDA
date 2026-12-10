@@ -65,6 +65,12 @@ int uda::client::Connection::open()
     return client_socket != -1;
 }
 
+bool uda::client::Connection::cancel()
+{
+    // Never reads client_socket: that belongs to the request thread.
+    return canceller_.cancel() == CancelResult::Sent;
+}
+
 int uda::client::Connection::find_socket(int fh)
 {
     int i = 0;
@@ -118,6 +124,7 @@ int uda::client::Connection::reconnect(XDR** client_input, XDR** client_output, 
         client_socket = socket_list[socketId].fh;
         *client_input = socket_list[socketId].Input;
         *client_output = socket_list[socketId].Output;
+        canceller_.publish(client_socket);
 
         environment.server_change_socket = 0;
         environment.server_socket = socket_list[socketId].fh;
@@ -515,6 +522,8 @@ int uda::client::Connection::create(XDR* client_input, XDR* client_output, const
     putUdaClientSSLSocket(client_socket);
 #endif
 
+    canceller_.publish(client_socket);
+
     return 0;
 }
 
@@ -538,6 +547,8 @@ void uda::client::Connection::close_socket(int fh)
 
 void uda::client::Connection::close_down(ClosedownType type)
 {
+    // Stop cancel() using a descriptor before it can be closed and reused.
+    canceller_.retract();
     if (client_socket >= 0 && type != ClosedownType::CLOSE_ALL) {
         close_socket(client_socket);
     } else {
@@ -547,6 +558,7 @@ void uda::client::Connection::close_down(ClosedownType type)
     }
 
     client_socket = -1;
+    canceller_.reset();
 }
 
 void update_select_params(int fd, fd_set *rfds, struct timeval *tv) {

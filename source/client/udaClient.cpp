@@ -476,6 +476,13 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //
         // Instance a new server on the same Host/Port or on a different Host/port
 
+        // A cancel while idle (or after the last request completed) left the session
+        // aborted: only this thread closes it and destroys the XDR streams. Do this
+        // before reconnect(), so the aborted socket cannot be kept in the pool as open.
+        if (connectionCancelled()) {
+            closedown(ClosedownType::CLOSE_SOCKETS, nullptr, client_input, client_output, &reopen_logs);
+        }
+
         if (environment->server_reconnect || environment->server_change_socket) {
             err = reconnect(environment, &client_input, &client_output, &tv_server_start, &client_flags->user_timeout);
             if (err) {
@@ -1144,6 +1151,18 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         // End of Error Trap Loop
 
     } while (false);
+
+#ifndef FATCLIENT
+    if (err != 0 && connectionCancelled()) {
+        // Whatever socket or XDR failure followed the abort is a consequence of it:
+        // report one distinct error, and always close the aborted session.
+        initUdaErrorStack();
+        freeIdamErrorStack(&server_block.idamerrorstack);
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_REQUEST_CANCELLED, "Request cancelled: server session aborted");
+        err = UDA_REQUEST_CANCELLED;
+        serverside = 0;
+    }
+#endif
 
     // 4 Possible Error States:
     //

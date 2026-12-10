@@ -14,6 +14,15 @@ extern "C" {
 #endif
 
 int connectionOpen();
+// Abort the current server session; see udaCancelAPI(). Thread- and async-signal-safe.
+int cancelConnection();
+// Request thread: cancelConnection() acts only between setGetScopeActive(1) and setGetScopeActive(0),
+// which idamGetAPI/idamGetBatchAPI set around their fetch.
+void setGetScopeActive(int active);
+// Request thread only: true once cancelConnection() has aborted the current session.
+int connectionCancelled();
+// Child of fork() only: cancelConnection() no longer acts on the inherited connection.
+void forgetConnectionAfterFork();
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
                           int* user_timeout);
 int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_start, int user_timeout, int client_version);

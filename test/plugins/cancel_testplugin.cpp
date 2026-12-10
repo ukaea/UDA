@@ -1,0 +1,583 @@
+#define CATCH_CONFIG_MAIN
+#include "catch.hpp"
+
+#include <atomic>
+#include <cstdio>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+
+#ifndef _WIN32
+#  include <signal.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
+
+#include <c++/UDA.hpp>
+#include <client/accAPI.h>
+#include <client/connection.h>
+#include <client/udaClient.h>
+#include <client/udaGetAPI.h>
+#include <client/udaPutAPI.h>
+
+// Integration tests for udaCancelAPI(): these need a running per-connection
+// (xinetd or systemd Accept=yes) server with TESTPLUGIN, as the other plugin tests do.
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+int get_scalar(const char* signal = "TESTPLUGIN::scalartest()")
+{
+    int handle = idamGetAPI(signal, "");
+    if (handle < 0) {
+        return handle;
+    }
+    int value = getIdamErrorCode(handle) == 0 ? *reinterpret_cast<int*>(getIdamData(handle)) : -1;
+    udaFree(handle);
+    return value;
+}
+
+// Keep calling udaCancelAPI() until it initiates an abort (the request thread may
+// still be connecting) or the request has finished.
+int cancel_when_connected(const std::atomic<bool>& done)
+{
+    while (!done) {
+        int rc = udaCancelAPI();
+        if (rc != 0) {
+            return rc;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return 0;
+}
+
+#ifndef _WIN32
+
+volatile sig_atomic_t app_sigint_count = 0;
+
+void app_sigint(int)
+{
+    app_sigint_count = app_sigint_count + 1;
+}
+
+// Installs an application SIGINT disposition for one test and restores the old one.
+struct SigintDisposition
+{
+    struct sigaction saved = {};
+
+    explicit SigintDisposition(void (*handler)(int))
+    {
+        app_sigint_count = 0;
+        struct sigaction action = {};
+        action.sa_handler = handler;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGINT, &action, &saved);
+    }
+
+    ~SigintDisposition() { sigaction(SIGINT, &saved, nullptr); }
+};
+
+struct InterruptCancelSetting
+{
+    int saved;
+    explicit InterruptCancelSetting(bool enable) : saved(udaSetInterruptCancel(enable ? 1 : 0)) {}
+    ~InterruptCancelSetting() { udaSetInterruptCancel(saved); }
+};
+
+void (*current_sigint_handler())(int)
+{
+    struct sigaction current = {};
+    sigaction(SIGINT, nullptr, &current);
+    return current.sa_handler;
+}
+
+// Run `signal` on a request thread and, after 500 ms, send SIGINT to the process:
+// every 200 ms until the request returns, or only once if `repeat` is false.
+// `thread_setting` is passed to udaSetThreadInterruptCancel() on the request thread.
+int get_while_interrupting(const char* signal, bool repeat, Clock::duration* elapsed, int thread_setting = -1)
+{
+    std::atomic<bool> done{false};
+    int value = 0;
+    auto start = Clock::now();
+
+    std::thread request([&]() {
+        udaSetThreadInterruptCancel(thread_setting);
+        value = get_scalar(signal);
+        done = true;
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    do {
+        kill(getpid(), SIGINT);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    } while (repeat && !done && Clock::now() - start < std::chrono::seconds(20));
+
+    request.join();
+    *elapsed = Clock::now() - start;
+    return value;
+}
+
+#endif // !_WIN32
+
+} // namespace
+
+#ifdef FATCLIENT
+
+TEST_CASE( "Cancel is unsupported by the fat client", "[plugins][TESTPLUGIN][cancel]" )
+{
+    REQUIRE( udaCancelAPI() == -1 );
+    REQUIRE( udaSetInterruptCancel(1) == -1 );
+    REQUIRE( udaSetThreadInterruptCancel(1) == -1 );
+}
+
+#else
+
+TEST_CASE( "Cancel with no connection does nothing", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    closeAllConnections();
+    REQUIRE( udaCancelAPI() == 0 );
+}
+
+TEST_CASE( "Cancel a blocked request, then reconnect", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    std::atomic<bool> done{false};
+    int handle = 0;
+    int error_code = 0;
+    auto start = Clock::now();
+
+    std::thread request([&]() {
+        handle = idamGetAPI("TESTPLUGIN::sleeptest(seconds=30)", "");
+        error_code = getIdamErrorCode(handle); // error state is per request thread
+        done = true;
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    int rc = cancel_when_connected(done);
+
+    // A second cancel while the first is pending is a no-op.
+    int repeat = udaCancelAPI();
+
+    request.join();
+    auto elapsed = Clock::now() - start;
+
+    REQUIRE( rc == 1 );
+    REQUIRE( repeat == 0 );
+    REQUIRE( handle == UDA_REQUEST_CANCELLED );
+    REQUIRE( error_code == UDA_REQUEST_CANCELLED );
+    REQUIRE( elapsed < std::chrono::seconds(10) );
+
+    // The aborted session is closed and the next request opens a new one.
+    REQUIRE( get_scalar() == 10 );
+}
+
+TEST_CASE( "Cancel a batch request", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    const char* signals[] = { "TESTPLUGIN::scalartest()", "TESTPLUGIN::sleeptest(seconds=30)" };
+    const char* sources[] = { "", "" };
+    int handles[2] = { -1, -1 };
+    std::atomic<bool> done{false};
+    int rc = 0;
+
+    std::thread request([&]() {
+        rc = idamGetBatchAPI(signals, sources, 2, handles);
+        done = true;
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    REQUIRE( cancel_when_connected(done) == 1 );
+    request.join();
+
+    REQUIRE( rc == UDA_REQUEST_CANCELLED );
+    REQUIRE( get_scalar() == 10 );
+}
+
+#ifndef _WIN32
+
+namespace {
+
+bool process_running(const char* pattern)
+{
+    // The "[s]" idiom stops pgrep's own shell matching the pattern.
+    return std::system((std::string("pgrep -f '") + pattern + "' > /dev/null").c_str()) == 0;
+}
+
+template <typename Predicate> bool wait_until(Predicate done, int seconds)
+{
+    auto limit = Clock::now() + std::chrono::seconds(seconds);
+    while (Clock::now() < limit) {
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return done();
+}
+
+} // namespace
+
+TEST_CASE( "Aborting a request stops the plugin's child processes", "[plugins][TESTPLUGIN][cancel][children]" )
+{
+#include "setup.inc"
+
+    std::atomic<bool> done{false};
+    std::thread request([&]() {
+        idamGetAPI("TESTPLUGIN::sleeptest(seconds=4717, subprocess=1)", "");
+        done = true;
+    });
+
+    REQUIRE( wait_until([] { return process_running("[s]leep 4717"); }, 10) );   // the child is running
+    REQUIRE( cancel_when_connected(done) == 1 );
+    request.join();
+
+    REQUIRE( wait_until([] { return !process_running("[s]leep 4717"); }, 5) );   // and was stopped
+}
+
+// A client cannot cancel a put, but a stray or forged urgent byte can still arrive: the server must
+// finish the put and send its reply (here the abort is signalled directly), and only then exit.
+TEST_CASE( "An abort during a put leaves the file intact", "[plugins][TESTPLUGIN][cancel][put]" )
+{
+#include "setup.inc"
+
+    // Client initialisation is done by the get API: a put needs it to have run once.
+    REQUIRE( get_scalar() == 10 );
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_puttest_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+
+    int put_handle = -1;
+    std::thread put([&]() {
+        std::string instruction = "TESTPLUGIN::puttest(path=" + path + ", seconds=2)";
+        put_handle = idamPutAPI(instruction.c_str(), nullptr);
+    });
+
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    REQUIRE( kill(static_cast<pid_t>(server_pid), SIGURG) == 0 );
+    put.join();
+    REQUIRE( put_handle >= 0 );     // the server replied before acting on the abort: the put succeeded
+
+    std::ifstream written(path);
+    std::stringstream content;
+    content << written.rdbuf();
+    REQUIRE( content.str() == "first half\nsecond half\n" );
+
+    // The deferred abort then ends the server.
+    REQUIRE( wait_until([&] { return kill(static_cast<pid_t>(server_pid), 0) != 0; }, 5) );
+    // The client does not know its server has gone: the next request may fail once (and closes the
+    // dead session), but the one after must reconnect cleanly.
+    get_scalar();
+    REQUIRE( get_scalar() == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
+// The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
+// closes the dead session, and later gets, on this and other threads, reconnect cleanly.
+TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[plugins][TESTPLUGIN][cancel][children]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_gettest_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(pid_path.c_str());
+
+    int handle = 0;
+    std::thread request([&]() {
+        std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=3)"; // as a get
+        handle = idamGetAPI(signal.c_str(), "");
+    });
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    REQUIRE( kill(static_cast<pid_t>(server_pid), SIGURG) == 0 );
+    request.join();
+    REQUIRE( handle < 0 );
+
+    REQUIRE( get_scalar() == 10 );
+    int other = 0;
+    std::thread another([&]() { other = get_scalar(); });
+    another.join();
+    REQUIRE( other == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
+#endif // !_WIN32
+
+TEST_CASE( "A get straight after a cancelled get succeeds, and servers do not accumulate", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    // Count only the servers started by this run's inetd shim (its children); skip if not under the runner.
+    const char* shim = std::getenv("UDA_SHIM_PID");
+    auto servers = [shim] {
+        if (shim == nullptr) return 0;
+        FILE* p = popen((std::string("pgrep -P ") + shim + " | wc -l").c_str(), "r");
+        int n = -1;
+        if (p != nullptr) { if (fscanf(p, "%d", &n) != 1) n = -1; pclose(p); }
+        return n;
+    };
+    REQUIRE( get_scalar() == 10 );
+    const int baseline = servers();   // includes this session's server (and any unrelated ones)
+
+    for (int cycle = 0; cycle < 5; ++cycle) {
+        std::atomic<bool> done{false};
+        int handle = 0;
+        std::thread request([&]() {
+            handle = idamGetAPI("TESTPLUGIN::sleeptest(seconds=30)", "");
+            done = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        REQUIRE( cancel_when_connected(done) == 1 );
+        request.join();
+        REQUIRE( handle == UDA_REQUEST_CANCELLED );
+
+        // No -22 ("No Data waiting at Socket"): the aborted session was closed, so this reconnects.
+        REQUIRE( get_scalar() == 10 );
+    }
+    REQUIRE( get_scalar() == 10 );
+
+    // Each cycle's aborted server has exited: no more of the shim's servers than before the cycles.
+    REQUIRE( wait_until([&] { return servers() <= baseline; }, 5) );
+}
+
+TEST_CASE( "Cancel while idle does nothing", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    // Cancellation only applies while a get is in progress: an idle session (or a put) is left alone.
+    REQUIRE( get_scalar() == 10 );
+    REQUIRE( udaCancelAPI() == 0 );
+    REQUIRE( get_scalar() == 10 );
+}
+
+TEST_CASE( "Cancel racing with requests and reconnects", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    // Run under ThreadSanitizer: this is what exercises the descriptor-reuse guard.
+    // Every abort costs a new server process, so keep the reconnect rate (about 20/s)
+    // under the defaults of xinetd (cps = 50 per second) and systemd
+    // (MaxConnectionsPerSource=30): exceeding them makes the server refuse connections.
+    std::atomic<bool> done{false};
+    std::atomic<int> ok{0};
+    std::atomic<int> cancelled{0};
+    std::atomic<int> unexpected{0};
+
+    // The race is not timing dependent: the canceller only fires after the requester has had a
+    // success since its previous cancel (then once more, see below), and the requester keeps going until it has seen both
+    // successes and cancellations (at least 3 s, at most 60 s). So a slow machine (TLS connect plus
+    // server start taking longer than the cancel interval) lengthens the test instead of failing it.
+    const auto race_start = Clock::now();
+    std::thread requests([&]() {
+        const auto start = race_start;
+        for (;;) {
+            const auto elapsed = Clock::now() - start;
+            if (elapsed >= std::chrono::seconds(60) ||
+                (elapsed >= std::chrono::seconds(3) && ok >= 3 && cancelled >= 1)) {
+                break;
+            }
+            int value = get_scalar();
+            if (value == 10) {
+                ++ok;
+            } else if (value == UDA_REQUEST_CANCELLED) {
+                ++cancelled;
+            } else {
+                ++unexpected;
+            }
+        }
+        done = true;
+    });
+
+    // A second cancel, shortly after the first, is aimed at the window in which the aborted session is
+    // closed and the next request reconnects: that is the interleaving the descriptor-reuse guard in
+    // the client exists for. It counts as landing during a reconnect when the first cancel took effect,
+    // the requester had already seen it (so it is past the abort), and the second cancel still found a
+    // session to abort (the new connection). At most two cancels per success, so progress is guaranteed.
+    std::atomic<int> reconnect_cancels{0};
+    std::thread canceller([&]() {
+        std::mt19937 random{12345};
+        std::uniform_int_distribution<int> delay_ms{0, 20};
+        int seen = 0;
+        while (!done) {
+            if (ok <= seen) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            seen = ok;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const int before = cancelled;
+            const int first = udaCancelAPI();
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms(random)));
+            const bool abort_seen = first == 1 && cancelled > before;
+            if (udaCancelAPI() == 1 && abort_seen) {
+                ++reconnect_cancels;
+            }
+        }
+    });
+
+    requests.join();
+    canceller.join();
+
+    // Always reported, so that a run that passes on a slow machine can be compared with one that fails.
+    std::fprintf(stderr, "RACE ok=%d cancelled=%d unexpected=%d reconnect_cancels=%d seconds=%.2f\n", ok.load(),
+                 cancelled.load(), unexpected.load(), reconnect_cancels.load(),
+                 std::chrono::duration<double>(Clock::now() - race_start).count());
+
+    REQUIRE( unexpected == 0 );
+    REQUIRE( ok > 0 );
+    REQUIRE( cancelled > 0 );
+    REQUIRE( get_scalar() == 10 );
+    REQUIRE( get_scalar() == 10 );
+}
+
+TEST_CASE( "C++ wrapper: cancel() makes get() throw CancelledException", "[plugins][TESTPLUGIN][cancel]" )
+{
+#include "setup.inc"
+
+    std::atomic<bool> done{false};
+    bool threw_cancelled = false;
+
+    std::thread request([&]() {
+        uda::Client client;
+        try {
+            client.get("TESTPLUGIN::sleeptest(seconds=30)", "");
+        } catch (const uda::CancelledException&) {
+            threw_cancelled = true;
+        } catch (const uda::UDAException&) {
+        }
+        done = true;
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    while (!done && !uda::Client::cancel()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    request.join();
+
+    REQUIRE( threw_cancelled );
+}
+
+#ifndef _WIN32
+
+TEST_CASE( "Ctrl-C aborts a blocked request when enabled", "[plugins][TESTPLUGIN][cancel][interrupt]" )
+{
+#include "setup.inc"
+
+    SigintDisposition application(app_sigint);
+    InterruptCancelSetting enabled(true);
+
+    Clock::duration elapsed{};
+    int value = get_while_interrupting("TESTPLUGIN::sleeptest(seconds=30)", true, &elapsed);
+
+    REQUIRE( value == UDA_REQUEST_CANCELLED );
+    REQUIRE( elapsed < std::chrono::seconds(10) );
+    REQUIRE( app_sigint_count >= 1 );                   // the application still sees the interrupt
+    REQUIRE( current_sigint_handler() == app_sigint );  // and gets its handler back
+
+    REQUIRE( get_scalar() == 10 );
+    REQUIRE( current_sigint_handler() == app_sigint );
+}
+
+TEST_CASE( "Ctrl-C does not abort a request when disabled", "[plugins][TESTPLUGIN][cancel][interrupt]" )
+{
+#include "setup.inc"
+
+    SigintDisposition application(app_sigint);
+    InterruptCancelSetting disabled(false);
+
+    Clock::duration elapsed{};
+    REQUIRE( get_while_interrupting("TESTPLUGIN::sleeptest(seconds=2)", false, &elapsed) == 10 );
+    REQUIRE( app_sigint_count == 1 );
+}
+
+TEST_CASE( "Ctrl-C handling leaves an ignored SIGINT alone", "[plugins][TESTPLUGIN][cancel][interrupt]" )
+{
+#include "setup.inc"
+
+    SigintDisposition ignored(SIG_IGN);
+    InterruptCancelSetting enabled(true);
+
+    Clock::duration elapsed{};
+    REQUIRE( get_while_interrupting("TESTPLUGIN::sleeptest(seconds=2)", false, &elapsed) == 10 );
+    REQUIRE( current_sigint_handler() == SIG_IGN );
+}
+
+TEST_CASE( "Ctrl-C per-thread setting enables a request thread", "[plugins][TESTPLUGIN][cancel][interrupt]" )
+{
+#include "setup.inc"
+
+    SigintDisposition application(app_sigint);
+    InterruptCancelSetting disabled(false);
+
+    Clock::duration elapsed{};
+    REQUIRE( get_while_interrupting("TESTPLUGIN::sleeptest(seconds=30)", true, &elapsed, 1) == UDA_REQUEST_CANCELLED );
+    REQUIRE( elapsed < std::chrono::seconds(10) );
+    REQUIRE( current_sigint_handler() == app_sigint );
+}
+
+TEST_CASE( "Ctrl-C per-thread setting exempts a request thread", "[plugins][TESTPLUGIN][cancel][interrupt]" )
+{
+#include "setup.inc"
+
+    SigintDisposition application(app_sigint);
+    InterruptCancelSetting enabled(true);
+
+    Clock::duration elapsed{};
+    REQUIRE( get_while_interrupting("TESTPLUGIN::sleeptest(seconds=2)", false, &elapsed, 0) == 10 );
+    REQUIRE( app_sigint_count == 1 );
+}
+
+TEST_CASE( "After fork, the child cannot abort the parent's request", "[plugins][TESTPLUGIN][cancel][interrupt][fork]" )
+{
+#include "setup.inc"
+
+    SigintDisposition application(app_sigint);
+    InterruptCancelSetting enabled(true);
+
+    std::atomic<bool> done{false};
+    int value = 0;
+    std::thread request([&]() {
+        value = get_scalar("TESTPLUGIN::sleeptest(seconds=3)");
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // handler installed, request blocked
+
+    pid_t child = fork();
+    if (child == 0) {
+        // Async-signal-safe calls only: the parent has other threads. No explicit
+        // No explicit reset: the library resets itself via pthread_atfork.
+        kill(getpid(), SIGINT);                     // must not reach the parent's session
+        const bool ok = udaCancelAPI() == 0 && app_sigint_count == 1;
+        _exit(ok ? 0 : 1);
+    }
+    REQUIRE( child > 0 );
+    int status = 0;
+    waitpid(child, &status, 0);
+
+    request.join();
+    REQUIRE( WIFEXITED(status) );
+    REQUIRE( WEXITSTATUS(status) == 0 );
+    REQUIRE( value == 10 );
+    REQUIRE( app_sigint_count == 0 );               // the parent was not interrupted
+}
+
+#endif // !_WIN32
+
+#endif // FATCLIENT

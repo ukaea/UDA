@@ -9,12 +9,17 @@ cdef extern from "client/udaClient.h":
     CLIENT_FLAGS* udaClientFlags();
     int getIdamServerVersion();
     const char* getIdamServerDOI();
+    int UDA_REQUEST_CANCELLED
 
     ctypedef struct CLIENT_FLAGS
 
 cdef extern from "client/udaGetAPI.h":
-    int idamGetAPI(const char* data_object, const char* data_source);
-    int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles);
+    int idamGetAPI(const char* data_object, const char* data_source) nogil;
+    int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles) nogil;
+    int udaCancelAPI() nogil;
+    int udaSetInterruptCancel(int enable);
+    int udaGetInterruptCancel();
+    int udaSetThreadInterruptCancel(int setting);
 
 cdef extern from "structures/genStructs.h":
     ctypedef struct NTREE:                  # N-ary Tree linking all related user defined data structures: definitions and data

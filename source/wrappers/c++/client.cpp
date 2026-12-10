@@ -149,6 +149,23 @@ int uda::Client::serverPort()
     return getIdamServerPort();
 }
 
+bool uda::Client::cancel()
+{
+    return udaCancelAPI() == 1;
+}
+
+void uda::Client::setInterruptCancel(bool enable)
+{
+    if (udaSetInterruptCancel(enable ? 1 : 0) < 0 && enable) {
+        throw InvalidUseException("Interrupt cancellation is not supported by this client build");
+    }
+}
+
+bool uda::Client::interruptCancel()
+{
+    return udaGetInterruptCancel() == 1;
+}
+
 [[noreturn]] void generate_exception()
 {
     UDA_ERROR_STACK* errorstack = getUdaServerErrorStack();
@@ -161,7 +178,9 @@ int uda::Client::serverPort()
         backtrace.push_back(std::string("[") + errorstack->idamerror[i].location + "]: " + errorstack->idamerror[i].msg);
     }
 
-    if ((code > 0 && code < 25) || (code > 60 && code < 66)) {
+    if (code == UDA_REQUEST_CANCELLED) {
+        throw uda::CancelledException(msg, backtrace);
+    } else if ((code > 0 && code < 25) || (code > 60 && code < 66)) {
         throw uda::ProtocolException(msg, backtrace);
     } else {
         throw uda::ServerException(msg, backtrace);

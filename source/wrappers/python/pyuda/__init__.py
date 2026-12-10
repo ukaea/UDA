@@ -18,8 +18,10 @@ ClientException = cpyuda.ClientException
 ProtocolException = cpyuda.ProtocolException
 ServerException = cpyuda.ServerException
 InvalidUseException = cpyuda.InvalidUseException
+CancelledException = cpyuda.CancelledException
 Properties = cpyuda.Properties
 
 
 __all__ = ("UDAException", "ClientException", "ProtocolException", "ServerException", "InvalidUseException",
-        "Client", "Signal", "Video", "Dim", "Properties", "DEBUG", "WARNING", "INFO", "ERROR")
+           "CancelledException",
+           "Client", "Signal", "Video", "Dim", "Properties", "DEBUG", "WARNING", "INFO", "ERROR")

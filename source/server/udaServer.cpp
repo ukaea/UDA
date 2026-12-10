@@ -1,20 +1,27 @@
-#include <fmt/format.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fmt/format.h>
 #if defined(__GNUC__)
-#  include <strings.h>
+#include <strings.h>
 #else
-#  define strncasecmp _strnicmp
+#define strncasecmp _strnicmp
 #endif
 
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
 #include <memory>
-#include <string>
 #include <stdexcept>
+#include <string>
+#include <tuple>
+#include <unistd.h>
 
 #include <authentication/auth_error.h>
 #include <authentication/auth_log.h>
 #include <authentication/claims.h>
+#include <cache/memcache.hpp>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -22,47 +29,150 @@
 #include <clientserver/protocol.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/xdrlib.h>
+#include <common/uuid.hpp>
 #include <logging/accessLog.h>
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
-#include <cache/memcache.hpp>
-#include <common/uuid.hpp>
 
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
 #ifdef OIDCAUTHENTICATION
-#  include "handshake_auth.h"
+#include "handshake_auth.h"
 #endif
+#include "initPluginList.h"
+#include "landlock.h"
 #include "pluginStreamRedirect.hpp"
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
 #include "serverStartup.h"
 #include "udaLegacyServer.h"
-#include "initPluginList.h"
-#include "landlock.h"
 #include "writer.h"
 
 #ifdef SECURITYENABLED
-#  include <security/serverAuthentication.h>
+#include <security/serverAuthentication.h>
 #endif
 
 // The SECURITYENABLED path replaces handshakeClient() with authenticateClient(), which
 // never runs the bearer-token gate: with OIDC also enabled, UDA_SERVER_AUTHENTICATION=OIDC
 // would serve every client unchecked. Refuse the combination at build time.
 #if defined(SECURITYENABLED) && defined(OIDCAUTHENTICATION)
-#  error "SECURITYENABLED bypasses the OIDC bearer-token handshake; build with ENABLE_OIDC_AUTH=OFF or without SECURITYENABLED"
+#error                                                                                                                 \
+    "SECURITYENABLED bypasses the OIDC bearer-token handshake; build with ENABLE_OIDC_AUTH=OFF or without SECURITYENABLED"
 #endif
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-#  include <authentication/udaServerSSL.h>
+#include <authentication/udaServerSSL.h>
 #endif
+#include <csignal>
 #include <ctime>
+#include <pthread.h>
 
 #include <authentication/auth_session.h>
 #include <authentication/refusal_log.h>
 #include <authentication/tls_mode.h>
+
+namespace
+{
+
+// Exit status of a server process whose session was aborted by udaCancelAPI(),
+// distinct from a normal closedown (0). uda@.service lists it in SuccessExitStatus=
+// so that aborted instances are not reported as failed.
+constexpr int SERVER_SESSION_ABORTED_EXIT = 128 + SIGURG;
+
+// The server's original standard error, saved at start-up: during a plugin call fd 2 may point
+// at the plugin's redirect file, which is not where the abort message belongs.
+int abort_message_fd = -1;
+
+void abort_session(int)
+{
+    // Async-signal-safe throughout: no destructors, atexit handlers or stdio flushing.
+
+    static const char message[] = "UDA server: session aborted by client\n";
+    ssize_t ignored = write(abort_message_fd >= 0 ? abort_message_fd : STDERR_FILENO, message, sizeof(message) - 1);
+    (void)ignored;
+
+    // Also stop processes started by the plugin (e.g. popen of a dump tool), which
+    // otherwise run on after the server exits. Only when this server leads its own
+    // process group (see enable_session_abort), so nothing outside it is signalled.
+    if (getpgrp() == getpid()) {
+        struct sigaction ignore = {};
+        ignore.sa_handler = SIG_IGN;
+        sigemptyset(&ignore.sa_mask);
+        sigaction(SIGTERM, &ignore, nullptr);
+        kill(0, SIGTERM);
+    }
+    _exit(SERVER_SESSION_ABORTED_EXIT);
+}
+
+// A client aborts its session by sending one TCP urgent byte on the connection;
+// the kernel then raises SIGURG in the process that owns the socket. This server
+// is started per connection (xinetd, or systemd Accept=yes) with the client
+// socket on standard input. If that is not the case the session cannot be
+// aborted early, and the server stops when the client connection closes.
+void enable_session_abort()
+{
+    abort_message_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    struct sigaction action = {};
+    action.sa_handler = abort_session;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGURG, &action, nullptr) == -1) {
+        UDA_LOG(UDA_LOG_WARN, "Session abort disabled: sigaction(SIGURG) failed: %s\n", strerror(errno));
+        return;
+    }
+    if (fcntl(STDIN_FILENO, F_SETOWN, getpid()) == -1) {
+        UDA_LOG(UDA_LOG_WARN, "Session abort disabled: F_SETOWN on standard input failed: %s\n", strerror(errno));
+        return;
+    }
+    // Lead a process group of our own, so that an abort can stop child processes
+    // without signalling the launcher (xinetd/systemd start the server through a
+    // wrapper script that leads the session). Fails harmlessly if this process
+    // already leads a session, in which case it already leads its process group.
+    if (getpgrp() != getpid() && setpgid(0, 0) == -1) {
+        UDA_LOG(UDA_LOG_WARN, "Session abort will not stop child processes: setpgid failed: %s\n", strerror(errno));
+    }
+}
+
+// Holds SIGURG (the client's session abort) pending while the server is receiving a request
+// and, for a put, until its reply has been sent: an abort must not stop the server half-way
+// through reading a request or writing a file, nor before the client has been told the put
+// succeeded. Releasing it delivers any abort that arrived meanwhile.
+class SessionAbortDeferral
+{
+  public:
+    SessionAbortDeferral()
+    {
+        sigset_t urg;
+        sigemptyset(&urg);
+        sigaddset(&urg, SIGURG);
+        sigset_t old;
+        pthread_sigmask(SIG_BLOCK, &urg, &old);
+        active_ = sigismember(&old, SIGURG) != 1; // already blocked by someone else: leave it alone
+    }
+
+    ~SessionAbortDeferral() { release(); }
+
+    // Unblock SIGURG; a pending abort is delivered before this returns.
+    void release()
+    {
+        if (active_) {
+            active_ = false;
+            sigset_t urg;
+            sigemptyset(&urg);
+            sigaddset(&urg, SIGURG);
+            pthread_sigmask(SIG_UNBLOCK, &urg, nullptr);
+        }
+    }
+
+    SessionAbortDeferral(const SessionAbortDeferral&) = delete;
+    SessionAbortDeferral& operator=(const SessionAbortDeferral&) = delete;
+
+  private:
+    bool active_ = false;
+};
+
+} // namespace
 
 //--------------------------------------------------------------------------------------
 // static globals
@@ -72,13 +182,14 @@ static int protocol_version = 11;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
-static LOGMALLOCLIST* log_malloc_list = nullptr;                        // List of all Heap Allocations for Data: Freed after data is dispatched
+static LOGMALLOCLIST* log_malloc_list =
+    nullptr; // List of all Heap Allocations for Data: Freed after data is dispatched
 int malloc_source = UDA_MALLOC_SOURCE_NONE;
 
 // Total amount sent for the last data request
 
-static PLUGINLIST pluginList;                // List of all data reader plugins (internal and external shared libraries)
-ENVIRONMENT environment;                // Holds local environment variable values
+static PLUGINLIST pluginList; // List of all data reader plugins (internal and external shared libraries)
+ENVIRONMENT environment;      // Holds local environment variable values
 
 static SOCKETLIST socket_list;
 
@@ -100,7 +211,7 @@ static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_bloc
                          const unsigned int* total_datablock_size, int* server_timeout,
                          USERDEFINEDTYPELIST* user_defined_type_list,
                          const uda::authentication::PayloadType& auth_payload,
-                         const uda::authentication::AuthSession& auth_session);
+                         const uda::authentication::AuthSession& auth_session, SessionAbortDeferral& abort_deferral);
 
 static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
                         SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
@@ -110,10 +221,10 @@ static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_bloc
                         const uda::authentication::PayloadType& auth_payload,
                         const uda::authentication::AuthSession& auth_session);
 
-static int
-reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
-               METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-               unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list);
+static int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                          int trap1Err, METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list,
+                          XDR* server_input, XDR* server_output, unsigned int* total_datablock_size,
+                          USERDEFINEDTYPELIST* user_defined_type_list);
 
 static int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                              int server_tot_block_time, int server_timeout);
@@ -121,11 +232,10 @@ static int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_
 #ifdef SECURITYENABLED
 static int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block);
 #else
-static int
-handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
-                LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-                uda::authentication::PayloadType& auth_payload,
-                uda::authentication::AuthSession& auth_session);
+static int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
+                           LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
+                           uda::authentication::PayloadType& auth_payload,
+                           uda::authentication::AuthSession& auth_session);
 #endif
 
 //--------------------------------------------------------------------------------------
@@ -148,7 +258,7 @@ int udaServer(CLIENT_BLOCK client_block)
     initLogStructList(&log_struct_list);
 
     int server_tot_block_time = 0;
-    int server_timeout = TIMEOUT;        // user specified Server Lifetime
+    int server_timeout = TIMEOUT; // user specified Server Lifetime
 
     IoData io_data = {};
     io_data.server_tot_block_time = &server_tot_block_time;
@@ -165,7 +275,7 @@ int udaServer(CLIENT_BLOCK client_block)
     initUdaErrorStack();
     initServerBlock(&server_block, server_version);
     snprintf(server_block.DOI, STRING_LENGTH, "%s", server_uuid.c_str());
-    initActions(&actions_desc);        // There may be a Sequence of Actions to Apply
+    initActions(&actions_desc); // There may be a Sequence of Actions to Apply
     initActions(&actions_sig);
     initRequestBlock(&request_block);
 
@@ -178,6 +288,8 @@ int udaServer(CLIENT_BLOCK client_block)
     }
     XDR* server_input = streams.input();
     XDR* server_output = streams.output();
+
+    enable_session_abort();
 
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
@@ -194,9 +306,8 @@ int udaServer(CLIENT_BLOCK client_block)
     if (!err && !server_closedown) {
         int fatal = 0;
         doServerLoop(&request_block, &data_block_list, &client_block, &server_block, &metadata_block, &actions_desc,
-                     &actions_sig, &fatal, cache, &log_struct_list, server_input, server_output,
-                     &total_datablock_size, &server_tot_block_time, &server_timeout, auth_payload,
-                     auth_session);
+                     &actions_sig, &fatal, cache, &log_struct_list, server_input, server_output, &total_datablock_size,
+                     &server_tot_block_time, &server_timeout, auth_payload, auth_session);
     }
 
     streams.close();
@@ -208,10 +319,9 @@ int udaServer(CLIENT_BLOCK client_block)
     return err;
 }
 
-int
-reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block, int trap1Err,
-               METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-               unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
+int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                   int trap1Err, METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
+                   XDR* server_output, unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
 {
     //----------------------------------------------------------------------------
     // Gather Server Error State
@@ -230,8 +340,8 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
 
-    *total_datablock_size = countDataBlockListSize2(data_block_list, client_block, log_malloc_list,
-                                                    user_defined_type_list);
+    *total_datablock_size =
+        countDataBlockListSize2(data_block_list, client_block, log_malloc_list, user_defined_type_list);
 
     printServerBlock(*server_block);
 
@@ -279,8 +389,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         protocol_id = UDA_PROTOCOL_DATA_SYSTEM;
 
         if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->data_system, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
+                             &metadata_block->data_system, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data System Structure\n");
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 4 Error");
             return err;
@@ -292,8 +401,8 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         protocol_id = UDA_PROTOCOL_SYSTEM_CONFIG;
 
         if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->system_config, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
+                             &metadata_block->system_config, protocol_version, log_struct_list, 0, malloc_source)) !=
+            0) {
             UDA_LOG(UDA_LOG_DEBUG, "Problem Sending System Configuration Structure\n");
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 5 Error");
             return err;
@@ -305,8 +414,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         protocol_id = UDA_PROTOCOL_DATA_SOURCE;
 
         if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->data_source, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
+                             &metadata_block->data_source, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data Source Structure\n");
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 6 Error");
             return err;
@@ -318,8 +426,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         protocol_id = UDA_PROTOCOL_SIGNAL;
 
         if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->signal_rec, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
+                             &metadata_block->signal_rec, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Signal Structure\n");
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 7 Error");
             return err;
@@ -331,8 +438,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
         protocol_id = UDA_PROTOCOL_SIGNAL_DESC;
 
         if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                             &metadata_block->signal_desc, protocol_version, log_struct_list,
-                             0, malloc_source)) != 0) {
+                             &metadata_block->signal_desc, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Signal Description Structure\n");
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 8 Error");
             return err;
@@ -350,8 +456,8 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     legacyCapnpFallback(data_block_list, protocol_version);
 
     if ((err = protocol2(server_output, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, log_malloc_list,
-                         user_defined_type_list, data_block_list, protocol_version, log_struct_list,
-                         0, malloc_source)) != 0) {
+                         user_defined_type_list, data_block_list, protocol_version, log_struct_list, 0,
+                         malloc_source)) != 0) {
         UDA_LOG(UDA_LOG_DEBUG, "Problem Sending Data Structure\n");
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error");
         return err;
@@ -376,8 +482,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
     for (int i = 0; i < data_block_list->count; ++i) {
         DATA_BLOCK* data_block = &data_block_list->data[i];
 
-        if (data_block->data_type == UDA_TYPE_COMPOUND &&
-            data_block->opaque_type != UDA_OPAQUE_TYPE_UNKNOWN) {
+        if (data_block->data_type == UDA_TYPE_COMPOUND && data_block->opaque_type != UDA_OPAQUE_TYPE_UNKNOWN) {
             if (data_block->opaque_type == UDA_OPAQUE_TYPE_XML_DOCUMENT) {
                 protocol_id = UDA_PROTOCOL_META;
             } else {
@@ -392,8 +497,7 @@ reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLI
             UDA_LOG(UDA_LOG_DEBUG, "Sending Hierarchical Data Structure to Client\n");
 
             if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
-                                 data_block, protocol_version, log_struct_list, 0,
-                                 malloc_source)) != 0) {
+                                 data_block, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server Side Protocol Error (Opaque Structure Type)");
                 return err;
             }
@@ -409,9 +513,14 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                   METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
+<<<<<<< HEAD
                   int* server_timeout, USERDEFINEDTYPELIST* user_defined_type_list,
                   const uda::authentication::PayloadType& auth_payload,
                   const uda::authentication::AuthSession& auth_session)
+=======
+                  int* server_timeout, const uda::authentication::PayloadType& auth_payload,
+                  const uda::authentication::AuthSession& auth_session, SessionAbortDeferral& abort_deferral)
+>>>>>>> 148-request-break-2.10
 {
     UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #1 Loop\n");
 
@@ -433,6 +542,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     initClientBlock(client_block, 0, "");
 
     UDA_LOG(UDA_LOG_DEBUG, "Waiting to receive Client Block\n");
+
+    // An abort arriving while the request is being received waits until abort_deferral is released:
+    // right after receipt for a get, after the reply has been sent for a put (see doServerLoop).
 
     // Receive the Client Block, request block and putData block
 
@@ -468,28 +580,26 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     //
     // A client that is closing down is not refused: it is leaving anyway, the closedown
     // test below handles it, and replying would write to a socket it has already closed.
-    const bool client_closing =
-        client_block->timeout == 0 || (client_block->clientFlags & CLIENTFLAG_CLOSEDOWN);
+    const bool client_closing = client_block->timeout == 0 || (client_block->clientFlags & CLIENTFLAG_CLOSEDOWN);
     if (!client_closing && auth_session.expired(std::time(nullptr))) {
-        AUTH_LOG(UDA_LOG_INFO,
-            "Auth: bearer token for this session has expired; closing the connection\n");
+        AUTH_LOG(UDA_LOG_INFO, "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            auto rec = client_refusal(RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired,
-                UDA_AUTH_ERR_TOKEN_EXPIRED, "Session token expired mid-connection; connection closed",
-                client_block->version, client_block->uid);
+            auto rec = client_refusal(
+                RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired, UDA_AUTH_ERR_TOKEN_EXPIRED,
+                "Session token expired mid-connection; connection closed", client_block->version, client_block->uid);
             rec.token_error = "expired";
             record_refused_request(rec);
         }
         *server_closedown = 1;
         UDA_THROW_ERROR(UDA_AUTH_ERR_TOKEN_EXPIRED,
-            "The bearer token for this session has expired; reconnect with a new token");
+                        "The bearer token for this session has expired; reconnect with a new token");
     }
 
-    *server_timeout = client_block->timeout;         // User specified Server Lifetime
-    unsigned int private_flags = client_block->privateFlags;      // Server to Server flags
-    unsigned int clientFlags = client_block->clientFlags;        // Client set flags
-    int altRank = client_block->altRank;                // Rank of Alternative source
+    *server_timeout = client_block->timeout;                 // User specified Server Lifetime
+    unsigned int private_flags = client_block->privateFlags; // Server to Server flags
+    unsigned int clientFlags = client_block->clientFlags;    // Client set flags
+    int altRank = client_block->altRank;                     // Rank of Alternative source
 
     // Protocol Version: Lower of the client and server version numbers
     // This defines the set of elements within data structures passed between client and server
@@ -501,7 +611,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     }
 
     // The client request may originate from a server.
-    // Is the Originating server an externally facing server? If so then switch to this mode: preserve local access policy
+    // Is the Originating server an externally facing server? If so then switch to this mode: preserve local access
+    // policy
 
     if (!environment.external_user && (private_flags & PRIVATEFLAG_EXTERNAL)) {
         environment.external_user = 1;
@@ -530,7 +641,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         } else {
             err = 1;
         }
-        return err;                // Manage the Fatal Server State
+        return err; // Manage the Fatal Server State
     }
 
     // Test for an immediate CLOSEDOWN instruction
@@ -547,8 +658,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     //       Pass Back and Await Client Instruction
 
     if ((err = protocol2(server_input, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, nullptr, log_malloc_list,
-                         user_defined_type_list, request_block, protocol_version, log_struct_list,
-                         private_flags, malloc_source)) != 0) {
+                         user_defined_type_list, request_block, protocol_version, log_struct_list, private_flags,
+                         malloc_source)) != 0) {
         UDA_THROW_ERROR(err, "Protocol 1 Error (Receiving Client Request)");
     }
 
@@ -577,9 +688,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
      *
      * The name of the proxy reirection plugin is UDA by default but may be changed using the environment variable
      * UDA_PROXYPLUGINNAME
-    */
+     */
 
-# ifdef PROXYSERVER
+#ifdef PROXYSERVER
 
     // Name of the Proxy plugin
 
@@ -588,7 +699,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     char work[STRING_LENGTH];
 
-    if ((proxyName = getenv("UDA_PROXYPLUGINNAME")) == nullptr) proxyName = proxyNameDefault;
+    if ((proxyName = getenv("UDA_PROXYPLUGINNAME")) == nullptr)
+        proxyName = proxyNameDefault;
 
     // Check string length compatibility
 
@@ -608,7 +720,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     if (strncasecmp(request_block->source, work, strlen(work)) != 0) {
         // Not a recognised redirection so prepending is necessary
 
-        // Has a proxy host been specified in the server startup script? If not assume the plugin has a default host and port
+        // Has a proxy host been specified in the server startup script? If not assume the plugin has a default host and
+        // port
 
         if (environment.server_proxy[0] == '\0') {
             if (request_block->api_delim[0] != '\0') {
@@ -619,18 +732,20 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
             strcpy(request_block->source, work);
 
-        } else {                                                // UDA::host.port/source
+        } else { // UDA::host.port/source
 
             // Check the Server Version is Compatible with the Originating client version ?
 
             if (client_block->version < 6) {
-                UDA_THROW_ERROR(999, "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
+                UDA_THROW_ERROR(
+                    999,
+                    "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
             }
 
             // Test for Proxy calling itself indirectly => potential infinite loop
-            // The UDA Plugin strips out the host and port data from the source so the originating server details are never passed.
-            // Primitive test as the same IP address can be mapped to different names!
-            // Should pass on the number of redirections and cap the limit!
+            // The UDA Plugin strips out the host and port data from the source so the originating server details are
+            // never passed. Primitive test as the same IP address can be mapped to different names! Should pass on the
+            // number of redirections and cap the limit!
 
             if (environment.server_this[0] != '\0') {
                 if (request_block->api_delim[0] != '\0') {
@@ -640,7 +755,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                 }
 
                 if (strstr(request_block->source, work) != nullptr) {
-                    UDA_THROW_ERROR(999, "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
+                    UDA_THROW_ERROR(
+                        999,
+                        "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
                 }
             }
 
@@ -648,24 +765,29 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
             if (request_block->source[0] == '/') {
                 if (request_block->api_delim[0] != '\0')
-                    sprintf(work, "%s%s%s%s", proxyName, request_block->api_delim, environment.server_proxy, request_block->source);
+                    sprintf(work, "%s%s%s%s", proxyName, request_block->api_delim, environment.server_proxy,
+                            request_block->source);
                 else
-                    sprintf(work, "%s%s%s%s", proxyName, environment.api_delim, environment.server_proxy, request_block->source);
+                    sprintf(work, "%s%s%s%s", proxyName, environment.api_delim, environment.server_proxy,
+                            request_block->source);
             } else {
                 if (request_block->api_delim[0] != '\0')
-                    sprintf(work, "%s%s%s/%s", proxyName, request_block->api_delim, environment.server_proxy, request_block->source);
+                    sprintf(work, "%s%s%s/%s", proxyName, request_block->api_delim, environment.server_proxy,
+                            request_block->source);
                 else
-                    sprintf(work, "%s%s%s/%s", proxyName, environment.api_delim, environment.server_proxy, request_block->source);
+                    sprintf(work, "%s%s%s/%s", proxyName, environment.api_delim, environment.server_proxy,
+                            request_block->source);
             }
             strcpy(request_block->source, work);
         }
 
-        UDA_LOG(UDA_LOG_DEBUG, "PROXY Redirection to %s avoiding %s\n", environment.server_proxy, environment.server_this);
+        UDA_LOG(UDA_LOG_DEBUG, "PROXY Redirection to %s avoiding %s\n", environment.server_proxy,
+                environment.server_this);
         UDA_LOG(UDA_LOG_DEBUG, "plugin: %s\n", proxyName);
         UDA_LOG(UDA_LOG_DEBUG, "source: %s\n", request_block->source);
     }
 
-# else
+#else
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         REQUEST_DATA* request = &request_block->requests[i];
@@ -682,12 +804,14 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             // Check the Server Version is Compatible with the Originating client version ?
 
             if (client_block->version < 6) {
-                UDA_THROW_ERROR(999,
-                                "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
+                UDA_THROW_ERROR(
+                    999,
+                    "PROXY redirection: Originating Client Version not compatible with the PROXY server interface.");
             }
 
             // Test for Proxy calling itself indirectly => potential infinite loop
-            // The UDA Plugin strips out the host and port data from the source so the originating server details are never passed.
+            // The UDA Plugin strips out the host and port data from the source so the originating server details are
+            // never passed.
 
             if (request->api_delim[0] != '\0') {
                 work = fmt::format("UDA{}{}", request->api_delim, environment.server_this);
@@ -696,8 +820,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             }
 
             if (strstr(request->source, work.c_str()) != nullptr) {
-                UDA_THROW_ERROR(999,
-                                "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
+                UDA_THROW_ERROR(
+                    999, "PROXY redirection: The PROXY is calling itself - Recursive server calls are not advisable!");
             }
 
             // Check string length compatibility
@@ -721,13 +845,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             UDA_LOG(UDA_LOG_DEBUG, "source: %s\n", request->source);
         }
     }
-# endif
+#endif
 
     //----------------------------------------------------------------------
     // Write to the Access Log
 
-    udaAccessLog(TRUE, *client_block, *request_block, *server_block,
-                 *total_datablock_size);
+    udaAccessLog(TRUE, *client_block, *request_block, *server_block, *total_datablock_size);
 
     //----------------------------------------------------------------------
     // Initialise Data Structures
@@ -746,8 +869,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
         if (request->put) {
             if ((err = protocol2(server_input, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_RECEIVE, nullptr, log_malloc_list,
-                                 user_defined_type_list, &request->putDataBlockList, protocol_version,
-                                 log_struct_list, private_flags, malloc_source)) != 0) {
+                                 user_defined_type_list, &request->putDataBlockList, protocol_version, log_struct_list,
+                                 private_flags, malloc_source)) != 0) {
                 UDA_THROW_ERROR(err, "Protocol 1 Error (Receiving Client putDataBlockList)");
             }
 
@@ -762,6 +885,14 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     UDA_LOG(UDA_LOG_DEBUG, "****** Incoming tcp packet received without error. Accessing data.\n");
 
+    bool is_put = false;
+    for (int i = 0; i < request_block->num_requests; ++i) {
+        is_put = is_put || request_block->requests[i].put;
+    }
+    if (!is_put) {
+        abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
+    }
+
     //----------------------------------------------------------------------------------------------
     // Decode the API Arguments: determine appropriate data plug-in to use
     // Decide on Authentication procedure
@@ -769,8 +900,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
         if (protocol_version >= 6) {
-            if ((err = udaServerPlugin(request, &metadata_block->data_source, &metadata_block->signal_desc,
-                                       &pluginList, getServerEnvironment())) != 0) {
+            if ((err = udaServerPlugin(request, &metadata_block->data_source, &metadata_block->signal_desc, &pluginList,
+                                       getServerEnvironment())) != 0) {
                 return err;
             }
         } else {
@@ -803,8 +934,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          auth_payload);
 
-        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8, CLIENTFLAG_CACHE,
-                    log_struct_list, private_flags, malloc_source);
+        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
+                    CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
     }
 
     for (int i = 0; i < request_block->num_requests; ++i) {
@@ -822,7 +953,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     UDA_LOG(UDA_LOG_DEBUG, "File Name    : %s \n", data_source->filename);
     UDA_LOG(UDA_LOG_DEBUG, "Pulse Number : %d \n", data_source->exp_number);
     UDA_LOG(UDA_LOG_DEBUG, "Pass Number  : %d \n", data_source->pass);
-//    UDA_LOG(UDA_LOG_DEBUG, "Recursive #  : %d \n", depth);
+    //    UDA_LOG(UDA_LOG_DEBUG, "Recursive #  : %d \n", depth);
     printRequestBlock(*request_block);
     printDataSource(*data_source);
     printSignal(metadata_block->signal_rec);
@@ -832,7 +963,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     UDA_LOG(UDA_LOG_DEBUG,
             "======================== ******************** ==========================================\n");
 
-    if (err != 0) return err;
+    if (err != 0)
+        return err;
 
     //------------------------------------------------------------------------------------------------
     // Server-Side Data Processing
@@ -857,11 +989,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             data_block->data_type = UDA_TYPE_CHAR;
         }
 
-        if (data_block->data_n > 0 &&
-            (protocolVersionTypeTest(protocol_version, data_block->data_type) ||
-             protocolVersionTypeTest(protocol_version, data_block->error_type))) {
-            UDA_THROW_ERROR(999,
-                            "The Data has a type that cannot be passed to the Client: A newer client library version is required.");
+        if (data_block->data_n > 0 && (protocolVersionTypeTest(protocol_version, data_block->data_type) ||
+                                       protocolVersionTypeTest(protocol_version, data_block->error_type))) {
+            UDA_THROW_ERROR(
+                999,
+                "The Data has a type that cannot be passed to the Client: A newer client library version is required.");
         }
 
         if (data_block->rank > 0) {
@@ -870,8 +1002,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                 dim = data_block->dims[j];
                 if (protocolVersionTypeTest(protocol_version, dim.data_type) ||
                     protocolVersionTypeTest(protocol_version, dim.error_type)) {
-                    UDA_THROW_ERROR(999,
-                                    "A Coordinate Data has a numerical type that cannot be passed to the Client: A newer client library version is required.");
+                    UDA_THROW_ERROR(999, "A Coordinate Data has a numerical type that cannot be passed to the Client: "
+                                         "A newer client library version is required.");
                 }
             }
         }
@@ -907,18 +1039,24 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
 
         USERDEFINEDTYPELIST* types = nullptr;
         getInitialUserDefinedTypeList(&types);
-        std::unique_ptr<USERDEFINEDTYPELIST, decltype(&destroyRequestTypeList)>
-                request_types{types, destroyRequestTypeList};
+        std::unique_ptr<USERDEFINEDTYPELIST, decltype(&destroyRequestTypeList)> request_types{types,
+                                                                                              destroyRequestTypeList};
         printUserDefinedTypeList(*request_types);
 
         log_malloc_list = (LOGMALLOCLIST*)malloc(sizeof(LOGMALLOCLIST));
         initLogMallocList(log_malloc_list);
 
+        // Held while the request is received and, for a put, until the reply has been sent.
+        SessionAbortDeferral abort_deferral;
+
         int server_closedown = 0;
         err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
-                            total_datablock_size, server_timeout, request_types.get(), auth_payload,
-                            auth_session);
+<<<<<<< HEAD
+                            total_datablock_size, server_timeout, request_types.get(), auth_payload, auth_session);
+=======
+                            total_datablock_size, server_timeout, auth_payload, auth_session, abort_deferral);
+>>>>>>> 148-request-break-2.10
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
@@ -929,23 +1067,23 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
             // before closing, or the client sees only a dropped socket and reports
             // "No Data waiting at Socket", which explains nothing.
             if (err != 0) {
-                reportToClient(server_block, data_block_list, client_block, err, metadata_block,
-                               log_struct_list, server_input, server_output, total_datablock_size,
-                               request_types.get());
+                reportToClient(server_block, data_block_list, client_block, err, metadata_block, log_struct_list,
+                               server_input, server_output, total_datablock_size, request_types.get());
             }
             break;
         }
 
         UDA_LOG(UDA_LOG_DEBUG, "Handle Request Error: %d [%d]\n", err, *fatal);
 
-        err = reportToClient(server_block, data_block_list, client_block, err, metadata_block,
-                             log_struct_list, server_input, server_output, total_datablock_size, request_types.get());
+        err = reportToClient(server_block, data_block_list, client_block, err, metadata_block, log_struct_list,
+                             server_input, server_output, total_datablock_size, request_types.get());
+
+        abort_deferral.release(); // the reply is sent: a pending abort takes effect now
 
         UDA_LOG(UDA_LOG_DEBUG, "Data structures sent to client\n");
         UDA_LOG(UDA_LOG_DEBUG, "Report To Client Error: %d [%d]\n", err, *fatal);
 
-        udaAccessLog(FALSE, *client_block, *request_block, *server_block,
-                     *total_datablock_size);
+        udaAccessLog(FALSE, *client_block, *request_block, *server_block, *total_datablock_size);
 
         err = 0;
         next_protocol = UDA_PROTOCOL_SLEEP;
@@ -975,7 +1113,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         // Write the Error Log Record & Free Error Stack Heap
 
         UDA_LOG(UDA_LOG_DEBUG, "concatUdaError\n");
-        concatUdaError(&server_block->idamerrorstack);        // Update Server State with Error Stack
+        concatUdaError(&server_block->idamerrorstack); // Update Server State with Error Stack
 
         UDA_LOG(UDA_LOG_DEBUG, "closeUdaError\n");
         closeUdaError();
@@ -1059,14 +1197,14 @@ int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, 
 #ifdef SECURITYENABLED
 int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block)
 {
-    static int authenticationNeeded = 1;            // No data access until this is set TRUE
+    static int authenticationNeeded = 1; // No data access until this is set TRUE
 
     initClientBlock(client_block, 0, "");
 
     if (authenticationNeeded && protocolVersion >= UDA_SECURITY_VERSION) {
         // User or intermediate server Must Authenticate
-        // If the request is passed on through a chain of servers, user#2 authentication occurs within the external server.
-        // An authentication structure is passed back from the server to the client
+        // If the request is passed on through a chain of servers, user#2 authentication occurs within the external
+        // server. An authentication structure is passed back from the server to the client
 
         // Receive the client_block
         // Test data validity of certificate
@@ -1091,10 +1229,9 @@ int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block)
         }
 
         // Receive the client_block
-        // Decrypt token B with the server private key                => Proof Client has valid private key == client authenticated
-        // Test token B identical to that sent in step 4
-        // Generate a new token B and encrypt with the client public key    => maintain mutual authentication
-        // Send the server_block
+        // Decrypt token B with the server private key                => Proof Client has valid private key == client
+        // authenticated Test token B identical to that sent in step 4 Generate a new token B and encrypt with the
+        // client public key    => maintain mutual authentication Send the server_block
 
         if ((err = serverAuthentication(client_block, server_block, SERVER_VERIFY_TOKEN)) != 0) {
             UDA_THROW_ERROR(err, "Client or Server Authentication Failed #7");
@@ -1109,8 +1246,7 @@ int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block)
 
 int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
                     LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
-                    uda::authentication::PayloadType& auth_payload,
-                    uda::authentication::AuthSession& auth_session)
+                    uda::authentication::PayloadType& auth_payload, uda::authentication::AuthSession& auth_session)
 {
     // Exchange version details - once only
 
@@ -1128,11 +1264,10 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 5 Error (Client Block)");
     } else {
 
-        int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK;        // Recieve Client Block
+        int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK; // Recieve Client Block
 
-        if ((err = protocol2(server_input, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, nullptr,
-                             client_block, protocol_version, log_struct_list, 0,
-                             malloc_source)) != 0) {
+        if ((err = protocol2(server_input, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, nullptr, client_block,
+                             protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
             if (!serverReceivedAnyBytes()) {
@@ -1142,8 +1277,8 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                 UDA_LOG(UDA_LOG_DEBUG, "client closed the connection without sending a client block\n");
             } else {
                 using namespace uda::authentication;
-                auto rec = client_refusal(RefusalStage::ClientBlock, RefusalReason::ClientBlockMalformed,
-                    err, "CLIENT_BLOCK XDR decode failure (Protocol 10)", client_block->version);
+                auto rec = client_refusal(RefusalStage::ClientBlock, RefusalReason::ClientBlockMalformed, err,
+                                          "CLIENT_BLOCK XDR decode failure (Protocol 10)", client_block->version);
                 rec.decode_error = "Protocol 10 Error";
                 record_refused_request(rec);
             }
@@ -1162,7 +1297,8 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         }
     }
 
-    if (err != 0) return err;
+    if (err != 0)
+        return err;
 
     int auth_err = 0; // non-zero: the client is refused with this code once it has been told why
 
@@ -1182,11 +1318,10 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             const long remaining = auth_session.seconds_remaining(std::time(nullptr));
             if (remaining >= 0) {
                 AUTH_LOG(UDA_LOG_INFO,
-                    "Auth: session authenticated; token expires in %lds, connection will close then\n",
-                    remaining);
+                         "Auth: session authenticated; token expires in %lds, connection will close then\n", remaining);
             } else {
                 AUTH_LOG(UDA_LOG_INFO,
-                    "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
+                         "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
             }
         }
         // Free the XDR-decoded payload regardless of auth outcome. From here the token has
@@ -1205,9 +1340,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
         char msg[512];
         snprintf(msg, sizeof(msg),
-            "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
-            "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
-            auth_env);
+                 "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+                 "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
+                 auth_env);
         UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
         auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
         UDA_ADD_ERROR(auth_err, msg);
@@ -1222,8 +1357,8 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     int protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
 
-    if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, nullptr,
-                         server_block, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
+    if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, nullptr, server_block,
+                         protocol_version, log_struct_list, 0, malloc_source)) != 0) {
         UDA_THROW_ERROR(err, "Protocol 11 Error (Server Block #1)");
     }
 
@@ -1245,8 +1380,8 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     if (client_block->version <= legacy_server_version) {
         UDA_LOG(UDA_LOG_DEBUG, "Diverting to the Legacy Server\n");
         UDA_LOG(UDA_LOG_DEBUG, "Client protocol %d\n", client_block->version);
-        return legacyServer(*client_block, &pluginList, log_malloc_list, nullptr, &socket_list,
-                            protocol_version, server_input, server_output, 0, malloc_source);
+        return legacyServer(*client_block, &pluginList, log_malloc_list, nullptr, &socket_list, protocol_version,
+                            server_input, server_output, 0, malloc_source);
     }
 
     return err;
@@ -1340,9 +1475,9 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
     // intelligible error message.
     if (getServerTlsMode() != TlsMode::Off) {
         const char* var = tlsModeSourceVar("UDA_SERVER_TLS_MODE", "UDA_SERVER_SSL_AUTHENTICATE");
-        const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
-            + " but this UDA server was built without SSLAUTHENTICATION. Rebuild with "
-              "SSLAUTHENTICATION enabled or set UDA_SERVER_TLS_MODE=off.";
+        const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var) +
+                                " but this UDA server was built without SSLAUTHENTICATION. Rebuild with "
+                                "SSLAUTHENTICATION enabled or set UDA_SERVER_TLS_MODE=off.";
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg.c_str());
         UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
         return UDA_TLS_ERR_CONFIG_INVALID;

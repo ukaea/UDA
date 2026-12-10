@@ -29,6 +29,7 @@ extern "C" {
 #define SERVER_SIDE_ERROR               (-14001)
 #define DATA_BLOCK_RECEIPT_ERROR        (-15000)
 #define ERROR_CONDITION_UNKNOWN         (-16000)
+#define UDA_REQUEST_CANCELLED           (-19000)    // The session was aborted by udaCancelAPI()
 
 #define NO_EXP_NUMBER_SPECIFIED         (-18005)
 
