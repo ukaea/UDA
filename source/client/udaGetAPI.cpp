@@ -38,6 +38,7 @@
 
 namespace {
 
+#ifndef _WIN32
 // Child of fork() shares the parent's connection: stop cancel (and a SIGINT handler inherited from a
 // request in progress in the parent) from acting on it. Async-signal-safe.
 void reset_cancel_after_fork()
@@ -45,6 +46,7 @@ void reset_cancel_after_fork()
     forgetConnectionAfterFork();
     uda::client::resetInterruptCancelAfterFork();
 }
+#endif
 
 // Cancellation is only effective while a get is in progress (see setGetScopeActive).
 struct GetScope {

@@ -27,7 +27,7 @@
 #ifndef _WIN32
 #  include <sys/select.h>
 #else
-#  include <winsock.h>
+#  include <winsock2.h>
 #endif
 
 constexpr int MinBlockTime = 1000;

@@ -37,8 +37,10 @@ public:
     InterruptCancelScope(const InterruptCancelScope&) = delete;
     InterruptCancelScope& operator=(const InterruptCancelScope&) = delete;
 
+#ifndef FATCLIENT
 private:
-    [[maybe_unused]] bool installed_ = false; // unused in FATCLIENT builds
+    bool installed_ = false;
+#endif
 };
 
 } // namespace client
