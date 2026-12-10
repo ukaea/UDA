@@ -370,7 +370,7 @@ void setIdamPrivateFlag(unsigned int flag)
 void resetIdamPrivateFlag(unsigned int flag)
 {
     unsigned int* private_flags = udaPrivateFlags();
-    *private_flags &= !flag;
+    *private_flags &= ~flag;
 }
 
 //--------------------------------------------------------------
@@ -399,7 +399,7 @@ void udaSetClientFlag(unsigned int flag)
 void udaResetClientFlag(unsigned int flag)
 {
     CLIENT_FLAGS* client_flags = udaClientFlags();
-    client_flags->flags &= !flag;
+    client_flags->flags &= ~flag;
 }
 
 //--------------------------------------------------------------
@@ -553,15 +553,15 @@ void udaResetProperty(const char* property)
     } else {
         if (STR_IEQUALS(property, "verbose")) udaSetLogLevel(UDA_LOG_NONE);
         if (STR_IEQUALS(property, "debug")) udaSetLogLevel(UDA_LOG_NONE);
-        if (STR_IEQUALS(property, "altData")) client_flags->flags &= !CLIENTFLAG_ALTDATA;
+        if (STR_IEQUALS(property, "altData")) client_flags->flags &= ~CLIENTFLAG_ALTDATA;
         if (STR_IEQUALS(property, "altRank")) client_flags->alt_rank = 0;
-        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= !CLIENTFLAG_REUSELASTHANDLE;
+        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= ~CLIENTFLAG_REUSELASTHANDLE;
         if (STR_IEQUALS(property, "freeAndReuseLastHandle")) {
-            client_flags->flags &= !CLIENTFLAG_FREEREUSELASTHANDLE;
+            client_flags->flags &= ~CLIENTFLAG_FREEREUSELASTHANDLE;
         }
-        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= !CLIENTFLAG_FILECACHE;
-        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= !CLIENTFLAG_DB_ONLY;
-        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= !CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= ~CLIENTFLAG_FILECACHE;
+        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= ~CLIENTFLAG_DB_ONLY;
+        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= ~CLIENTFLAG_IDLE_TIMEOUT;
     }
 }
 

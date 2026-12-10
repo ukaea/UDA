@@ -852,9 +852,9 @@ void uda::client::Client::set_flag(unsigned int flag, bool private_flag)
 void uda::client::Client::reset_flag(unsigned int flag, bool private_flag)
 {
     if (private_flag) {
-        private_flags_ &= !flag;
+        private_flags_ &= ~flag;
     } else {
-        client_flags_.flags &= !flag;
+        client_flags_.flags &= ~flag;
     }
 }
 
@@ -963,13 +963,13 @@ void uda::client::Client::reset_property(const char* property)
     } else {
         if (STR_IEQUALS(property, "verbose")) udaSetLogLevel(UDA_LOG_NONE);
         if (STR_IEQUALS(property, "debug")) udaSetLogLevel(UDA_LOG_NONE);
-        if (STR_IEQUALS(property, "altData")) client_flags_.flags &= !CLIENTFLAG_ALTDATA;
+        if (STR_IEQUALS(property, "altData")) client_flags_.flags &= ~CLIENTFLAG_ALTDATA;
         if (STR_IEQUALS(property, "altRank")) client_flags_.alt_rank = 0;
-        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags_.flags &= !CLIENTFLAG_REUSELASTHANDLE;
+        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags_.flags &= ~CLIENTFLAG_REUSELASTHANDLE;
         if (STR_IEQUALS(property, "freeAndReuseLastHandle")) {
-            client_flags_.flags &= !CLIENTFLAG_FREEREUSELASTHANDLE;
+            client_flags_.flags &= ~CLIENTFLAG_FREEREUSELASTHANDLE;
         }
-        if (STR_IEQUALS(property, "fileCache")) client_flags_.flags &= !CLIENTFLAG_FILECACHE;
+        if (STR_IEQUALS(property, "fileCache")) client_flags_.flags &= ~CLIENTFLAG_FILECACHE;
     }
 }
 

@@ -25,8 +25,8 @@ _properties = {
     "timeout": ("TIMEOUT", True),
     "verbose": ("VERBOSE", False),
     "debug": ("DEBUG", False),
-    "altdata": ("ALT_DATA", True),
-    "altrank": ("ALT_RANK", False),
+    "altdata": ("ALT_DATA", False),
+    "altrank": ("ALT_RANK", True),
     "reuselasthandle": ("REUSE_LAST_HANDLE", False),
     "freeandreuselasthandle": ("FREE_AND_REUSE_LAST_HANDLE", False),
     "filecache": ("FILE_CACHE", False),
@@ -41,22 +41,29 @@ else:
 
 
 def set_property(prop_name, value):
-    if prop_name.lower() not in _properties:
+    name = prop_name.lower()
+    if name not in _properties:
         raise ValueError('invalid property ' + prop_name)
-    if _properties[prop_name][1]:
-        prop_string = prop_name + '=' + str(value)
-        uda.udaSetProperty(prop_string.encode())
+    if _properties[name][1]:
+        if value is None or value is False:
+            # C ignores 'name=False'; reset is how a value property is cleared.
+            # (udaResetProperty has no 'timeout' handler, so for timeout this is a no-op.)
+            uda.udaResetProperty(name.encode())
+        else:
+            prop_string = name + '=' + str(int(value))
+            uda.udaSetProperty(prop_string.encode())
     elif value:
-        uda.udaSetProperty(prop_name.encode())
+        uda.udaSetProperty(name.encode())
     else:
-        uda.udaResetProperty(prop_name.encode())
+        uda.udaResetProperty(name.encode())
 
 
 def get_property(prop_name):
-    if prop_name.lower() not in _properties:
+    name = prop_name.lower()
+    if name not in _properties:
         raise ValueError('invalid property ' + prop_name)
-    prop = uda.udaGetProperty(prop_name.encode())
-    if _properties[prop_name][1]:
+    prop = uda.udaGetProperty(name.encode())
+    if _properties[name][1]:
         return prop
     else:
         return bool(prop)
