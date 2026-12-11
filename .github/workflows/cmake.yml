@@ -24,6 +24,8 @@ concurrency:
 jobs:
   build:
     strategy:
+      # one flaky job (e.g. a network failure) must not cancel the others
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         ssl: [ON, OFF]
@@ -39,6 +41,10 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    env:
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+
     defaults:
       run:
         shell: bash
@@ -48,12 +54,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-
-      - uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
       - name: Install linux dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -113,21 +113,35 @@ jobs:
           ninja
           capnp
 
+      # vcpkg's built-in "files" binary cache (the x-gha backend has been removed from vcpkg).
+      # Prebuilt packages are stored in VCPKG_CACHE_DIR, which is persisted with actions/cache.
+      # The key changes with this workflow (which holds the package list); restore-keys then
+      # restore the previous cache so that only the changed packages are rebuilt.
+      - name: Create vcpkg binary cache directory
+        if: matrix.os == 'windows-latest'
+        run: mkdir -p "$VCPKG_CACHE_DIR"
+
       - name: Cache windows packages
         if: matrix.os == 'windows-latest'
-        id: cache-vcpkg
-        uses: actions/cache@v6
-        env:
-          cache-name: cache-vcpkg-packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
-          path: C:/vcpkg
-          # The package list lives in this workflow, so a change to it refreshes the cache.
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('.github/workflows/cmake.yml') }}
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          restore-keys: |
+            vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-
+            vcpkg-files-x64-mingw-static-
+
+      # Anything in the cache dir newer than this marker was built by this run.
+      - name: Mark vcpkg cache restore point
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: touch "$RUNNER_TEMP/vcpkg-cache-marker"
 
       - name: Install windows dependencies
         if: matrix.os == 'windows-latest'
         run: >
-          vcpkg install --triplet x64-mingw-static --binarysource="clear;x-gha,readwrite"
+          vcpkg install --triplet x64-mingw-static
           libxml2
           capnproto
           boost-program-options
@@ -140,6 +154,25 @@ jobs:
           liblzma
           curl[openssl]
           zlib
+
+      - name: Check for new vcpkg packages
+        id: vcpkg-changed
+        if: always() && matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          if [ -n "$(find "$VCPKG_CACHE_DIR" -type f -newer "$RUNNER_TEMP/vcpkg-cache-marker" | head -n 1)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Cache keys are immutable, so each run saves under a unique key (restore-keys find the
+      # newest). Save only if this run built something, and even when the job failed, so
+      # packages built before a failure (e.g. a download 504) are kept for the rerun.
+      - name: Save vcpkg packages
+        if: always() && matrix.os == 'windows-latest' && steps.vcpkg-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
 
       - name: Configure CMake (linux, macos)
         if: matrix.os != 'windows-latest'
