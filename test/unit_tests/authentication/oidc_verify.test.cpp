@@ -3,8 +3,10 @@
 // Tests call authenticate(token, cfg, fetcher) directly — no network, no cURL.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -172,6 +174,7 @@ struct TokenBuilder {
     std::string sign_alg  = "RS256"; // "RS256", "RS384", or "RS512"
     bool        omit_exp  = false;   // true: sign a token with no exp claim
     double      extra_exp = 0;       // when omit_exp and non-zero: set this raw numeric exp
+    std::vector<std::pair<std::string, nlohmann::json>> raw_claims; // set last, replacing any claim of that name
 
     std::string build(const RsaTestKey& k) const
     {
@@ -190,6 +193,10 @@ struct TokenBuilder {
             creator.set_expires_at(exp);
         } else if (extra_exp != 0) {
             creator.set_payload_claim("exp", jwt::claim(nlohmann::json(extra_exp)));
+        }
+
+        for (const auto& [name, value] : raw_claims) {
+            creator.set_payload_claim(name, jwt::claim(value));
         }
 
         if (!kid.empty()) {
@@ -343,6 +350,91 @@ TEST_CASE("authenticate rejects a token whose exp is absurdly far in the future"
 
     const OidcConfig cfg = make_cfg();
     REQUIRE_THROWS_AS( authenticate(token, cfg, fetch), AuthError );
+}
+
+TEST_CASE("a date claim too large to convert is refused, not overflowed", "[oidc_verify][exp]")
+{
+    // jwt-cpp scales exp/nbf/iat to clock ticks in 64-bit integers; these used to overflow (UB, found by UBSan).
+    const auto& k = test_key();
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+    OidcConfig cfg = make_cfg();
+
+    const std::string name = GENERATE(as<std::string>{}, "exp", "nbf", "iat");
+    const nlohmann::json value = GENERATE(
+        nlohmann::json(INT64_MAX), nlohmann::json(INT64_MIN), nlohmann::json(1e300), nlohmann::json(-1e300),
+        nlohmann::json(UINT64_MAX), nlohmann::json(-9223372036854775807LL / 2));
+    CAPTURE(name, value.dump());
+
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back(name, value);
+    const std::string token = tb.build(k);
+    try {
+        authenticate(token, cfg, fetch);
+        FAIL("token accepted");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::TokenInvalid );
+    }
+
+    cfg.allow_no_exp = true; // must not make the range check optional
+    try {
+        authenticate(token, cfg, fetch);
+        FAIL("token accepted with allow_no_exp");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::TokenInvalid );
+    }
+}
+
+TEST_CASE("early and zero nbf and iat are accepted on an otherwise valid token", "[oidc_verify][exp]")
+{
+    const auto& k = test_key();
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+    const OidcConfig cfg = make_cfg();
+
+    TokenBuilder tb;
+    tb.exp_secs = 3600;
+    tb.raw_claims.emplace_back("nbf", -1);
+    tb.raw_claims.emplace_back("iat", 0);
+    REQUIRE_NOTHROW( authenticate(tb.build(k), cfg, fetch) );
+}
+
+TEST_CASE("the date range bound is 9e9 seconds, inclusive", "[oidc_verify][exp]")
+{
+    const auto& k = test_key();
+    const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+    const OidcConfig cfg = make_cfg();
+    const std::string name = GENERATE(as<std::string>{}, "exp", "nbf", "iat");
+    CAPTURE(name);
+
+    const auto outcome = [&](double value) -> std::pair<bool, std::string> {
+        TokenBuilder tb;
+        tb.raw_claims.emplace_back(name, nlohmann::json(value));
+        try {
+            authenticate(tb.build(k), cfg, fetch);
+            return {true, ""};
+        } catch (const AuthError& e) {
+            return {false, e.what()};
+        }
+    };
+    const auto range_refusal = [](const std::string& what) {
+        return what.find("outside the range") != std::string::npos;
+    };
+
+    SECTION("just past the bound is refused by the range check, in both directions") {
+        for (const double v : {9.0e9 + 1, -9.0e9 - 1}) {
+            CAPTURE(v);
+            const auto [ok, what] = outcome(v);
+            REQUIRE_FALSE( ok );
+            REQUIRE( range_refusal(what) );
+        }
+    }
+    SECTION("exactly at and just inside the bound passes the range check") {
+        for (const double v : {9.0e9, 9.0e9 - 1, -9.0e9, -9.0e9 + 1}) {
+            CAPTURE(v);
+            const auto [ok, what] = outcome(v);
+            // May still fail for other reasons (nbf/iat in the future, exp in the past), never as out of range.
+            REQUIRE_FALSE( range_refusal(what) );
+        }
+    }
 }
 
 TEST_CASE("a token with exp is accepted whatever allow_no_exp says", "[oidc_verify][exp]")

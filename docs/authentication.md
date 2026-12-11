@@ -399,7 +399,7 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
 | 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, wrong issuer, no `jwks_uri`) |
 | 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material) |
-| 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, or no usable `exp` claim (unless `allow_no_exp` is set) |
+| 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, no usable `exp` claim (unless `allow_no_exp` is set), or an `exp`, `nbf` or `iat` more than 9e9 seconds from the epoch (year 2255) |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
 | 707 | `TOKEN_BAD_ISSUER` | `iss` does not match the configured issuer, or names no configured provider |
