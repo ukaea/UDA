@@ -116,15 +116,27 @@ jobs:
         with:
           release: R2023a
 
-      # Python runs out of process, but the host still resolves libstdc++ from MATLAB's own
-      # sys/os/glnxa64 directory, which is older than the one the extension was built against:
-      # importing cpyuda failed with "version `GLIBCXX_3.4.29' not found" (R2023a, pycli).
-      # Preload the system libstdc++ for this step only.
+      # Observed on R2023a: the out-of-process Python host (pycli) loads libstdc++ from MATLAB's own
+      # sys/os/glnxa64 directory, which lacks GLIBCXX_3.4.29, so importing cpyuda fails. Setting
+      # LD_PRELOAD for the test step did not help: pycli does not inherit it. The usual workaround is
+      # to move MATLAB's libstdc++.so.6 aside, so the loader falls back to the system library.
+      - name: Use the system libstdc++ in MATLAB
+        run: |
+          matlab_bin="$(command -v matlab)" || { echo "matlab is not on PATH" >&2; exit 1; }
+          matlab_root="$(dirname "$(dirname "$(readlink -f "$matlab_bin")")")"
+          lib="$matlab_root/sys/os/glnxa64/libstdc++.so.6"
+          if [ ! -e "$lib" ] && [ ! -L "$lib" ]; then
+            echo "Expected MATLAB's libstdc++ at $lib" >&2
+            exit 1
+          fi
+          mv "$lib" "$lib.bak" 2>/dev/null || sudo mv "$lib" "$lib.bak"
+          test ! -e "$lib"
+          echo "Moved aside $lib"
+
       - name: Run the server-independent MATLAB tests
         uses: matlab-actions/run-command@v3
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/uda_install/lib
-          LD_PRELOAD: /usr/lib/x86_64-linux-gnu/libstdc++.so.6
         with:
           command: >-
             pyenv(Version=getenv("PYUDA_PYTHON"), ExecutionMode="OutOfProcess");
