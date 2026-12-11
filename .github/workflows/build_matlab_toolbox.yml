@@ -1,0 +1,135 @@
+name: Build MATLAB toolbox
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'source/wrappers/matlab/**'
+      - 'source/wrappers/python/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build_matlab_toolbox.yml'
+  push:
+    branches: [develop]
+    tags: ['[0-9]*', 'v[0-9]*']
+    paths:
+      - 'source/wrappers/matlab/**'
+      - 'source/wrappers/python/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build_matlab_toolbox.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_toolbox:
+    # A toolbox is only built once the MATLAB tests pass.
+    needs: test_core
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: R2023a
+
+      - name: Package the core toolbox
+        uses: matlab-actions/run-command@v3
+        with:
+          command: >-
+            addpath("source/wrappers/matlab");
+            artifact = build_toolbox(fullfile(pwd, "dist"));
+            assert(isfile(artifact), "Expected toolbox at %s", artifact);
+
+      - name: Upload the toolbox
+        uses: actions/upload-artifact@v7
+        with:
+          name: matpyuda-toolbox
+          path: dist/matpyuda-*.mltbx
+          if-no-files-found: error
+
+  # Builds a client-only pyuda wheel, installs it into a Python 3.10 virtual
+  # environment and runs the server-independent MATLAB suite against it. R2023a
+  # supports Python 3.8 to 3.10 through pyenv, so 3.10 is the newest it accepts.
+  # This job has not run yet: it first runs when this workflow is pushed.
+  test_core:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: >
+          sudo apt update && sudo apt install -y
+          build-essential
+          cmake
+          ninja-build
+          pkg-config
+          libboost-dev
+          libboost-program-options-dev
+          libtirpc-dev
+          libxml2-dev
+          liblzma-dev
+          libspdlog-dev
+          libcurl4-openssl-dev
+          libssl-dev
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+
+      # SSL authentication is off to keep this build small; pyuda still links
+      # the system ssl and crypto libraries.
+      - name: Build and install the client-only UDA
+        run: |
+          cmake -G Ninja -B build \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSSLAUTHENTICATION=OFF \
+            -DCLIENT_ONLY=ON \
+            -DENABLE_CAPNP=OFF \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/uda_install"
+          cmake --build build
+          cmake --install build
+
+      - name: Install pyuda into a Python 3.10 virtual environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          . "$RUNNER_TEMP/venv/bin/activate"
+          pip install --upgrade pip
+          pip install wheel Cython numpy six
+          pip install "$GITHUB_WORKSPACE/uda_install/python_installer"
+          python -c 'import sys, pyuda.matlab; print(sys.version); print(pyuda.matlab.__file__)'
+          echo "PYUDA_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: R2023a
+
+      # Python runs out of process, so MATLAB's bundled libraries should not
+      # clash with the system ones that the UDA client loads. If the first run
+      # fails with "GLIBCXX not found" (MATLAB's bundled libstdc++ is older than
+      # the system one), add LD_PRELOAD: /usr/lib/x86_64-linux-gnu/libstdc++.so.6
+      # to this step's env. Do not preload pre-emptively.
+      - name: Run the server-independent MATLAB tests
+        uses: matlab-actions/run-command@v3
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/uda_install/lib
+        with:
+          command: >-
+            pyenv(Version=getenv("PYUDA_PYTHON"), ExecutionMode="OutOfProcess");
+            disp(pyenv);
+            addpath("source/wrappers/matlab/matlab");
+            results = runtests("source/wrappers/matlab/tests/test_core.m");
+            disp(table(results));
+            assertSuccess(results);
