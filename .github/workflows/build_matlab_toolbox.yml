@@ -116,15 +116,15 @@ jobs:
         with:
           release: R2023a
 
-      # Python runs out of process, so MATLAB's bundled libraries should not
-      # clash with the system ones that the UDA client loads. If the first run
-      # fails with "GLIBCXX not found" (MATLAB's bundled libstdc++ is older than
-      # the system one), add LD_PRELOAD: /usr/lib/x86_64-linux-gnu/libstdc++.so.6
-      # to this step's env. Do not preload pre-emptively.
+      # Python runs out of process, but the host still resolves libstdc++ from MATLAB's own
+      # sys/os/glnxa64 directory, which is older than the one the extension was built against:
+      # importing cpyuda failed with "version `GLIBCXX_3.4.29' not found" (R2023a, pycli).
+      # Preload the system libstdc++ for this step only.
       - name: Run the server-independent MATLAB tests
         uses: matlab-actions/run-command@v3
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/uda_install/lib
+          LD_PRELOAD: /usr/lib/x86_64-linux-gnu/libstdc++.so.6
         with:
           command: >-
             pyenv(Version=getenv("PYUDA_PYTHON"), ExecutionMode="OutOfProcess");
