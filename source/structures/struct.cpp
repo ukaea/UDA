@@ -1060,6 +1060,19 @@ void* findStructHeap(int id, char** type, LOGSTRUCTLIST* log_struct_list)
 }
 
 
+// Copy of a type definition's image: a type with no image (count 0, null pointer) has none in the copy either, which
+// also keeps a null pointer out of memcpy (undefined behaviour, whatever the count)
+static void copyImage(USERDEFINEDTYPE* anew, const USERDEFINEDTYPE* old)
+{
+    anew->image = nullptr;
+    anew->imagecount = 0;
+    if (old->imagecount > 0 && old->image != nullptr) {
+        anew->image = (char*)malloc(old->imagecount * sizeof(char));    // Copy pointer type (prevents double free)
+        memcpy(anew->image, old->image, old->imagecount);
+        anew->imagecount = old->imagecount;
+    }
+}
+
 /** Copy a User Defined Structure Definition.
 *
 * @param old The type definition to be copied.
@@ -1071,8 +1084,7 @@ void copyUserDefinedType(USERDEFINEDTYPE* old, USERDEFINEDTYPE* anew)
     USERDEFINEDTYPE udt;
     initUserDefinedType(&udt);
     udt = *old;
-    udt.image = (char*)malloc((old->imagecount) * sizeof(char));
-    memcpy(udt.image, old->image, old->imagecount);
+    copyImage(&udt, old);
     udt.compoundfield = (COMPOUNDFIELD*)malloc((old->fieldcount) * sizeof(COMPOUNDFIELD));
     for (int i = 0; i < old->fieldcount; i++) {
         initCompoundField(&udt.compoundfield[i]);
@@ -1104,8 +1116,7 @@ void copyUserDefinedTypeList(USERDEFINEDTYPELIST** anew, const USERDEFINEDTYPELI
         USERDEFINEDTYPE usertypeNew;
         initUserDefinedType(&usertypeNew);
         usertypeNew = usertypeOld;
-        usertypeNew.image = (char*)malloc(usertypeOld.imagecount * sizeof(char));     // Copy pointer type (prevents double free)
-        memcpy (usertypeNew.image, usertypeOld.image, usertypeOld.imagecount);
+        copyImage(&usertypeNew, &usertypeOld);
 
         usertypeNew.compoundfield = (COMPOUNDFIELD*)malloc(usertypeOld.fieldcount * sizeof(COMPOUNDFIELD));
 

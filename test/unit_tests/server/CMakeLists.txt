@@ -20,3 +20,9 @@ foreach( CASE rank1_stride3 rank1_stride3_errors rank1_stride_exact rank1_negati
               range_checks empty_slice rank3_rejected value_rank1 value_rank2 value_nearest value_errors value_unsigned value_float value_compressed )
   add_test( NAME ServerSubset_${CASE} COMMAND test_server_subset "[${CASE}]" )
 endforeach()
+
+# copyUserDefinedType(List) with a type that has no image (count 0, null pointer)
+add_executable( test_copy_user_defined_type copy_user_defined_type.test.cpp )
+target_include_directories( test_copy_user_defined_type PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_copy_user_defined_type PRIVATE server-static client-static Catch2::Catch2WithMain )
+add_test( NAME TestCopyUserDefinedType COMMAND test_copy_user_defined_type )
