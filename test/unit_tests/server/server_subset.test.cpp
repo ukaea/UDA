@@ -18,6 +18,7 @@
 
 #include <clientserver/initStructs.h>
 #include <clientserver/parseXML.h>
+#include <clientserver/errorLog.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
 #include <server/serverSubsetData.h>
@@ -33,7 +34,8 @@ __attribute__((weak)) int findPluginRequestByFormat(const char*, const PLUGINLIS
 #endif
 
 // Not declared in the header: the rotateRZ path reaches it with rank > 2, which serverSubsetData() itself rejects.
-int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST* logmalloclist);
+int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block,
+                             LOGMALLOCLIST* logmalloclist);
 
 namespace {
 
@@ -409,7 +411,8 @@ TEST_CASE("rank-3 subset is rejected", "[rank3_rejected]")
     auto a = make_action(make_subset(2, 1, 3, 1));
     CHECK(serverSubsetData(&db, a, nullptr) != 0);
     // Directly, so the check in process_subset_operation itself is exercised before any allocation
-    CHECK(process_subset_operation(0, a.subset, &db, nullptr) != 0);
+    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    CHECK(process_subset_operation(&diag, 0, a.subset, &db, nullptr) != 0);
     CHECK(db.data_n == 24);
     CHECK(db.dims[2].dim_n == 4);
 }

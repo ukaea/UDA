@@ -76,5 +76,17 @@ function( uda_install_pkgconfig )
   _uda_pkgconfig( uda-cpp         uda_cpp-static       "${_REQUIRES_PRIVATE}"                   "${_LIBS_PRIVATE}" )
   _uda_pkgconfig( uda-fat-client  fatclient-static     "${_REQUIRES_PRIVATE}"                   "${_FAT_LIBS_PRIVATE}" )
   _uda_pkgconfig( uda-fat-cpp     fatuda_cpp-static    "${_REQUIRES_PRIVATE}"                   "${_FAT_LIBS_PRIVATE}" )
-  _uda_pkgconfig( uda-plugins     plugins-static       "${_REQUIRES_PRIVATE} uda-client"        "${_PLUGINS_LIBS_PRIVATE}" )
+  # libuda_plugins does not need the server, so (unlike 2.9.3, which linked libuda_server) uda-plugins requires
+  # uda-client publicly: plugins that use the client API link it with plain `pkg-config --libs`, shared builds included.
+  # Until 3.0 it comes with libuda_plugins_legacy, so plugins still using the deprecated API build unchanged, and
+  # without deprecation warnings unless the plugin defines UDA_PLUGIN_DEPRECATION_WARNINGS.
+  set( UDA_PC_PLUGINS_CFLAGS "" )
+  if( TARGET plugins-legacy-static )
+    set( UDA_PC_PLUGINS_LIBS "-luda_plugins_legacy -luda_plugins" )
+  else()
+    set( UDA_PC_PLUGINS_LIBS "-luda_plugins" )
+    string( APPEND UDA_PC_PLUGINS_CFLAGS "-DUDA_NO_LEGACY_PLUGIN_API" )
+  endif()
+  set( UDA_PC_PLUGINS_REQUIRES "uda-client" )
+  _uda_pkgconfig( uda-plugins     plugins-static       "${_REQUIRES_PRIVATE}"                   "${_PLUGINS_LIBS_PRIVATE}" )
 endfunction()

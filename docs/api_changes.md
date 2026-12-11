@@ -19,6 +19,59 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
 
+## Plugin interface changes (next release)
+
+These change how plugins are built and how they report errors and log. See [Creating a UDA plugin](creating_plugins.md)
+for the current rules.
+
+- **Deprecated plugin API (removed in 3.0).** Plugins report through their `IDAM_PLUGIN_INTERFACE`
+  (`UDA_PLUGIN_RAISE_ERROR`, `UDA_PLUGIN_LOG`, ...). The older API (`RAISE_PLUGIN_ERROR*`, `FIND_REQUIRED_*`,
+  `addIdamError()`, `UDA_LOG`, `makeRequestData()`, `printDataBlock()`, ...) moves to a new library,
+  `libuda_plugins_legacy`, whose errors and log messages the server collects. Plugin source that uses it builds
+  unchanged through pkg-config's `uda-plugins`. Compiler warnings on each use are opt-in: define
+  `UDA_PLUGIN_DEPRECATION_WARNINGS` (they are not on by default, so `-Werror` builds are unaffected). In the following 2.x release it
+  will need `uda-plugins-legacy`, and in 3.0 it is removed. See
+  [The deprecated plugin API](creating_plugins.md#the-deprecated-plugin-api) for the replacements.
+- **Linking.** `libuda_plugins` no longer contains the client or server, and `uda-plugins` no longer adds
+  `-luda_server` (it still requires `uda-client`, as before). With `uda_plugin()`, `LINK_CLIENT` selects the client.
+  A build that names the libraries itself rather than using pkg-config needs `-luda_plugins_legacy` if the plugin
+  uses the deprecated API (on Windows: `uda_plugins_legacy.lib`).
+- **Error records.** When the server collects a plugin's errors, a record identical (type, code, location, message) to one already queued for the client is dropped, so an error is reported once.
+- **Order of legacy error records.** On Linux and other ELF platforms, error records from a plugin using the
+  deprecated API keep the order they were raised in. Where the compatibility library is in effect (macOS, Windows),
+  records from a plugin that a legacy plugin calls come before the caller's own pending records.
+- **Name-value pairs in nested calls.** A plugin called through `udaCallPlugin()` (or `call_plugin`) with arguments,
+  such as `"PLUGIN::fn(c=3)"`, sees only its own pairs, as before; it no longer overwrites the caller's pairs (an
+  earlier release corrupted them and leaked the child's). A call with no arguments, such as `"PLUGIN::fn()"`, still
+  inherits the caller's pairs, now as a private copy that is freed when the call returns. A called plugin that keeps a
+  pair's string beyond the call, for example in the data block, must copy it.
+- **Server-only functions.** An out-of-tree plugin that called a server-only function (for example
+  `getServerEnvironment`, `makeServerRequestBlock` or `getPluginAddress`) now fails to link on macOS and Windows, or
+  with `-z defs`; use the plugin interface instead (`environment`, `request_data`, `udaCallPlugin`).
+- **Plugin binaries.** Plugins built against an earlier release that call the helper forms (`makeRequestData()`,
+  `printDataBlock()`, ...) or the error functions must be rebuilt: on macOS and Windows those symbols were bound to
+  `libuda_plugins`, which no longer has them. (As before, plugins are only supported with the server release they
+  were built for.)
+- **Shared helpers.** Helpers that can fail or log have new `uda...(const UDA_DIAGNOSTICS*, ...)` forms (for example
+  `udaMakeRequestData()`, `udaServerSubsetData()`, `udaPrintDataBlock()`); plugins pass
+  `udaPluginDiagnostics(plugin_interface)`.
+- **Interface version 2** adds the verified-claims pointer (`auth_payload`) followed by host logging (`log_function`,
+  `log_context`, `log_level`), in that fixed order; there is no version 3. The registration
+  configuration's interface-version field now matters: the server gives each plugin the lower of that version and
+  its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
+- **Downloadable files.** `check_allowed_path()` and `open_downloadable_file()` are deprecated and no longer report
+  why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the plugin
+  interface.
+- **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
+- **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
+  request with an error instead of being misread. Index ranges are checked: a zero stride or a start outside the
+  dimension fails, an end beyond the dimension is clamped, and a stride that does not divide the range keeps the
+  final partial step (`[0:10:3]` gives 4 elements, previously 3).
+- **BYTES plugin.** Some error messages and codes have changed; failures now carry the underlying system error.
+- **Log layout.** Plugin log lines use the same layout as the server's own (time, file and line), prefixed with the
+  plugin's name. Timestamps are now UTC, as their trailing `Z` always claimed (they were local time), and the
+  microseconds field is zero padded.
+
 ## The legacy api headers
 
 Where old functions names are deprecated the old syntax may still be available in a header file mapping the old syntax to the new. This will allow codes to continue to build against newer UDA library versions until they are ready to update. 

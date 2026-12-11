@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include <clientserver/udaStructs.h>
+#include <clientserver/udaDiagnostics.h>
 #include <structures/genStructs.h>
 
 #ifdef __cplusplus
@@ -27,12 +28,18 @@ typedef struct AuthPayload AUTH_PAYLOAD;
 // The highest IDAM_PLUGIN_INTERFACE version this server implements. Each version only adds
 // fields at the end of the struct.
 //   1  the original interface
-//   2  adds auth_payload (the verified bearer-token claims; null when there are none)
+//   2  adds, in this order after error_stack:
+//        auth_payload   the verified bearer-token claims (null when there are none)
+//        log_function, log_context, log_level   the host logging sink (see UDA_LOG_SINK_FUNCTION)
+//
+// Release 2.10 has a single version 2 containing all of these: there is no version 3. A plugin
+// that only reads the version 1 fields is unaffected by the additions.
 //
 // The version is negotiated per plugin, as the client/server protocol version is: a plugin
 // is called with the lower of this and the interface version it was registered with (the
 // interface column of its udaPlugins.conf entry), so a plugin registered as version 1 keeps
-// working unchanged and simply sees no claims. See udaNegotiatePluginInterfaceVersion below.
+// working unchanged and simply sees no claims and no host logging. See
+// udaNegotiatePluginInterfaceVersion below.
 #define UDA_PLUGIN_INTERFACE_VERSION 2
 
 typedef struct IdamPluginInterface {    // Standard Plugin interface
@@ -55,7 +62,13 @@ typedef struct IdamPluginInterface {    // Standard Plugin interface
     void* sqlConnection;                // Opaque structure
     const PLUGINLIST* pluginList;       // List of data readers, filters, models, and servers
     UDA_ERROR_STACK error_stack;
-    const AUTH_PAYLOAD* auth_payload;   // Interface version 2 and later
+    // ---- Interface version 2: only read these when interfaceVersion >= 2, and in this order ----
+    const AUTH_PAYLOAD* auth_payload;       // Verified bearer-token claims; NULL when there are none
+    // Host logging sink, called synchronously with a fully formatted message without a trailing newline.
+    // The message and log_context are only valid for the duration of the call: plugins must not retain them.
+    UDA_LOG_SINK_FUNCTION log_function;     // NULL => plugin logging is a no-op
+    void* log_context;                      // Host-owned context passed to log_function
+    int log_level;                          // Host's current minimum LOG_LEVEL, so plugins can skip formatting
 } IDAM_PLUGIN_INTERFACE;
 
 typedef int (* PLUGINFUNP)(IDAM_PLUGIN_INTERFACE*);             // Plugin function type
@@ -80,7 +93,7 @@ typedef struct PluginData {
     // so the returned data are not suitable for caching on the client.
     // This is used to inform the client how to manage the returned data
     unsigned short interfaceVersion;    // Maximum interface version the plugin supports (registration config
-                                        // column 5; 0 or missing => 1)
+                                        // line, sixth field (column 5); 0 or missing => 1)
     void* pluginHandle;                 // Plugin Library handle
     PLUGINFUNP idamPlugin;              // Plugin function address
 } PLUGIN_DATA;
@@ -104,6 +117,15 @@ static inline unsigned short udaNegotiatePluginInterfaceVersion(const PLUGIN_DAT
         return 0;
     }
     return (unsigned short)(registered < caller_version ? registered : caller_version);
+}
+
+/**
+ * The error message for a plugin that udaNegotiatePluginInterfaceVersion() refused (returned 0).
+ */
+static inline void udaPluginVersionRefusal(const PLUGIN_DATA* plugin, char* msg, size_t size)
+{
+    snprintf(msg, size, "Plugin %s is registered for interface version %d but this server supports up to version %d",
+             plugin->format, (int)plugin->interfaceVersion, UDA_PLUGIN_INTERFACE_VERSION);
 }
 
 #ifdef __cplusplus

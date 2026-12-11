@@ -26,7 +26,7 @@
 #include <climits>
 #include <cstdlib>
 
-#include <logging/logging.h>
+#include <plugins/udaPlugin.h>
 #include <clientserver/errorLog.h>
 #include <clientserver/stringUtils.h>
 #include <plugins/bytes/md5Sum.h>
@@ -42,7 +42,8 @@
 #define BYTE_FILE_MD5DIFF             100007
 #define BYTE_FILE_READ_ERROR          100008
 
-int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const std::string& checksum, bool opaque)
+int readBytes(IDAM_PLUGIN_INTERFACE* plugin_interface, FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes,
+              const std::string& checksum, bool opaque)
 {
     // Read File (Consider using memory mapped I/O & new type to avoid heap free at end if this is too slow!)
 
@@ -53,8 +54,8 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
 
     clearerr(fh);
     if (offset >= 0 && fseek(fh, offset, SEEK_SET) != 0) {
-        addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", errno, "");
-        addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR, "Unable to Open the File for Read Access");
+        udaPluginAddError(plugin_interface, UDA_SYSTEM_ERROR_TYPE, "readBytes", errno, "");
+        udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR, "Unable to Open the File for Read Access");
         return BYTE_FILE_READ_ERROR;
     }
 
@@ -64,7 +65,7 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
         char* newp = (char*)realloc(bp, (size_t)nchar + (size_t)to_read);
         if (newp == nullptr) {
             free(bp);
-            addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
+            udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
                          "Unable to Allocate Heap Memory for the File");
             return BYTE_FILE_HEAP_ERROR;
         }
@@ -81,9 +82,9 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
                 const int serrno = errno;
                 free(bp);
                 if (serrno != 0) {
-                    addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", serrno, "");
+                    udaPluginAddError(plugin_interface, UDA_SYSTEM_ERROR_TYPE, "readBytes", serrno, "");
                 }
-                addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR,
+                udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_READ_ERROR,
                              "Unable to Open the File for Read Access");
                 return BYTE_FILE_READ_ERROR;
             }
@@ -94,7 +95,7 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
     // No explicit limit and the count is full: the file must end here, as the data block cannot hold more
     if (max_bytes <= 0 && nchar == INT_MAX && fgetc(fh) != EOF) {
         free(bp);
-        addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
+        udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, "readBytes", BYTE_FILE_HEAP_ERROR,
                      "File exceeds the maximum readable size (INT_MAX bytes)");
         return BYTE_FILE_HEAP_ERROR;
     }
@@ -110,8 +111,8 @@ int readBytes(FILE* fh, DATA_BLOCK* data_block, int offset, int max_bytes, const
         md5Sum(bp, data_block->data_n, md5check);
         strcpy(data_block->data_desc, md5check);    // Pass back the Checksum to the Client
 
-        UDA_LOG(UDA_LOG_DEBUG, "File Size          : %d \n", nchar);
-        UDA_LOG(UDA_LOG_DEBUG, "Read Checksum      : %s \n", md5check);
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "File Size          : %d \n", nchar);
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Read Checksum      : %s \n", md5check);
     }
 
     //----------------------------------------------------------------------

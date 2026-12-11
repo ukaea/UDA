@@ -5,12 +5,12 @@
 //
 //--------------------------------------------------------------------------------------------------------------------
 
+// Server-support: the subset operation only. It must not depend on server request parsing, the server environment
+// or the plugin list, so that it can be shared by the server and the plugin support library (nested callPlugin()).
+// Server-side request parsing lives in serverParseServerSide.cpp.
+
 #include <type_traits>
 #include "serverSubsetData.h"
-#include "getServerEnvironment.h"
-#include "clientserver/parseOperation.h"
-#include "plugins/udaPlugin.h"
-#include "clientserver/makeRequestBlock.h"
 
 #include <cmath>
 #include <cfloat>
@@ -26,6 +26,8 @@
 #include <logging/logging.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaDiagnostics.h>
+#include <clientserver/actionStructs.h>
 #include <clientserver/udaTypes.h>
 #include <structures/struct.h>
 #include <clientserver/initStructs.h>
@@ -59,7 +61,7 @@ static int subset_count(int start, int end, int stride)
     return end > start ? (end - start + abs(stride) - 1) / abs(stride) : 0;
 }
 
-int apply_sub_setting(DIMS* dims, int rank, int dim_id,
+int apply_sub_setting(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank, int dim_id,
                       char* data, int ndata, int data_type, int not_operation,
                       int start, int end, int start1, int end1, int stride, int* n, void** new_data);
 
@@ -85,7 +87,7 @@ int number_of_subsetting_operations(const ACTION* action) {
     }
 }
 
-int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST* logmalloclist)
+int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST* logmalloclist)
 {
     int n_bound = subset.nbound;                        // the Number of operations in the set
 
@@ -103,13 +105,13 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
         std::string operation = subset.operation[j];                // a single operation
         int dim_id = subset.dimid[j];                    // applied to this dimension (if -1 then to data only!)
 
-        UDA_LOG(UDA_LOG_DEBUG, "[%d][%d]Value = %e, Operation = %s, DIM id = %d, Reform = %d\n", ii, j, value, operation.c_str(), dim_id, subset.reform);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "[%d][%d]Value = %e, Operation = %s, DIM id = %d, Reform = %d\n", ii, j, value, operation.c_str(), dim_id, subset.reform);
 
         if (dim_id < 0 || dim_id >= (int)data_block->rank) {
-            UDA_LOG(UDA_LOG_ERROR, "DIM id = %d,  Rank = %d, Test = %d \n",
+            UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "DIM id = %d,  Rank = %d, Test = %d \n",
                     dim_id, data_block->rank, dim_id >= (int)data_block->rank);
-            printDataBlock(*data_block);
-            UDA_THROW_ERROR(9999, "Data Subsetting is Impossible as the subset Dimension is not Compatible with the Rank of the Signal");
+            udaPrintDataBlock(diag, *data_block);
+            UDA_DIAG_THROW_ERROR(diag, 9999, "Data Subsetting is Impossible as the subset Dimension is not Compatible with the Rank of the Signal");
             return 9999;
         }
 
@@ -175,7 +177,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
                                         if ((shape = udt->compoundfield[i].shape) == nullptr &&
                                             udt->compoundfield[i].rank > 1) {
-                                            UDA_THROW_ERROR(999, "The Data Structure member's shape data is missing (rank > 1)");
+                                            UDA_DIAG_THROW_ERROR(diag, 999, "The Data Structure member's shape data is missing (rank > 1)");
                                         }
 
                                     } else {        // mapType == 3
@@ -232,7 +234,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
                                         }
                                     } else {
                                         if (rank > 1) {
-                                            UDA_THROW_ERROR(999, "The Data Structure member's shape data is missing (rank > 1)");
+                                            UDA_DIAG_THROW_ERROR(diag, 999, "The Data Structure member's shape data is missing (rank > 1)");
                                         }
                                     }
                                 }
@@ -249,7 +251,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
                         }
 
                         if (mapType == 3) {
-                            UDA_THROW_ERROR(999, "Unable to subset an array of Data Structures when the target "
+                            UDA_DIAG_THROW_ERROR(diag, 999, "Unable to subset an array of Data Structures when the target "
                                              "member is also an array. (Functionality has not been implemented!)");
                         }
 
@@ -384,7 +386,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
         // Rank is final here (structure extraction above may raise it). Reject before allocating anything.
         if (data_block->rank > 2) {
-            UDA_THROW_ERROR(9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
+            UDA_DIAG_THROW_ERROR(diag, 9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
         }
 
         //----------------------------------------------------------------------------------------------------------------------------
@@ -466,16 +468,16 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
             stride = (int)(maybe_stride.init ? maybe_stride.value : 1);
 
             if (stride == 0) {
-                UDA_THROW_ERROR(999, "stride must not be zero");
+                UDA_DIAG_THROW_ERROR(diag, 999, "stride must not be zero");
             }
             if (end > dim->dim_n) {
                 end = dim->dim_n;
             }
             if (start < 0 || start > dim->dim_n || (start == dim->dim_n && !empty_slice)) {
-                UDA_THROW_ERROR(999, "start is outside the dimension");
+                UDA_DIAG_THROW_ERROR(diag, 999, "start is outside the dimension");
             }
             if (start > end) {
-                UDA_THROW_ERROR(999, "start must be before end");
+                UDA_DIAG_THROW_ERROR(diag, 999, "start must be before end");
             }
             reshape = 1;
             dim_n = subset_count(start, end, stride);
@@ -511,7 +513,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
 
             if ((dim_n = get_subset_indices(operation, dim, value, subset_indices)) == 0) {
                 free(subset_indices);
-                UDA_THROW_ERROR(9999, "No Data were found that satisfies a subset");
+                UDA_DIAG_THROW_ERROR(diag, 9999, "No Data were found that satisfies a subset");
             }
 
             // Start and (exclusive) End of Subset Ranges, as consumed by apply_sub_setting
@@ -545,7 +547,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
             }
             if (dim_n != expected) {        // Dimension array is Not well ordered!
                 free(subset_indices);
-                UDA_THROW_ERROR(9999, "The Dimensional Array is Not Ordered, or the subset excludes non-contiguous elements: Unable to Subset");
+                UDA_DIAG_THROW_ERROR(diag, 9999, "The Dimensional Array is Not Ordered, or the subset excludes non-contiguous elements: Unable to Subset");
             }
             free(subset_indices);
         }
@@ -555,27 +557,27 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
         //----------------------------------------------------------------------------------------------------------------------------
         // Build the New Sub-setted Dimension
 
-        printDataBlock(*data_block);
-        UDA_LOG(UDA_LOG_DEBUG, "\n\n\n*** dim->data_type: %d\n\n\n", dim->data_type);
-        UDA_LOG(UDA_LOG_DEBUG, "\n\n\n*** dim->errhi != nullptr: %d\n\n\n", dim->errhi != nullptr);
-        UDA_LOG(UDA_LOG_DEBUG, "\n\n\n*** dim->errlo != nullptr: %d\n\n\n", dim->errlo != nullptr);
+        udaPrintDataBlock(diag, *data_block);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "\n\n\n*** dim->data_type: %d\n\n\n", dim->data_type);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "\n\n\n*** dim->errhi != nullptr: %d\n\n\n", dim->errhi != nullptr);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "\n\n\n*** dim->errlo != nullptr: %d\n\n\n", dim->errlo != nullptr);
 
         int n;
         int ierr = 0;
 
-        if ((ierr = apply_sub_setting(dim, 1, dim_id, dim->dim, dim_n, dim->data_type, not_operation,
+        if ((ierr = apply_sub_setting(diag, dim, 1, dim_id, dim->dim, dim_n, dim->data_type, not_operation,
                                         start, end, start1, end1, stride, &n, (void**)&new_dim.dim)) != 0) {
             return ierr;
         }
 
         if (dim->errhi != nullptr && dim->error_type != UDA_TYPE_UNKNOWN) {
-            if ((ierr = apply_sub_setting(dim, 1, dim_id, dim->errhi, dim_n, dim->error_type, not_operation,
+            if ((ierr = apply_sub_setting(diag, dim, 1, dim_id, dim->errhi, dim_n, dim->error_type, not_operation,
                                             start, end, start1, end1, stride, &n, (void**)&new_dim.errhi)) != 0)
                 return ierr;
         }
 
         if (dim->errlo != nullptr && dim->error_type != UDA_TYPE_UNKNOWN) {
-            if ((ierr = apply_sub_setting(dim, 1, dim_id, dim->errlo, dim_n, dim->error_type, not_operation,
+            if ((ierr = apply_sub_setting(diag, dim, 1, dim_id, dim->errlo, dim_n, dim->error_type, not_operation,
                                             start, end, start1, end1, stride, &n, (void**)&new_dim.errlo)) != 0)
                 return ierr;
         }
@@ -583,12 +585,12 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
         //-----------------------------------------------------------------------------------------------------------------------
         // Reshape and Save the Subsetted Data
 
-        printDataBlock(*data_block);
+        udaPrintDataBlock(diag, *data_block);
 
         int n_data;
         char* new_data;
 
-        if ((ierr = apply_sub_setting(data_block->dims, data_block->rank, dim_id, data_block->data,
+        if ((ierr = apply_sub_setting(diag, data_block->dims, data_block->rank, dim_id, data_block->data,
                                         data_block->data_n, data_block->data_type, not_operation,
                                         start, end, start1, end1, stride, &n_data, (void**)&new_data)) != 0) {
             return ierr;
@@ -597,7 +599,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
         char* new_errhi;
 
         if (data_block->error_type != UDA_TYPE_UNKNOWN && data_block->errhi != nullptr) {
-            if ((ierr = apply_sub_setting(data_block->dims, data_block->rank, dim_id, data_block->errhi,
+            if ((ierr = apply_sub_setting(diag, data_block->dims, data_block->rank, dim_id, data_block->errhi,
                                             data_block->data_n, data_block->error_type, not_operation,
                                             start, end, start1, end1, stride, &n, (void**)&new_errhi)) != 0) {
                 return ierr;
@@ -609,7 +611,7 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
         char* new_errlo;
 
         if (data_block->error_type != UDA_TYPE_UNKNOWN && dim->errlo != nullptr) {
-            if ((ierr = apply_sub_setting(data_block->dims, data_block->rank, dim_id, data_block->errlo,
+            if ((ierr = apply_sub_setting(diag, data_block->dims, data_block->rank, dim_id, data_block->errlo,
                                             data_block->data_n, data_block->error_type, not_operation,
                                             start, end, start1, end1, stride, &n, (void**)&new_errlo)) != 0) {
                 return ierr;
@@ -644,12 +646,12 @@ int process_subset_operation(int ii, SUBSET subset, DATA_BLOCK* data_block, LOGM
     return 0;
 }
 
-int reform_data(DATA_BLOCK* data_block)
+int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
 {
     int rank = data_block->rank;
     for (int j = 0; j < rank; j++) {
         if (data_block->dims[j].dim_n <= 1) {
-            UDA_LOG(UDA_LOG_DEBUG, "Reforming Dimension %d\n", j);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Reforming Dimension %d\n", j);
 
             data_block->dims[j].compressed = 0;
             data_block->dims[j].method = 0;
@@ -679,7 +681,7 @@ int reform_data(DATA_BLOCK* data_block)
     return 0;
 }
 
-int apply_minimum(SUBSET subset, DATA_BLOCK* data_block)
+int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     int dim_id = 0;
 
@@ -701,9 +703,9 @@ int apply_minimum(SUBSET subset, DATA_BLOCK* data_block)
     }
 
     if (dim_id < 0 || dim_id >= (int)data_block->rank) {
-        UDA_LOG(UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
+        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
                 data_block->rank);
-        UDA_THROW_ERROR(999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
     }
 
     switch (data_block->data_type) {
@@ -867,7 +869,7 @@ int apply_minimum(SUBSET subset, DATA_BLOCK* data_block)
     return 0;
 }
 
-int apply_maximum(SUBSET subset, DATA_BLOCK* data_block)
+int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     int dim_id = 0;
 
@@ -889,9 +891,9 @@ int apply_maximum(SUBSET subset, DATA_BLOCK* data_block)
     }
 
     if (dim_id < 0 || dim_id >= (int)data_block->rank) {
-        UDA_LOG(UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
+        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
                 data_block->rank);
-        UDA_THROW_ERROR(999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
     }
 
     switch (data_block->data_type) {
@@ -1152,13 +1154,13 @@ int apply_abs(SUBSET subset, DATA_BLOCK* data_block)
     return 0;
 }
 
-int apply_const(SUBSET subset, DATA_BLOCK* data_block)
+int apply_const(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     double value = 0.0;                    // Zero data default
     char* p1 = strstr(subset.function, "value");
     strcpy(data_block->data_label, subset.function);
 
-    UDA_LOG(UDA_LOG_DEBUG, "%s\n", subset.function);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
 
     if (p1 != nullptr) {
         char* p3, * p2 = strchr(&p1[5], '=');
@@ -1167,16 +1169,16 @@ int apply_const(SUBSET subset, DATA_BLOCK* data_block)
         p3[0] = '\0';
         TrimString(p2);
         LeftTrimString(p2);
-        UDA_LOG(UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
         if (IsFloat(p2)) {
             value = atof(p2);
         } else {
-            UDA_LOG(UDA_LOG_DEBUG, "IsFloat FALSE!\n");
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "IsFloat FALSE!\n");
             // ERROR
         }
     }
 
-    UDA_LOG(UDA_LOG_DEBUG, "value = %f\n", value);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "value = %f\n", value);
 
     if (data_block->errhi != nullptr) free(data_block->errhi);
     if (data_block->errlo != nullptr) free(data_block->errlo);
@@ -1208,10 +1210,10 @@ int apply_const(SUBSET subset, DATA_BLOCK* data_block)
     return 0;
 }
 
-int apply_order(SUBSET subset, DATA_BLOCK* data_block)
+int apply_order(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     char* p1 = strstr(subset.function, "dim_id");
-    UDA_LOG(UDA_LOG_DEBUG, "%s\n", subset.function);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
     if (p1 != nullptr) {
         char* p3, * p2 = strchr(&p1[5], '=');
         p2[0] = ' ';
@@ -1219,30 +1221,30 @@ int apply_order(SUBSET subset, DATA_BLOCK* data_block)
         p3[0] = '\0';
         TrimString(p2);
         LeftTrimString(p2);
-        UDA_LOG(UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
         if (IsNumber(p2)) {
             data_block->order = (int)atof(p2);
         } else {
             // ERROR
         }
     }
-    UDA_LOG(UDA_LOG_DEBUG, "order = %d\n", data_block->order);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "order = %d\n", data_block->order);
     return 0;
 }
 
-int apply_rotate_rz(SUBSET subset, DATA_BLOCK* data_block)
+int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
-    UDA_LOG(UDA_LOG_DEBUG, "%s\n", subset.function);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
     if (data_block->rank != 3) {
-        UDA_THROW_ERROR(999, "The function rotateRZ only operates on rank 3 arrays");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ only operates on rank 3 arrays");
     }
     int order = data_block->order;
     if (order < 0) {
-        UDA_THROW_ERROR(999, "The function rotateRZ expects a Time coordinate");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ expects a Time coordinate");
     }
     int type = data_block->data_type;
     if (type != UDA_TYPE_DOUBLE) {
-        UDA_THROW_ERROR(999, "The function rotateRZ is configured for type DOUBLE only");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ is configured for type DOUBLE only");
     }
     int nt, nr, nz, count;
     count = data_block->data_n;
@@ -1278,7 +1280,7 @@ int apply_rotate_rz(SUBSET subset, DATA_BLOCK* data_block)
         data_block->dims[1] = d2;
         data_block->dims[2] = d1;
     } else if (order == 1) {        // array[nz][nt][nr]
-        UDA_THROW_ERROR(999, "The function rotateRZ only operates on arrays with shape [nz][nr][nt] or [nt][nz][nr]");
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ only operates on arrays with shape [nz][nr][nt] or [nt][nz][nr]");
     } else if (order == 2) {        // array[nt][nz][nr] -> [nt][nr][nz]
         nr = data_block->dims[0].dim_n;
         nz = data_block->dims[1].dim_n;
@@ -1307,21 +1309,21 @@ int apply_rotate_rz(SUBSET subset, DATA_BLOCK* data_block)
         data_block->dims[0] = d1;
         data_block->dims[1] = d0;
     } else {
-        UDA_THROW_ERROR(999, "rotateRZ: Incorrect ORDER value found!");
+        UDA_DIAG_THROW_ERROR(diag, 999, "rotateRZ: Incorrect ORDER value found!");
     }
     free(data_block->data);
     data_block->data = (char*)newData;
     return 0;
 }
 
-int apply_functions(SUBSET subset, DATA_BLOCK* data_block)
+int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     if (STR_ISTARTSWITH(subset.function, "minimum")) {        // Single scalar result
-        return apply_minimum(subset, data_block);
+        return apply_minimum(diag, subset, data_block);
     }
 
     if (STR_ISTARTSWITH(subset.function, "maximum")) {        // Single scalar result
-        return apply_maximum(subset, data_block);
+        return apply_maximum(diag, subset, data_block);
     }
 
     if (STR_ISTARTSWITH(subset.function, "count")) {        // Single scalar result
@@ -1333,24 +1335,24 @@ int apply_functions(SUBSET subset, DATA_BLOCK* data_block)
     }
 
     if (STR_ISTARTSWITH(subset.function, "const")) {        // Constant value substitution
-        return apply_const(subset, data_block);
+        return apply_const(diag, subset, data_block);
     }
 
     if (STR_ISTARTSWITH(subset.function, "order")) {        // Identify the Time dimension order
-        return apply_order(subset, data_block);
+        return apply_order(diag, subset, data_block);
     }
 
     if (STR_ISTARTSWITH(subset.function, "rotateRZ")) {        // Rotate R,Z coordinates in rank 3 array
-        return apply_rotate_rz(subset, data_block);
+        return apply_rotate_rz(diag, subset, data_block);
     }
 
-    UDA_THROW_ERROR(999, "Unknown function");
+    UDA_DIAG_THROW_ERROR(diag, 999, "Unknown function");
 }
 
-int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST* logmalloclist)
+int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST* logmalloclist)
 {
-    printAction(action);
-    printDataBlock(*data_block);
+    udaPrintAction(diag, action);
+    udaPrintDataBlock(diag, *data_block);
 
     //-----------------------------------------------------------------------------------------------------------------------
     // How many sets of sub-setting operations?
@@ -1362,7 +1364,7 @@ int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST
 
     if (data_block->rank > 2 &&
         !(action.actionType == UDA_SUBSET_TYPE && !strncasecmp(action.subset.function, "rotateRZ", 8))) {
-        UDA_THROW_ERROR(9999, "Not Configured to Subset Data with Rank Higher than 2");
+        UDA_DIAG_THROW_ERROR(diag, 9999, "Not Configured to Subset Data with Rank Higher than 2");
     }
 
     //-----------------------------------------------------------------------------------------------------------------------
@@ -1382,7 +1384,7 @@ int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST
             }
         }
 
-        int rc = process_subset_operation(i, subset, data_block, logmalloclist);
+        int rc = process_subset_operation(diag, i, subset, data_block, logmalloclist);
         if (rc != 0) {
             return rc;
         }
@@ -1390,13 +1392,13 @@ int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST
         //-------------------------------------------------------------------------------------------------------------
         // Reform the Data if requested
         if (subset.reform) {
-            reform_data(data_block);
+            reform_data(diag, data_block);
         }
 
         //-------------------------------------------------------------------------------------------------------------
         // Apply simple functions to the subset data: XML syntax function="name(dim_id=9)"
         if (subset.function[0] != '\0') {
-            apply_functions(subset, data_block);
+            apply_functions(diag, subset, data_block);
         }
 
         //-------------------------------------------------------------------------------------------------------------
@@ -1412,231 +1414,6 @@ int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST
 
 
 
-//-------------------------------------------------------------------------------------------------------------
-//-------------------------------------------------------------------------------------------------------------
-// Build an Action Structure for Serverside Data Operations
-
-// SS::SUBSET(\"xx\", [!=0.15])
-// SS::SUBSET(\"xx\", [0:25])
-// SS::SUBSET(\"xx\", [=0.15, *], reform)
-// SS::SUBSET(\"xx\", [0:5, *])
-// SS::SUBSET(\"xx\", [0:0, *], reform)
-// SS::SUBSET(\"xx\", [*, 2:8])
-// SS::SUBSET(\"xx\", [*, 2:8], member=\"name\")
-// SS::SUBSET(\"xx\", [*, 3], member=\"name\", reform)
-// SS::SUBSET(\"xx\", [*, 3], member=\"name\", reform, function=\"minimum(dim_id=0)\" )
-
-int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serverside, const PLUGINLIST* plugin_list)
-{
-    ACTION* action = nullptr;
-    SUBSET* subsets = nullptr;
-
-    int ierr = 0;
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Extract the ARCHIVE::SIGNAL element
-    // use the first character after the left parenthesis as the opening quotation character
-
-    std::string signal = request_block->signal;
-    char quote_char = signal[7];
-
-    size_t quote_pos = signal.find(quote_char, 8);
-    if (quote_pos == std::string::npos) {
-        UDA_THROW_ERROR(9999, "Syntax Error: The Signal Name has no Terminating Quotation character!");
-    }
-
-    std::string remainder = signal.substr(quote_pos + 1);
-    signal = signal.substr(8, quote_pos - 8);
-
-    // Check if the data_object(signal) is of the form: ARCHIVE::Signal
-
-    std::string archive;
-    bool is_function = false;
-
-    if (boost::contains(signal, "::")) {
-        size_t n = signal.find("::");
-        archive = signal.substr(0, n);
-        signal = signal.substr(n + 2);
-        if (boost::contains(signal, "(")) {
-            is_function = true;
-        }
-    }
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Extract the Subset Operation
-
-    boost::trim(remainder);
-
-    if (remainder[0] != ',') {
-        // Locate the separation character
-        UDA_THROW_ERROR(9999, "Syntax Error: No Comma after the Signal Name");
-    }
-
-    size_t lbracket_pos = remainder.find('[');
-
-    if (lbracket_pos == std::string::npos) {
-        // Locate the Operation
-        UDA_THROW_ERROR(9999, "Syntax Error: No [ enclosing the Operation");
-    }
-
-    size_t rbracket_pos = remainder.find(']', lbracket_pos);
-
-    if (rbracket_pos == std::string::npos) {
-        UDA_THROW_ERROR(9999, "Syntax Error: No ] enclosing the Operation ");
-    }
-
-    std::string operation = remainder.substr(lbracket_pos + 1, rbracket_pos - lbracket_pos - 1);
-
-    //-------------------------------------------------------------------------------------------------------------
-    // remaining options, e.g., REFORM
-
-    std::string options = remainder.substr(rbracket_pos + 1);
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Overwrite the Request Block to enable the correct access to signal data before the subset operations are applied
-
-    strcpy(request_block->archive, archive.c_str());
-    if (request_block->archive[0] == '\0') {
-        strcpy(request_block->archive, getServerEnvironment()->api_archive);
-    }
-    if (is_function) {
-        strcpy(request_block->format, archive.c_str());
-        request_block->request = findPluginRequestByFormat(archive.c_str(), plugin_list);
-        size_t l_pos = signal.find('(');
-        size_t r_pos = signal.find(')', l_pos);
-        std::string func = signal.substr(0, l_pos);
-        std::string args = signal.substr(l_pos + 1, r_pos - l_pos - 1);
-        strcpy(request_block->function, func.c_str());
-        freeNameValueList(&request_block->nameValueList);
-        name_value_pairs(args.c_str(), &request_block->nameValueList, true);
-    }
-
-    strcpy(request_block->signal, signal.c_str());
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Extend the Action Structure and Initialise
-
-    int nactions = actions_serverside->nactions + 1;
-    if ((action = (ACTION*)realloc((void*)actions_serverside->action, nactions * sizeof(ACTION))) == nullptr) {
-        UDA_THROW_ERROR(9999, "Unable to Allocate Heap memory");
-    }
-
-    initAction(&action[nactions - 1]);
-
-    action[nactions - 1].actionType = UDA_SERVER_SIDE_TYPE;
-    action[nactions - 1].inRange = 1;
-    action[nactions - 1].actionId = nactions;
-
-    initServerside(&action[nactions - 1].serverside);
-
-    int nsubsets = 1;
-    if ((subsets = (SUBSET*)malloc(sizeof(SUBSET))) == nullptr) {
-        UDA_THROW_ERROR(9999, "Unable to Allocate Heap memory");
-    }
-
-    for (int i = 0; i < nsubsets; i++) {
-        initSubset(&subsets[i]);
-    }
-
-    action[nactions - 1].serverside.nsubsets = 1;
-    strcpy(subsets[nsubsets - 1].data_signal, request_block->signal);
-
-    // Seek specific options
-
-    if (boost::contains(options, "reform")) {
-        // Reduce rank
-        subsets[nsubsets - 1].reform = 1;
-    }
-
-    if (boost::contains(options, "member=")) {
-        // Extract a Structure member
-        size_t member_pos = options.find("member=");
-        strcpy(subsets[nsubsets - 1].member, &options[member_pos + 7]);
-        LeftTrimString(subsets[nsubsets - 1].member);
-        if (subsets[nsubsets - 1].member[0] == '"') {
-            subsets[nsubsets - 1].member[0] = ' ';
-            LeftTrimString(subsets[nsubsets - 1].member);
-        }
-        char* p = nullptr;
-        if ((p = strchr(subsets[nsubsets - 1].member, '"')) != nullptr) {
-            p[0] = '\0';
-        }
-        if ((p = strchr(subsets[nsubsets - 1].member, ',')) != nullptr) {
-            p[0] = '\0';
-        }
-    }
-
-    // Simple functions
-
-    if (boost::contains(options, "function=")) {
-        // Identify a function
-        size_t function_pos = options.find("function=");
-        strcpy(subsets[nsubsets - 1].function, &options[function_pos + 9]);
-        LeftTrimString(subsets[nsubsets - 1].function);
-        if (subsets[nsubsets - 1].function[0] == '"') {
-            subsets[nsubsets - 1].function[0] = ' ';
-            LeftTrimString(subsets[nsubsets - 1].function);
-        }
-        char* p = nullptr;
-        if ((p = strchr(subsets[nsubsets - 1].function, '"')) != nullptr) {
-            p[0] = '\0';
-        }
-        if ((p = strchr(subsets[nsubsets - 1].function, ',')) != nullptr) {
-            p[0] = '\0';
-        }
-    }
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Parse the Operation String for Value and Operation
-
-    int nbound = 0;
-
-    std::string op_string = operation;
-    boost::trim(op_string);
-
-    std::vector<std::string> tokens;
-    boost::split(tokens, op_string, boost::is_any_of(","), boost::token_compress_off);
-
-    if (tokens.size() > UDA_MAX_DATA_RANK) {
-        UDA_THROW_ERROR(9999, "The number of Dimensional Operations exceeds the Internal Limit");
-    }
-
-    for (auto& token : tokens) {
-        boost::trim(token);
-
-        subsets[nsubsets - 1].dimid[nbound] = nbound;
-        strcpy(subsets[nsubsets - 1].operation[nbound], token.c_str());
-
-        nbound++;
-    }
-
-    subsets[nsubsets - 1].nbound = nbound;
-
-    //-------------------------------------------------------------------------------------------------------------
-    // Extract the Value Component from each separate Operation
-    // =0.15,!=0.15,<=0.05,>=0.05,!<=0.05,!>=0.05,<0.05,>0.05,0:25,25:0,25,*,25:,:25
-    //
-    // Identify Three Types of Operations:
-    //    A) Contains the characters: =,>, <, !, ~
-    //    B) : or Integer Value
-    //    C) * or #
-    //
-
-    for (int i = 0; i < nbound; i++) {
-        int rc = parseOperation(&subsets[nsubsets - 1]);
-        if (rc != 0) {
-            return rc;
-        }
-    }
-
-    action[nactions - 1].serverside.nsubsets = nsubsets;
-    action[nactions - 1].serverside.subsets = subsets;
-
-    actions_serverside->action = action;
-    actions_serverside->nactions = nactions;
-
-    return ierr;
-}
 
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1845,7 +1622,7 @@ int get_subset_indices(const std::string& operation, DIMS* dim, double value, un
 
 
 template <typename T>
-int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
+int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank, int dim_id,
                       const char* data, int ndata, int data_type, int not_operation,
                       int start, int end, int start1, int end1, int stride, int* n, void** new_data)
 {
@@ -1853,7 +1630,7 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
 
     T* p = nullptr;
     if ((p = (T*)malloc((ndata > 0 ? ndata : 1) * sizeof(T))) == nullptr) {
-        UDA_THROW_ERROR(9999, "Unable to Allocate Heap memory");
+        UDA_DIAG_THROW_ERROR(diag, 9999, "Unable to Allocate Heap memory");
     }
 
     auto dp = (T*)data;        // the Originating Data Array
@@ -1997,59 +1774,67 @@ int apply_sub_setting_for_type(DIMS* dims, int rank, int dim_id,
 
         default:
             free(p);
-            UDA_THROW_ERROR(9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
+            UDA_DIAG_THROW_ERROR(diag, 9999, "Sub-setting data is only supported for rank 1 and 2 arrays");
     }
 
     return 0;
 }
 
-int apply_sub_setting(DIMS* dims, int rank, int dim_id,
+int apply_sub_setting(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank, int dim_id,
                         char* data, int ndata, int data_type, int not_operation,
                         int start, int end, int start1, int end1, int stride, int* n, void** new_data)
 {
-    UDA_LOG(UDA_LOG_DEBUG, "Data Type: %d    Rank: %d\n", data_type, rank);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Data Type: %d    Rank: %d\n", data_type, rank);
 
     *n = 0;
 
     switch (data_type) {
         case UDA_TYPE_FLOAT:
-            return apply_sub_setting_for_type<float>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<float>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_DOUBLE:
-            return apply_sub_setting_for_type<double>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<double>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_INT:
-            return apply_sub_setting_for_type<int>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<int>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_SHORT:
-            return apply_sub_setting_for_type<short>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<short>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_LONG:
-            return apply_sub_setting_for_type<long>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<long>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_LONG64:
-            return apply_sub_setting_for_type<int64_t>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<int64_t>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_UNSIGNED_INT:
-            return apply_sub_setting_for_type<unsigned int>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<unsigned int>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_UNSIGNED_SHORT:
-            return apply_sub_setting_for_type<unsigned short>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<unsigned short>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_UNSIGNED_LONG:
-            return apply_sub_setting_for_type<unsigned long>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<unsigned long>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         case UDA_TYPE_UNSIGNED_LONG64:
-            return apply_sub_setting_for_type<uint64_t>(dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
+            return apply_sub_setting_for_type<uint64_t>(diag, dims, rank, dim_id, data, ndata, data_type, not_operation, start, end, start1, end1, stride, n, new_data);
             break;
         default:
-            UDA_LOG(UDA_LOG_ERROR, "Invalid data type for sub-setting operation!\n");
-            UDA_LOG(UDA_LOG_ERROR, "Data Type: %d    Rank: %d\n", data_type, rank);
-            UDA_THROW_ERROR(9999, "Invalid data type for sub-setting operation!");
+            UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Invalid data type for sub-setting operation!\n");
+            UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Data Type: %d    Rank: %d\n", data_type, rank);
+            UDA_DIAG_THROW_ERROR(diag, 9999, "Invalid data type for sub-setting operation!");
     }
 
     return 0;
 }
 
+#ifndef UDA_COMMON_BUILD
 
+// Legacy form: report through this library's own error stack and logger
+int serverSubsetData(DATA_BLOCK* data_block, const ACTION& action, LOGMALLOCLIST* logmalloclist)
+{
+    UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    return udaServerSubsetData(&diag, data_block, action, logmalloclist);
+}
 
+#endif // UDA_COMMON_BUILD

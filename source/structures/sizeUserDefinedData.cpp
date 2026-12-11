@@ -10,7 +10,9 @@
 
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaTypes.h>
-#include <logging/logging.h>
+#ifndef UDA_COMMON_BUILD
+#  include <logging/logging.h>
+#endif
 
 #include "struct.h"
 
@@ -205,7 +207,9 @@ void size_string_pointer(SizeContext& ctx, const COMPOUNDFIELD& field, void* p)
 void size_structure(SizeContext& ctx, USERDEFINEDTYPE* udt, char* base)
 {
     if (ctx.depth >= MAXRECURSIVEDEPTH) {
+#ifndef UDA_COMMON_BUILD    // the plugin support library has no logger of its own
         UDA_LOG(UDA_LOG_DEBUG, "Maximum recursive depth reached sizing type %s\n", udt->name);
+#endif
         return;
     }
     ++ctx.depth;

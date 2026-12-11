@@ -14,7 +14,6 @@
 #include <unistd.h>
 
 // uda includes
-#include <clientserver/errorLog.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/initStructs.h>
 #include <plugins/bytes/readBytesNonOptimally.h>
@@ -69,10 +68,10 @@ void check_read(size_t size, int offset, int max_bytes, size_t expected)
     FILE* fh = fopen(file.path.c_str(), "rb");
     REQUIRE(fh != nullptr);
     Block result;
-    initUdaErrorStack();
-    REQUIRE(readBytes(fh, &result.block, offset, max_bytes, "", false) == 0);
+    IDAM_PLUGIN_INTERFACE plugin_interface = {};
+    REQUIRE(readBytes(&plugin_interface, fh, &result.block, offset, max_bytes, "", false) == 0);
     fclose(fh);
-    REQUIRE(udaNumErrors() == 0);    // a successful read must not leave an error queued for the client
+    REQUIRE(plugin_interface.error_stack.nerrors == 0);    // a successful read must not leave an error queued for the client
     REQUIRE(static_cast<size_t>(result.block.data_n) == expected);
     REQUIRE(result.block.dims[0].dim_n == result.block.data_n);
     for (size_t i = 0; i < expected; ++i) {
@@ -122,10 +121,10 @@ TEST_CASE("readBytes distinguishes a read error from end of file", "[BYTES]")
         FILE* fh = fopen(file.path.c_str(), "wb");    // write-only: fread fails with EBADF
         REQUIRE(fh != nullptr);
         Block result;
-        initUdaErrorStack();
-        REQUIRE(readBytes(fh, &result.block, 0, -1, "", false) == 100008);
+        IDAM_PLUGIN_INTERFACE plugin_interface = {};
+        REQUIRE(readBytes(&plugin_interface, fh, &result.block, 0, -1, "", false) == 100008);
         fclose(fh);
-        REQUIRE(udaNumErrors() > 0);
+        REQUIRE(plugin_interface.error_stack.nerrors > 0);
         REQUIRE(result.block.data == nullptr);
     }
     SECTION("end of file is not an error") {

@@ -1,4 +1,4 @@
-// copyUserDefinedType and copyUserDefinedTypeList (structures/struct.cpp) copy a type definition's image. A type with no
+// copyUserDefinedType (structures/structTypes.cpp) and copyUserDefinedTypeList (structures/struct.cpp) copy a type definition's image. A type with no
 // image (count 0, null pointer: every type the server defines itself, TEST9 of the test plugin among them) must copy to
 // a type with no image: memcpy of a null pointer is undefined behaviour even for 0 bytes, and aborts a server built with
 // -fsanitize=undefined where the C library declares memcpy's arguments non-null (glibc).

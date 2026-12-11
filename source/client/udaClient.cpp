@@ -1587,7 +1587,10 @@ void udaFreeAll()
 
 #ifndef FATCLIENT
     // Close the Socket, XDR Streams and All Files
-    closedown(ClosedownType::CLOSE_ALL, nullptr, *g_client_input, *g_client_output, &reopen_logs);
+    // The XDR stream pointers are only set once a request has been made: a client that never made one (or whose
+    // first connection attempt failed before it) has nothing to close
+    closedown(ClosedownType::CLOSE_ALL, nullptr, g_client_input != nullptr ? *g_client_input : nullptr,
+              g_client_output != nullptr ? *g_client_output : nullptr, &reopen_logs);
 #else
     closedown(ClosedownType::CLOSE_ALL, nullptr, nullptr, nullptr, &reopen_logs);
 #endif

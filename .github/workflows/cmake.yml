@@ -243,6 +243,10 @@ jobs:
           source /opt/intel/oneapi/setvars.sh
           ctest --test-dir build-intel/test/landlock --output-on-failure --no-tests=error
 
+      - name: Test plugin link guard
+        if: matrix.os != 'windows-latest'
+        run: ctest --test-dir build/test -R plugin_link_guard --output-on-failure --no-tests=error
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error
@@ -341,6 +345,11 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: ctest --test-dir build/test -R SessionCancel --output-on-failure
 
+      # plugin_test_legacytest checks that legacy (deprecated-API) plugins called by other plugins report their errors
+      # and log to the server. UDA_TEST_SERVER_LOG_DIR is the server's log directory, read from the installed config.
+      # NB: on Linux these cases do not distinguish fixed from reverted code (symbol interposition makes the legacy
+      # library's state shared); they discriminate on macOS and Windows. Here they guard against regressions that
+      # break the plugins outright.
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >
@@ -353,6 +362,7 @@ jobs:
           export UDA_HOST=localhost &&
           export UDA_PORT=56565 &&
           ./build/test/plugins/plugin_test_testplugin &&
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest &&
           uda_cli --help && uda_cli --request "help::help()"
 
       # NB: this was previously gated on ubuntu-22.04, which is not in the matrix, so the
@@ -381,6 +391,7 @@ jobs:
           set -e
           export UDA_CLIENT_SSL_AUTHENTICATE=ON
           ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest
 
       # The OIDC end-to-end suite: a disposable Keycloak, real tokens, a real UDA server.
       # It is the only thing that checks UDA against an actual identity provider rather

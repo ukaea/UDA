@@ -116,11 +116,7 @@ int addIdamPluginFileLong(UDA_PLUGIN_FILE_LIST* uda_files, const char* filename,
 
 void* getOpenIdamPluginFilePtr(UDA_PLUGIN_FILE_LIST* uda_files, const char* filename)
 {
-    UDA_LOG(UDA_LOG_DEBUG, "Open File Count %d\n", uda_files->count);
     for (int i = 0; i < uda_files->count; i++) {
-        UDA_LOG(UDA_LOG_DEBUG, "Status %d, Name %s [%s]\n",
-                uda_files->files[i].status, uda_files->files[i].filename, filename);
-
         if (uda_files->files[i].status == 1) {
             if (STR_IEQUALS(filename, uda_files->files[i].filename)) {
                 gettimeofday(&uda_files->files[i].file_open, nullptr);        // Refresh Time of Last use
@@ -133,11 +129,7 @@ void* getOpenIdamPluginFilePtr(UDA_PLUGIN_FILE_LIST* uda_files, const char* file
 
 long getOpenIdamPluginFileLong(UDA_PLUGIN_FILE_LIST* uda_files, const char* filename)
 {
-    UDA_LOG(UDA_LOG_DEBUG, "Open File Count %d\n", uda_files->count);
     for (int i = 0; i < uda_files->count; i++) {
-        UDA_LOG(UDA_LOG_DEBUG, "Status %d, Name %s [%s]\n",
-                uda_files->files[i].status, uda_files->files[i].filename, filename);
-
         if (uda_files->files[i].status == 1) {
             if (STR_IEQUALS(filename, uda_files->files[i].filename)) {
                 gettimeofday(&uda_files->files[i].file_open, nullptr);        // Refresh Time of Last use
@@ -159,7 +151,6 @@ int getClosedIdamPluginFile(UDA_PLUGIN_FILE_LIST* uda_files, const char* filenam
     }
     return -1;    // No Closed File Found
 }
-
 
 // Close a specific file (Ignoring returned values)
 

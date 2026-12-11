@@ -1,17 +1,17 @@
 #include "udaPlugin.h"
-#include "server/initPluginList.h"
-#include "server/serverPlugin.h"
 #include "structures/struct.h"
 #include "server/serverSubsetData.h"
 
-#include <server/getServerEnvironment.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/stringUtils.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaTypes.h>
 #include <version.h>
 
+#include <algorithm>
+#include <cstdarg>
 #include <functional>
+#include <memory>
 #include <type_traits>
 #include <unordered_map>
 #include <regex>
@@ -21,52 +21,13 @@
 
 #include "authentication/claim_access.h"
 #include "authentication/claims.h"
-
-IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request)
-{
-    auto plugin_interface = (IDAM_PLUGIN_INTERFACE*)calloc(1, sizeof(IDAM_PLUGIN_INTERFACE));
-    auto environment = getServerEnvironment();
-    auto plugin_list = (PLUGINLIST*)calloc(1, sizeof(PLUGINLIST));
-
-    initPluginList(plugin_list, environment);
-
-    auto request_data = (REQUEST_DATA*)calloc(1, sizeof(REQUEST_DATA));
-    makeRequestData(request_data, *plugin_list, environment);
-
-    auto user_defined_type_list = (USERDEFINEDTYPELIST*)calloc(1, sizeof(USERDEFINEDTYPELIST));
-    auto log_malloc_list = (LOGMALLOCLIST*)calloc(1, sizeof(LOGMALLOCLIST));
-
-    plugin_interface->request_data = request_data;
-    plugin_interface->pluginList = plugin_list;
-    plugin_interface->environment = environment;
-    plugin_interface->userdefinedtypelist = user_defined_type_list;
-    plugin_interface->logmalloclist = log_malloc_list;
-
-    plugin_interface->interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
-    plugin_interface->pluginVersion = 0;
-    plugin_interface->housekeeping = 0;
-    plugin_interface->changePlugin = 0;
-    plugin_interface->error_stack.nerrors = 0;
-
-    return plugin_interface;
-}
-
-void udaFreePluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface)
-{
-    free(plugin_interface->request_data);
-    freeUserDefinedTypeList(plugin_interface->userdefinedtypelist);
-    free(plugin_interface->userdefinedtypelist);
-    freeMallocLogList(plugin_interface->logmalloclist);
-    free(plugin_interface->logmalloclist);
-    freePluginList((PLUGINLIST*)plugin_interface->pluginList);
-    free((PLUGINLIST*)plugin_interface->pluginList);
-    free((ENVIRONMENT*)plugin_interface->environment);
-    free(plugin_interface);
-}
+#include "plugins/legacy/legacyPluginHooks.h"
 
 int initPlugin(const IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
-    udaSetLogLevel((LOG_LEVEL)plugin_interface->environment->loglevel);
+    // Historically set the log level of whichever logger this library was bound to. The host now owns logging
+    // (interface version 2), so there is nothing to initialise; kept for source and binary compatibility.
+    (void)plugin_interface;
     return 0;
 }
 
@@ -635,8 +596,8 @@ bool findUnsignedLongValue(const NAMEVALUELIST* namevaluelist, unsigned long* va
     bool found = findStringValue(namevaluelist, &str, name);
     if (found) {
         if (std::strchr(str, '-') != nullptr) {
-            std::string err_msg = std::string("Negative value found when unsigned expected: ") + name + "=" + str;
-            RAISE_PLUGIN_ERROR(err_msg.c_str());
+            // No plugin interface here to report through, so a negative value is treated as not supplied (the
+            // legacy RAISE_PLUGIN_ERROR used here returned 999, i.e. "found", without setting the value)
             return false;
         }
         *value = std::strtoul(str, nullptr, 10);
@@ -787,45 +748,331 @@ bool findValue(const NAMEVALUELIST* namevaluelist, const char* name)
     return found;
 }
 
-int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUGIN_INTERFACE* old_plugin_interface)
+int udaPluginAddError(IDAM_PLUGIN_INTERFACE* plugin_interface, int type, const char* location, int code,
+                      const char* msg)
 {
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface = *old_plugin_interface;
-    REQUEST_DATA request = *old_plugin_interface->request_data;
-    idam_plugin_interface.request_data = &request;
+    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    return udaDiagAddError(&diag, type, location, code, msg);
+}
 
+int udaPluginAddErrorF(IDAM_PLUGIN_INTERFACE* plugin_interface, int type, const char* location, int code,
+                       const char* fmt, ...)
+{
+    char msg[STRING_LENGTH];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg, STRING_LENGTH, fmt, args);
+    va_end(args);
+    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    return udaDiagAddError(&diag, type, location, code, msg);
+}
+
+namespace {
+
+// A context that only logs: through the host's sink, when the host gave this plugin interface version 2 or later
+UDA_DIAGNOSTICS plugin_log_diagnostics(const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    UDA_DIAGNOSTICS diag = {};
+    diag.log_level = UDA_LOG_NONE;
+    if (plugin_interface != nullptr && plugin_interface->interfaceVersion >= 2) {
+        diag.log_function = plugin_interface->log_function;
+        diag.log_context = plugin_interface->log_context;
+        diag.log_level = plugin_interface->log_level;
+    }
+    return diag;
+}
+
+} // namespace
+
+bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level)
+{
+    UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
+    return udaDiagLogEnabled(&diag, level);
+}
+
+void udaPluginLog(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level, const char* file, int line,
+                  const char* fmt, ...)
+{
+    UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
+    va_list args;
+    va_start(args, fmt);
+    udaDiagLogV(&diag, level, file, line, fmt, args);
+    va_end(args);
+}
+
+UDA_DIAGNOSTICS udaPluginDiagnostics(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
+    if (plugin_interface != nullptr) {
+        diag.error_function = udaErrorStackSink;
+        diag.error_context = &plugin_interface->error_stack;
+    }
+    return diag;
+}
+
+//--------------------------------------------------------------------------------------------------------------------
+// Calling another plugin
+
+namespace {
+
+// Logging context for a nested call: forwards to the caller's sink, identifying the called plugin.
+// Lives on call_plugin()'s stack, so is valid for exactly the duration of the call.
+struct NestedLogContext {
+    UDA_LOG_SINK_FUNCTION caller_function;
+    void* caller_context;
+    const char* plugin_name;
+};
+
+void nested_log(void* context, int level, const char* file, int line, const char* message)
+{
+    auto nested = static_cast<NestedLogContext*>(context);
+    if (nested == nullptr || nested->caller_function == nullptr) {
+        return;
+    }
+    std::string msg = std::string("[") + nested->plugin_name + "] " + (message != nullptr ? message : "");
+    nested->caller_function(nested->caller_context, level, file, line, msg.c_str());
+}
+
+// Log an error and record it on the calling plugin's error stack
+void add_call_error(IDAM_PLUGIN_INTERFACE* plugin_interface, int code, const std::string& msg)
+{
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_ERROR, "%s\n", msg.c_str());
+    udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, "callPlugin", code, msg.c_str());
+}
+
+// Run a shared helper step with a diagnostics context that logs to the caller's log but collects errors on a scratch
+// stack. The scratch records are passed to the caller only if the step fails, so a step that succeeds leaves the
+// caller's error stack untouched.
+template <typename Step>
+int run_step(IDAM_PLUGIN_INTERFACE* plugin_interface, Step step)
+{
+    auto scratch = std::make_unique<UDA_ERROR_STACK>();
+    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    diag.error_context = scratch.get();
+
+    int err = step(&diag);
+    if (err != 0) {
+        udaAppendErrorStack(&plugin_interface->error_stack, scratch.get());
+    }
+    return err;
+}
+
+// The registered plugin for a parsed request, or nullptr (with an error recorded) if there is none
+const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugin_list,
+                               REQUEST_DATA* request, const char* signal)
+{
+    request->request = findPluginRequestByFormat(request->format, plugin_list);
+    if (request->request == REQUEST_READ_UNKNOWN) {
+        add_call_error(plugin_interface, 999, std::string("Plugin not found for request: ") + signal);
+        return nullptr;
+    }
+
+    int id = findPluginIdByRequest(request->request, plugin_list);
+    if (id < 0 || plugin_list->plugin[id].idamPlugin == nullptr) {
+        add_call_error(plugin_interface, 999, "Data Access is not available for this data request!");
+        return nullptr;
+    }
+    return &plugin_list->plugin[id];
+}
+
+// Deep copy of a name-value list (freeNameValueList frees each string and the array). False if out of memory, with
+// nothing left allocated in the copy.
+bool copy_name_values(const NAMEVALUELIST& from, NAMEVALUELIST* to)
+{
+    to->nameValue = static_cast<NAMEVALUE*>(calloc(from.pairCount, sizeof(NAMEVALUE)));
+    if (to->nameValue == nullptr) {
+        return false;
+    }
+    to->listSize = from.pairCount;
+    for (int i = 0; i < from.pairCount; ++i) {
+        const NAMEVALUE& src = from.nameValue[i];
+        NAMEVALUE& dst = to->nameValue[i];
+        to->pairCount = i + 1;
+        if ((src.pair != nullptr && (dst.pair = strdup(src.pair)) == nullptr) ||
+            (src.name != nullptr && (dst.name = strdup(src.name)) == nullptr) ||
+            (src.value != nullptr && (dst.value = strdup(src.value)) == nullptr)) {
+            freeNameValueList(to);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Call the plugin for signal, looked up in plugin_list, on behalf of the plugin that was given plugin_interface
+int call_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugin_list, const char* signal)
+{
+    if (plugin_interface == nullptr) {
+        return 999;
+    }
+    if (plugin_list == nullptr || signal == nullptr) {
+        add_call_error(plugin_interface, 999, "No plugin list or request available for the plugin call");
+        return 999;
+    }
+    if (strlen(signal) >= MAXMETA) {
+        add_call_error(plugin_interface, 999, "Plugin call request is too long");
+        return 999;
+    }
+
+    // 1. Parse the request
+
+    // The copy keeps the caller's environment of the request, but its name-value pairs are its own: sharing the
+    // caller's list would make the parse write into the caller's storage. Freed on every return path.
+    REQUEST_DATA request = *plugin_interface->request_data;
+    const NAMEVALUELIST caller_pairs = request.nameValueList;
+    request.nameValueList = NAMEVALUELIST{};
     request.source[0] = '\0';
     strcpy(request.signal, signal);
-    makeRequestData(&request, *pluginlist, old_plugin_interface->environment);
+    struct FreeNameValues {
+        NAMEVALUELIST* list;
+        ~FreeNameValues() { freeNameValueList(list); }
+    } free_name_values = {&request.nameValueList};
 
-    request.request = findPluginRequestByFormat(request.format, pluginlist);
-    if (request.request == REQUEST_READ_UNKNOWN) {
-        RAISE_PLUGIN_ERROR("Plugin not found!");
+    int err = run_step(plugin_interface, [&](const UDA_DIAGNOSTICS* diag) {
+        return udaMakeRequestData(diag, &request, *plugin_list, plugin_interface->environment);
+    });
+    if (err != 0) {
+        udaPluginAddErrorF(plugin_interface, UDA_CODE_ERROR_TYPE, "callPlugin", err,
+                           "Unable to parse plugin call request: %s", signal);
+        return err;
     }
 
-    int err = 0;
-    int id = findPluginIdByRequest(request.request, pluginlist);
-    PLUGIN_DATA* plugin = &(pluginlist->plugin[id]);
-    if (id >= 0 && plugin->idamPlugin != nullptr) {
-        // Never offer the child a newer interface than it is registered for, or than the caller was given
-        const int caller_version = old_plugin_interface->interfaceVersion >= 2 ? old_plugin_interface->interfaceVersion : 1;
-        const unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, caller_version);
-        if (version == 0) {
-            RAISE_PLUGIN_ERROR("The plugin's interface version is newer than this server supports");
+    // A call with no arguments of its own, such as "PLUGIN::get()", has always inherited the caller's pairs: keep
+    // that, as a copy the child may not write through
+    if (request.nameValueList.pairCount == 0 && caller_pairs.pairCount > 0 && caller_pairs.nameValue != nullptr) {
+        if (!copy_name_values(caller_pairs, &request.nameValueList)) {
+            add_call_error(plugin_interface, 999, "Unable to copy the name-value pairs for the plugin call");
+            return 999;
         }
-        idam_plugin_interface.interfaceVersion = version;
-        err = plugin->idamPlugin(&idam_plugin_interface);    // Call the data reader
-    } else {
-        RAISE_PLUGIN_ERROR("Data Access is not available for this data request!");
     }
 
-    // Apply subsettinng
+    // 2. Find the plugin, and the interface version to give it: never newer than the one this plugin was given
+
+    const PLUGIN_DATA* plugin = find_plugin(plugin_interface, plugin_list, &request, signal);
+    if (plugin == nullptr) {
+        return 999;
+    }
+    int caller_version = plugin_interface->interfaceVersion >= 2 ? plugin_interface->interfaceVersion : 1;
+    unsigned short version = udaNegotiatePluginInterfaceVersion(plugin, caller_version);
+    if (version == 0) {
+        char msg[STRING_LENGTH];
+        udaPluginVersionRefusal(plugin, msg, STRING_LENGTH);
+        add_call_error(plugin_interface, 999, msg);
+        return 999;
+    }
+
+    // 3. Call it with a copy of this interface: the called plugin shares the data block, environment and log, but
+    //    starts with an empty error stack so that only its own records are merged back
+
+    // Copy only what the caller's interface has: a plugin built before interface version 2 has a shorter struct
+    auto child_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
+    const size_t caller_size = caller_version >= 2 ? sizeof(IDAM_PLUGIN_INTERFACE)
+                                                   : offsetof(IDAM_PLUGIN_INTERFACE, auth_payload);
+    memcpy(child_interface.get(), plugin_interface, caller_size);
+    child_interface->request_data = &request;
+    child_interface->pluginList = plugin_list;
+    child_interface->error_stack.nerrors = 0;
+    child_interface->interfaceVersion = version;
+    if (version < 2) {
+        child_interface->auth_payload = nullptr;
+        child_interface->log_function = nullptr;
+        child_interface->log_context = nullptr;
+        child_interface->log_level = UDA_LOG_NONE;
+    }
+
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Calling plugin %s: %s\n", plugin->format, signal);
+
+    err = udaDispatchPlugin(plugin_interface, plugin, child_interface.get());
+
+    if (err != 0) {
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_ERROR, "Plugin %s returned error %d for request: %s\n",
+                       plugin->format, err, signal);
+        // Guarantee the failure carries at least one record of its own
+        udaEnsureErrorRecorded(&child_interface->error_stack, err, plugin->format);
+    }
+    // The called plugin's records first (the root cause), then any context the caller adds
+    udaAppendErrorStack(&plugin_interface->error_stack, &child_interface->error_stack);
+    if (err != 0) {
+        return err;
+    }
+
+    // 4. Apply any subset given in the request to the returned data
+
     if (request.datasubset.nbound > 0) {
         ACTION action = {};
         initAction(&action);
         action.actionType = UDA_SUBSET_TYPE;
         action.subset = request.datasubset;
-        err = serverSubsetData(idam_plugin_interface.data_block, action, idam_plugin_interface.logmalloclist);
+        err = run_step(plugin_interface, [&](const UDA_DIAGNOSTICS* diag) {
+            return udaServerSubsetData(diag, child_interface->data_block, action, child_interface->logmalloclist);
+        });
+        if (err != 0) {
+            add_call_error(plugin_interface, err, std::string("Subsetting failed for plugin call request: ") + signal);
+            return err;
+        }
     }
 
-    return err;
+    return 0;
+}
+
+} // namespace
+
+int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* plugin,
+                      IDAM_PLUGIN_INTERFACE* child)
+{
+    if (plugin == nullptr || plugin->idamPlugin == nullptr || child == nullptr) {
+        return 999;
+    }
+
+    // The caller's log, if its interface has one; the child's messages are labelled with the plugin's name
+    NestedLogContext nested_log_context = {nullptr, nullptr, plugin->format};
+    if (parent != nullptr && parent->interfaceVersion >= 2) {
+        nested_log_context.caller_function = parent->log_function;
+        nested_log_context.caller_context = parent->log_context;
+    }
+    const bool caller_logs = nested_log_context.caller_function != nullptr;
+    const int log_level = parent != nullptr && parent->interfaceVersion >= 2 ? parent->log_level : UDA_LOG_NONE;
+    if (caller_logs && child->interfaceVersion >= 2) {
+        child->log_function = nested_log;
+        child->log_context = &nested_log_context;
+        child->log_level = log_level;
+    }
+
+    // A plugin using the deprecated API reports through libuda_plugins_legacy: connect its log to the caller's
+    // for the call and collect its errors after it, as the server does for the first plugin of a request
+    UdaLegacyHooks legacy = udaLegacyFindHooks(plugin->pluginHandle);
+    if (legacy.begin != nullptr) {
+        // A legacy plugin may be registered for version 1 and so have no log fields: its log goes through the hook.
+        // With no log of the caller's own, begin() keeps the sink in use (a legacy caller's).
+        legacy.begin(caller_logs ? nested_log : nullptr, caller_logs ? &nested_log_context : nullptr,
+                     caller_logs ? log_level : UDA_LOG_NONE);
+    }
+
+    // End the bracket even if the plugin throws, so the legacy library is never left pointing at this frame
+    struct EndGuard {
+        UDA_LEGACY_PLUGIN_END_FUNCTION end;
+        UDA_ERROR_STACK* stack;
+        ~EndGuard()
+        {
+            if (end != nullptr) {
+                end(stack);
+            }
+        }
+    } guard = {legacy.end, &child->error_stack};
+
+    return plugin->idamPlugin(child);
+}
+
+int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)
+{
+    if (plugin_interface == nullptr) {
+        return 999;
+    }
+    return call_plugin(plugin_interface, plugin_interface->pluginList, signal);
+}
+
+int callPlugin(const PLUGINLIST* pluginlist, const char* signal, const IDAM_PLUGIN_INTERFACE* old_plugin_interface)
+{
+    // The parent interface is always a writable host object (the child already writes to its data_block); the
+    // const qualifier is historical. Errors from the child are merged into the parent's error_stack.
+    return call_plugin(const_cast<IDAM_PLUGIN_INTERFACE*>(old_plugin_interface), pluginlist, signal);
 }
