@@ -27,6 +27,8 @@ cp "$BUILD/source/plugins/testplugin/udaPlugins_TESTPLUGIN.conf" "$WORK/plugins.
 mkdir -p "$WORK/log"
 export UDA_PLUGIN_CONFIG="$WORK/plugins.conf" UDA_SARRAY_CONFIG="$SRC/source/etc/udagenstruct.conf" \
        UDA_LOG="$WORK/log" UDA_LOG_LEVEL=${CANCEL_TEST_LOG_LEVEL:-ERROR} UDA_LANDLOCK=OFF UDA_PLUGIN_DEBUG_SINGLEFILE=1
+# No random sleep between connect attempts, so a connect to a refused port fails at once.
+export UDA_MAX_SOCKET_DELAY=0
 CLIENT_ENV=()
 if [ $TLS = 1 ]; then
   cd "$WORK" || exit 1

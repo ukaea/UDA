@@ -107,6 +107,15 @@ void forgetConnectionAfterFork()
     get_scope_active.store(false);
 }
 
+int isOpenSocket(int socket)
+{
+    if (socket < 0) {
+        return 0;
+    }
+    int id = getSocketRecordId(&client_socketlist, socket);
+    return id >= 0 && client_socketlist.sockets[id].status == 1;
+}
+
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
               int* user_timeout)
 {
@@ -148,15 +157,18 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     // Client manages connections through the Socket id and specifies which running server to connect to
 
     if (environment->server_change_socket) {
-        int newsocketId = environment->server_socket >= 0
-                          ? getSocketRecordId(&client_socketlist, environment->server_socket) : -1;
-        if (newsocketId < 0 || client_socketlist.sockets[newsocketId].status != 1) {
+        if (!isOpenSocket(environment->server_socket)) {
             err = NO_SOCKET_CONNECTION;
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "The User Specified Socket Connection does not exist");
+            // Forget the bad request, so it cannot fail every later call
+            environment->server_change_socket = 0;
+            environment->server_socket = client_socket;
             return err;
         }
 
         // replace with previous timer settings and XDR handles
+
+        int newsocketId = getSocketRecordId(&client_socketlist, environment->server_socket);
 
         *tv_server_start = client_socketlist.sockets[newsocketId].tv_server_start;
         *user_timeout = client_socketlist.sockets[newsocketId].user_timeout;
@@ -615,6 +627,10 @@ void closeConnection(ClosedownType type)
 {
     // Stop cancelConnection() using a descriptor before it can be closed and reused.
     canceller.retract();
+    // The environment must not keep naming a socket that is closed. A pending switch to another open
+    // connection (server_socket differs from the one being closed) is left alone.
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const bool forget_environment_socket = type == ClosedownType::CLOSE_ALL || environment->server_socket == client_socket;
     if (client_socket >= 0 && type != ClosedownType::CLOSE_ALL) {
         closeClientSocket(&client_socketlist, client_socket);
     } else {
@@ -622,6 +638,9 @@ void closeConnection(ClosedownType type)
     }
 
     client_socket = -1;
+    if (forget_environment_socket) {
+        environment->server_socket = -1;
+    }
     canceller.reset();
 }
 
