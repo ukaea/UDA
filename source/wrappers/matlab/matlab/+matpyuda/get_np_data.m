@@ -37,8 +37,8 @@ function data = get_np_data(value)
       data = reshape_result(feval(matlab_type, array), shape);
       return
     catch
-      % Not every interpreter mode converts an ndarray directly (out of process, for one):
-      % fall back to the byte copy below, which handles every supported dtype.
+      % The direct conversion may not work in every interpreter mode (out of process, for one;
+      % unverified): fall back to the byte copy below, which handles every supported dtype.
     end
   end
 
