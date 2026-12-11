@@ -23,10 +23,11 @@ cpp_prefix=$2
 build_dir=$3
 shift 3
 cmake_args=("$@")
+# bash 3.2 (macOS) treats an empty array as unbound under set -u, so it is expanded as ${cmake_args[@]+...} below
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'status=$?; rm -rf "$work"; exit $status' EXIT
 config=${CONFIG:-Release}
 generator=${GENERATOR:-Ninja}
 pkgconfig=${PKGCONFIG:-1}
@@ -107,14 +108,78 @@ fi
 # The standalone wrapper is the C++ consumer's package, so it is built against the installed core.
 cmake -G "$generator" -S "$root/source/wrappers/c++" -B "$work/cpp-wrapper" \
   -DCMAKE_BUILD_TYPE="$config" -DBUILD_SHARED_LIBS=ON \
-  "-DCMAKE_PREFIX_PATH=$core_prefix" "-DCMAKE_INSTALL_PREFIX=$cpp_prefix" "${cmake_args[@]}"
+  "-DCMAKE_PREFIX_PATH=$core_prefix" "-DCMAKE_INSTALL_PREFIX=$cpp_prefix" ${cmake_args[@]+"${cmake_args[@]}"}
 cmake --build "$work/cpp-wrapper" --config "$config"
 cmake --install "$work/cpp-wrapper" --config "$config"
 
 # Each installed target is consumed by its own executable.
 cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer" \
-  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" "${cmake_args[@]}"
+  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" ${cmake_args[@]+"${cmake_args[@]}"}
 run_build_and_test "$work/consumer"
+
+shared_only_args=(
+  -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_Threads=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_LibMemcached=ON
+)
+cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer-shared" \
+  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" \
+  -DUDA_TEST_SHARED_ONLY=ON ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
+run_build_and_test "$work/consumer-shared"
+
+# Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
+# against it. A library whose install rule has no component lands in the default one and is lost here.
+component_has() {
+  local component=$1 library=$2 prefix="$work/component-$1"
+  [[ -d "$prefix" ]] || cmake --install "$build_dir" --config "$config" --component "$component" --prefix "$prefix" >/dev/null
+  # The versioned file is required, so a component holding only the unversioned symlink fails:
+  # libuda_X.so.2, libuda_X.2.dylib or (lib)uda_X.dll
+  if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|\.dll)$"; then
+    echo "error: component $component installs no shared uda_$library; it installs:" >&2
+    find "$prefix" -type f -o -type l >&2 || true
+    exit 1
+  fi
+}
+component_has client-runtime client
+if grep -q '^ENABLE_CAPNP:BOOL=ON' "$build_dir/CMakeCache.txt" 2>/dev/null; then
+  component_has client-runtime serialisation
+fi
+if grep -q '^BUILD_SHARED_LIBS:BOOL=ON' "$build_dir/CMakeCache.txt" 2>/dev/null \
+   && grep -q '^CLIENT_ONLY:BOOL=OFF' "$build_dir/CMakeCache.txt" 2>/dev/null; then
+  component_has plugins plugins
+  component_has server server
+fi
+
+# A shared libuda_plugins in the package means the plugin SDK must be installed with it. Client-only and static
+# builds install neither, so there is nothing to check for them.
+sdk_file=$(find "$core_prefix" -name UDAPluginTargets.cmake -print -quit)
+if find "$core_prefix" \( -name 'libuda_plugins.so*' -o -name 'libuda_plugins*.dylib' -o -name '*uda_plugins.dll' \) | grep -q .; then
+  if [[ -z "$sdk_file" ]]; then
+    echo "error: shared libuda_plugins is installed under $core_prefix but UDAPluginTargets.cmake is not" >&2
+    exit 1
+  fi
+fi
+if [[ -n "$sdk_file" ]]; then
+  plugin_prefix="$work/plugin-stage"
+  cmake -G "$generator" -S "$root/test/plugin_consumer" -B "$work/plugin-consumer" \
+    -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$core_prefix" \
+    "-DCMAKE_INSTALL_PREFIX=$plugin_prefix" -DUDA_PLUGIN_INSTALL_LIBDIR=lib/plugins \
+    -DUDA_PLUGIN_INSTALL_CONFIGDIR=etc/plugins ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
+  cmake --build "$work/plugin-consumer" --config "$config"
+  if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+    (cd "$work/plugin-consumer" && ctest -C "$config" --timeout 120 --output-on-failure)
+  fi
+  cmake --install "$work/plugin-consumer" --config "$config" --component plugins
+  grep -q '^CONSUMER, function, consumerPlugin,' "$plugin_prefix/etc/plugins/udaPlugins_CONSUMER.conf"
+  grep -q '^CONSUMER_ALIAS, function, consumerPlugin,' "$plugin_prefix/etc/plugins/udaPlugins_CONSUMER.conf"
+  grep -q '^CONSUMERCLIENT, function, consumerClientPlugin,' "$plugin_prefix/etc/plugins/udaPlugins_CONSUMERCLIENT.conf"
+  # The deprecated-API plugin is built only when the package provides libuda_plugins_legacy
+  if find "$core_prefix" \( -name 'libuda_plugins_legacy*' \) | grep -q .; then
+    grep -q '^CONSUMERLEGACY, function, consumerLegacyPlugin,' "$plugin_prefix/etc/plugins/udaPlugins_CONSUMERLEGACY.conf"
+  fi
+fi
 
 if [[ "$pkgconfig" != 1 ]]; then
   exit 0
@@ -128,15 +193,30 @@ if find "$static_prefix" \( -name 'libuda_*.so*' -o -name 'libuda_*.dylib' \) | 
   exit 1
 fi
 
-for linkage in shared static; do
+# Search the package under test first, then the system's .pc files for its dependencies, with any other installed UDA
+# left out (the caller's PKG_CONFIG_PATH included) so that it cannot satisfy a uda-* module the package under test lacks.
+system_pc_dir="$work/system-pc"
+mkdir -p "$system_pc_dir"
+# The caller's PKG_CONFIG_PATH comes first, so dependencies in conda, /opt or Homebrew kegs keep resolving
+IFS=: read -r -a system_pc_dirs <<<"${PKG_CONFIG_PATH:-}:$(pkg-config --variable=pc_path pkg-config)"
+for d in ${system_pc_dirs[@]+"${system_pc_dirs[@]}"}; do
+  for f in "$d"/*.pc; do
+    [[ -e "$f" && "$(basename "$f")" != uda-*.pc && ! -e "$system_pc_dir/$(basename "$f")" ]] && ln -s "$f" "$system_pc_dir/"
+  done
+done
+
+for linkage in shared shared-only static; do
   pc_path=$(pkgconfig_dir "$core_prefix")
   pc_static=OFF
+  pc_shared_only=OFF
   if [[ "$linkage" == static ]]; then
     pc_path="$(pkgconfig_dir "$static_prefix"):$pc_path"
     pc_static=ON
+  elif [[ "$linkage" == shared-only ]]; then
+    pc_shared_only=ON
   fi
-  PKG_CONFIG_PATH="$pc_path${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" \
     cmake -G "$generator" -S "$root/test/pkgconfig" -B "$work/pkgconfig-$linkage" \
-      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "${cmake_args[@]}"
+      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cmake_args[@]+"${cmake_args[@]}"}
   run_build_and_test "$work/pkgconfig-$linkage"
 done

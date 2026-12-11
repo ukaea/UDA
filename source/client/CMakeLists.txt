@@ -3,7 +3,9 @@
 
 find_package( OpenSSL REQUIRED )
 find_package( fmt REQUIRED )
-find_package( LibXml2 REQUIRED )
+if( NOT CLIENT_ONLY )
+  find_package( LibXml2 REQUIRED )
+endif()
 find_package( Boost REQUIRED )
 
 if( WIN32 OR MINGW )
@@ -85,12 +87,12 @@ set( HEADER_FILES
 # Include paths come from the object targets rather than directory-wide include_directories().
 add_library( client-objects OBJECT ${SRC_FILES} ${HEADER_FILES} )
 target_include_directories( client-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${Boost_INCLUDE_DIRS} )
-target_link_libraries( client-objects PUBLIC fmt::fmt PRIVATE OpenSSL::SSL OpenSSL::Crypto LibXml2::LibXml2 )
+target_link_libraries( client-objects PRIVATE fmt::fmt OpenSSL::SSL OpenSSL::Crypto )
 
 if( NOT CLIENT_ONLY )
   add_library( fatclient-objects OBJECT ${SRC_FILES} )
   target_include_directories( fatclient-objects PRIVATE ${CMAKE_SOURCE_DIR}/source ${Boost_INCLUDE_DIRS} )
-  target_link_libraries( fatclient-objects PUBLIC fmt::fmt PRIVATE OpenSSL::SSL OpenSSL::Crypto LibXml2::LibXml2 )
+  target_link_libraries( fatclient-objects PRIVATE fmt::fmt OpenSSL::SSL OpenSSL::Crypto )
 
   target_compile_definitions( fatclient-objects PUBLIC -DFATCLIENT )
 endif()
@@ -122,12 +124,12 @@ if( BUILD_SHARED_LIBS )
 endif()
 
 set( CLIENT_LINK_LIBS OpenSSL::SSL OpenSSL::Crypto fmt::fmt Threads::Threads )
-# udaStructs.h includes parseXML.h, which exposes libxml2 types.
-set( CLIENT_PUBLIC_LINK_LIBS LibXml2::LibXml2 )
+set( CLIENT_PUBLIC_LINK_LIBS )
 if( TARGET LibMemcached::LibMemcached )
   list( APPEND CLIENT_LINK_LIBS LibMemcached::LibMemcached )
 endif()
 if( NOT CLIENT_ONLY )
+  list( APPEND CLIENT_LINK_LIBS LibXml2::LibXml2 )
   if( MINGW )
     set( CLIENT_LINK_LIBS ${CLIENT_LINK_LIBS} Iconv::Iconv liblzma::liblzma ZLIB::ZLIB crypt32 )
   endif()
@@ -177,11 +179,17 @@ endif()
 
 if( NOT CLIENT_ONLY )
   add_library( fatclient-static STATIC ${FATCLIENT_OBJS} )
-  target_link_libraries( fatclient-static PUBLIC plugins-static ${CLIENT_LINK_LIBS} ${CLIENT_PUBLIC_LINK_LIBS} )
+  target_link_libraries( fatclient-static
+    PUBLIC ${CLIENT_PUBLIC_LINK_LIBS}
+    PRIVATE plugins-static ${CLIENT_LINK_LIBS}
+  )
   
   if( BUILD_SHARED_LIBS )
     add_library( fatclient-shared SHARED ${FATCLIENT_OBJS} )
-    target_link_libraries( fatclient-shared PUBLIC plugins-shared ${CLIENT_LINK_LIBS} ${CLIENT_PUBLIC_LINK_LIBS} )
+    target_link_libraries( fatclient-shared
+      PUBLIC ${CLIENT_PUBLIC_LINK_LIBS}
+      PRIVATE plugins-shared ${CLIENT_LINK_LIBS}
+    )
   endif()
 endif()
 

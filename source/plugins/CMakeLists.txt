@@ -39,6 +39,13 @@ file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/server/plugins.d" )
 # Before the plugin directories, which test it (see libuda_plugins_legacy below)
 option( UDA_LEGACY_PLUGIN_API "Build libuda_plugins_legacy, the deprecated plugin API (removed in 3.0)" ON )
 
+# uda_plugin() (cmake/plugins.cmake) registers the built-in plugins here, and installs to these directories unless an
+# out-of-tree build has set its own; see the installed UDAPlugins.cmake.
+set( _UDA_PLUGIN_REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.conf" )
+set( UDA_PLUGIN_INSTALL_LIBDIR "${UDA_INSTALL_PLUGINDIR}" )
+set( UDA_PLUGIN_INSTALL_CONFIGDIR "${UDA_INSTALL_PLUGIN_CONFIGDIR}" )
+set( UDA_PLUGIN_INSTALL_FRAGMENTDIR "${UDA_INSTALL_PLUGIN_FRAGMENTDIR}" )
+
 if( DEFINED BUILD_PLUGINS )
   foreach( PLUGIN IN ITEMS ${BUILD_PLUGINS} )
     add_subdirectory( ${PLUGIN} )
@@ -87,6 +94,13 @@ target_link_libraries( plugins-objects PRIVATE nlohmann_json::nlohmann_json )
 add_library( plugins-static STATIC ${PLUGINS_OBJ} )
 if( BUILD_SHARED_LIBS )
   add_library( plugins-shared SHARED ${PLUGINS_OBJ} )
+  # The installed package exports this as UDA::plugins (see UDAPluginTargets below)
+  add_library( UDA::plugins ALIAS plugins-shared )
+  set_target_properties( plugins-shared PROPERTIES EXPORT_NAME plugins )
+  target_include_directories( plugins-shared PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/source>
+    $<INSTALL_INTERFACE:${UDA_INSTALL_INCLUDEDIR}>
+  )
 endif()
 
 set( LINK_LIB LibXml2::LibXml2 fmt::fmt )
@@ -116,7 +130,7 @@ endif()
 
 uda_install_library( plugins-static ${PROJECT_NAME}_plugins )
 if( BUILD_SHARED_LIBS )
-  uda_install_library( plugins-shared ${PROJECT_NAME}_plugins RUNTIME_COMPONENT plugins )
+  uda_install_library( plugins-shared ${PROJECT_NAME}_plugins EXPORT UDAPluginTargets RUNTIME_COMPONENT plugins )
 endif()
 
 install( FILES ${HEADER_FILES}
@@ -145,8 +159,23 @@ if( UDA_LEGACY_PLUGIN_API )
   uda_install_library( plugins-legacy-static ${PROJECT_NAME}_plugins_legacy )
   if( BUILD_SHARED_LIBS )
     target_link_libraries( plugins-legacy-shared PRIVATE plugins-shared )
-    uda_install_library( plugins-legacy-shared ${PROJECT_NAME}_plugins_legacy RUNTIME_COMPONENT plugins )
+    # Exported as UDA::plugins_legacy, so that LEGACY_API plugins can be built out of tree
+    add_library( UDA::plugins_legacy ALIAS plugins-legacy-shared )
+    set_target_properties( plugins-legacy-shared PROPERTIES EXPORT_NAME plugins_legacy )
+    uda_install_library( plugins-legacy-shared ${PROJECT_NAME}_plugins_legacy
+                         EXPORT UDAPluginTargets RUNTIME_COMPONENT plugins )
   endif()
+endif()
+
+# The plugin SDK: the shared plugin support library (UDA::plugins), the legacy plugin API library when built
+# (UDA::plugins_legacy) and uda_plugin(), for building plugins outside this source tree.
+if( BUILD_SHARED_LIBS )
+  install( EXPORT UDAPluginTargets NAMESPACE UDA::
+    DESTINATION "${UDA_INSTALL_CMAKEDIR}" COMPONENT plugins
+  )
+  install( FILES "${PROJECT_SOURCE_DIR}/cmake/plugins.cmake"
+    DESTINATION "${UDA_INSTALL_CMAKEDIR}" COMPONENT development RENAME UDAPlugins.cmake
+  )
 endif()
 
 

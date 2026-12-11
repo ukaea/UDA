@@ -4,6 +4,7 @@ project( uda_pkgconfig_consumer LANGUAGES CXX )
 find_package( PkgConfig REQUIRED )
 
 option( UDA_PC_STATIC "Request the static dependency closure from pkg-config (--static)" OFF )
+option( UDA_PC_SHARED_ONLY "Use the pkg-config modules for shared-only consumers" OFF )
 
 # Returns one kind of flag (--cflags or --libs) for MODULE as a CMake list.
 function( uda_pc_flags MODULE KIND OUTVAR )
@@ -69,8 +70,22 @@ function( uda_pc_plugin MODULE NAME SOURCE )
 endfunction()
 
 enable_testing()
-uda_pc_consumer( uda-client ../consumer/main.cpp )
-uda_pc_consumer( uda-cpp ../consumer/main_cpp.cpp )
+set( PC_SUFFIX "" )
+if( UDA_PC_SHARED_ONLY )
+  set( PC_SUFFIX "-shared" )
+endif()
+uda_pc_consumer( uda-client${PC_SUFFIX} ../consumer/main.cpp )
+uda_pc_consumer( uda-cpp${PC_SUFFIX} ../consumer/main_cpp.cpp )
+# Client-only builds install no plugin SDK, so the plugin checks apply only when the module exists.
+execute_process( COMMAND ${PKG_CONFIG_EXECUTABLE} --exists uda-plugins${PC_SUFFIX} RESULT_VARIABLE _HAS_PLUGINS )
+if( _HAS_PLUGINS EQUAL 0 )
+# A plugin that needs only the plugin support library, built from uda-plugins alone.
+uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_plugin ../plugin_consumer/plugin.cpp )
 # A plugin still written against the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...) must keep
-# building, unchanged, from uda-plugins alone until 3.0 (it is expected to compile with deprecation warnings).
-uda_pc_plugin( uda-plugins pc_legacy_plugin ../../source/plugins/legacytest/legacytest_plugin.cpp )
+# building, unchanged, from uda-plugins alone until 3.0 (it is expected to compile with deprecation warnings), when the
+# package provides libuda_plugins_legacy.
+uda_pc_flags( uda-plugins${PC_SUFFIX} --libs _PLUGIN_LIBS )
+if( "${_PLUGIN_LIBS}" MATCHES "uda_plugins_legacy" )
+  uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_legacy_plugin ../../source/plugins/legacytest/legacytest_plugin.cpp )
+endif()
+endif()

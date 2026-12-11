@@ -69,8 +69,10 @@ configure_file(
   "${CMAKE_BINARY_DIR}/packaging/copyright"
   @ONLY
 )
+# client-runtime is the base package that the others depend on, so the copyright is always installed with it
 install( FILES "${CMAKE_BINARY_DIR}/packaging/copyright"
   DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+  COMPONENT client-runtime
 )
 
 configure_file(

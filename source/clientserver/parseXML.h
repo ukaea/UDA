@@ -1,11 +1,6 @@
 #ifndef UDA_CLIENTSERVER_PARSEXML_H
 #define UDA_CLIENTSERVER_PARSEXML_H
 
-#ifndef NOXMLPARSER
-#include <libxml/xmlmemory.h>
-#include <libxml/parser.h>
-#endif
-
 #include <stdbool.h>
 
 #include "udaDefines.h"

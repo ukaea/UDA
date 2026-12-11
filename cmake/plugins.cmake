@@ -1,3 +1,5 @@
+include_guard( GLOBAL )
+
 macro( filter_lib_list INPUT OUTPUT GOOD BAD )
   set( LIB_LST ${INPUT} )
   set( USE_LIB YES )
@@ -17,12 +19,31 @@ endmacro( filter_lib_list )
 
 # Builds, installs and registers one plugin. A function, so its settings stay out of the calling
 # directory's scope.
+#
+# Used both in the UDA source tree (source/plugins, which sets _UDA_PLUGIN_REGISTRY and the UDA_PLUGIN_INSTALL_*
+# directories, and registers the plugin in the combined udaPlugins.conf) and, installed as UDAPlugins.cmake, from
+# outside it after find_package( UDA CONFIG REQUIRED COMPONENTS Plugin ), which provides UDA::plugins, UDA::client_shared
+# and (when the package has the deprecated plugin API) UDA::plugins_legacy.
 function( uda_plugin )
 
-  find_package( OpenSSL REQUIRED )
-  if( WIN32 OR MINGW )
-    find_package( XDR REQUIRED )
-    find_package( dlfcn-win32 CONFIG REQUIRED )
+  if( DEFINED _UDA_PLUGIN_REGISTRY )
+    set( UDA_IN_TREE TRUE )
+    set( UDA_PLUGINS_LIB plugins-shared )
+    set( UDA_PLUGINS_LEGACY_LIB plugins-legacy-shared )
+    set( UDA_CLIENT_LIB client-shared )
+    find_package( OpenSSL REQUIRED )
+    if( WIN32 OR MINGW )
+      find_package( XDR REQUIRED )
+      find_package( dlfcn-win32 CONFIG REQUIRED )
+    endif()
+  else()
+    set( UDA_IN_TREE FALSE )
+    set( UDA_PLUGINS_LIB UDA::plugins )
+    set( UDA_PLUGINS_LEGACY_LIB UDA::plugins_legacy )
+    set( UDA_CLIENT_LIB UDA::client_shared )
+    if( NOT TARGET UDA::plugins )
+      message( FATAL_ERROR "uda_plugin requires the shared UDA plugin SDK. Use find_package(UDA CONFIG REQUIRED COMPONENTS Plugin)." )
+    endif()
   endif()
 
   # LINK_CLIENT: the plugin uses the UDA client API (e.g. to make downstream requests). Other plugins link only the
@@ -32,7 +53,10 @@ function( uda_plugin )
   set( optionArgs LINK_CLIENT LEGACY_API )
   set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION INTERFACE_VERSION )
   set( multiValueArgs SOURCES EXTRA_INCLUDE_DIRS EXTRA_LINK_DIRS EXTRA_LINK_LIBS EXTRA_DEFINITIONS EXTRA_INSTALL_FILES EXTRA_NAMES )
-  cmake_parse_arguments( PLUGIN "${optionArgs}" "${oneValueArgs}" "${multiValueArgs}" "${ARGN}" )
+  cmake_parse_arguments( PARSE_ARGV 0 PLUGIN "${optionArgs}" "${oneValueArgs}" "${multiValueArgs}" )
+  if( NOT PLUGIN_NAME OR NOT PLUGIN_LIBNAME OR NOT PLUGIN_ENTRY_FUNC OR NOT PLUGIN_SOURCES )
+    message( FATAL_ERROR "uda_plugin requires NAME, LIBNAME, ENTRY_FUNC and SOURCES." )
+  endif()
 
   if( NOT PLUGIN_VERSION )
     set( PLUGIN_VERSION "0.0.0" )
@@ -69,13 +93,18 @@ function( uda_plugin )
   if( WIN32 )
     set_target_properties( ${PLUGIN_LIBNAME} PROPERTIES IMPORT_SUFFIX ${IMPLIB_SUFFIX} )
   endif()
-  # Report unresolved symbols when the plugin is linked, not when the server loads it.
-  if( NOT APPLE AND NOT WIN32 AND NOT MINGW AND CMAKE_COMPILER_IS_GNUCC )
+  # Report unresolved symbols when the plugin is linked, not when the server loads it. Gated on the GNU compiler
+  # variables, not on Clang: Clang is deliberately left as it was in tree, so do not widen this to the compiler id.
+  if( NOT APPLE AND NOT WIN32 AND NOT MINGW AND ( CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX ) )
     set_property( TARGET ${PLUGIN_LIBNAME} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-z,defs" )
   endif()
 
-  target_include_directories( ${PLUGIN_LIBNAME} PRIVATE ${CMAKE_SOURCE_DIR}/source )
-  target_include_directories( ${PLUGIN_LIBNAME} SYSTEM PRIVATE /opt/local/include ${PLUGIN_EXTRA_INCLUDE_DIRS} )
+  # An installed plugin gets the UDA headers from UDA::plugins
+  if( UDA_IN_TREE )
+    target_include_directories( ${PLUGIN_LIBNAME} PRIVATE ${CMAKE_SOURCE_DIR}/source )
+    target_include_directories( ${PLUGIN_LIBNAME} SYSTEM PRIVATE /opt/local/include )
+  endif()
+  target_include_directories( ${PLUGIN_LIBNAME} SYSTEM PRIVATE ${PLUGIN_EXTRA_INCLUDE_DIRS} )
 
   target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE SERVERBUILD
     UDA_PLUGIN_REGISTERED_INTERFACE_VERSION=${PLUGIN_INTERFACE_VERSION} ${PLUGIN_EXTRA_DEFINITIONS} )
@@ -86,20 +115,28 @@ function( uda_plugin )
     target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE A64 )
   endif()
 
-  set( LIBRARIES plugins-shared OpenSSL::SSL OpenSSL::Crypto )
+  set( LIBRARIES ${UDA_PLUGINS_LIB} )
+  if( UDA_IN_TREE )
+    list( APPEND LIBRARIES OpenSSL::SSL OpenSSL::Crypto )
+  endif()
   if( PLUGIN_LINK_CLIENT )
-    set( LIBRARIES client-shared ${LIBRARIES} )
+    set( LIBRARIES ${UDA_CLIENT_LIB} ${LIBRARIES} )
   endif()
   if( PLUGIN_LEGACY_API )
-    if( NOT UDA_LEGACY_PLUGIN_API )
+    if( UDA_IN_TREE AND NOT UDA_LEGACY_PLUGIN_API )
       message( FATAL_ERROR "Plugin ${PLUGIN_NAME} uses LEGACY_API but UDA_LEGACY_PLUGIN_API is OFF" )
+    elseif( NOT UDA_IN_TREE AND NOT TARGET ${UDA_PLUGINS_LEGACY_LIB} )
+      message( FATAL_ERROR "Plugin ${PLUGIN_NAME} uses LEGACY_API but this UDA package was built without the "
+        "deprecated plugin API (libuda_plugins_legacy)" )
     endif()
     # First, so that the legacy names (addIdamError(), ...) bind here and not to the client library's own copies,
     # which the server never reads
-    set( LIBRARIES plugins-legacy-shared ${LIBRARIES} )
+    set( LIBRARIES ${UDA_PLUGINS_LEGACY_LIB} ${LIBRARIES} )
   endif()
-  if( ENABLE_CAPNP )
+  if( UDA_IN_TREE AND ENABLE_CAPNP )
     list( APPEND LIBRARIES serialisation-static )
+  elseif( NOT UDA_IN_TREE AND TARGET UDA::serialisation )
+    list( APPEND LIBRARIES UDA::serialisation )
   endif()
   if( WIN32 OR MINGW )
     list( APPEND LIBRARIES XDR::XDR dlfcn-win32::dl )
@@ -126,19 +163,23 @@ function( uda_plugin )
 
   install(
     TARGETS ${PLUGIN_LIBNAME}
-    DESTINATION ${UDA_INSTALL_PLUGINDIR}
+    DESTINATION "${UDA_PLUGIN_INSTALL_LIBDIR}"
     COMPONENT plugins
   )
   install(
-    FILES ${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf
-    DESTINATION ${UDA_INSTALL_PLUGIN_CONFIGDIR}
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf"
+    DESTINATION "${UDA_PLUGIN_INSTALL_CONFIGDIR}"
     COMPONENT plugins
   )
-  foreach( INSTALL_FILE ${PLUGIN_EXTRA_INSTALL_FILES} )
-    get_filename_component( INSTALL_DIR ${INSTALL_FILE} DIRECTORY )
+  foreach( INSTALL_FILE IN LISTS PLUGIN_EXTRA_INSTALL_FILES )
+    set( INSTALL_DIR "${UDA_PLUGIN_INSTALL_CONFIGDIR}" )
+    if( NOT IS_ABSOLUTE "${INSTALL_FILE}" )
+      get_filename_component( RELATIVE_DIR "${INSTALL_FILE}" DIRECTORY )
+      string( APPEND INSTALL_DIR "/${RELATIVE_DIR}" )
+    endif()
     install(
-      FILES ${INSTALL_FILE}
-      DESTINATION ${UDA_INSTALL_PLUGIN_CONFIGDIR}/${INSTALL_DIR}
+      FILES "${INSTALL_FILE}"
+      DESTINATION "${INSTALL_DIR}"
       COMPONENT plugins
     )
   endforeach()
@@ -158,15 +199,26 @@ function( uda_plugin )
       "${PLUGIN_EXTENSION}, ${PLUGIN_INTERFACE_VERSION}, 1, 1, ${PLUGIN_DESCRIPTION}, ${PLUGIN_EXAMPLE}\n" )
   endforeach()
   file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf" "${_CONF}" )
-  file( APPEND "${CMAKE_CURRENT_BINARY_DIR}/../udaPlugins.conf" "${_CONF}" )
+  if( UDA_IN_TREE )
+    file( APPEND "${_UDA_PLUGIN_REGISTRY}" "${_CONF}" )
+    # Installed whether or not this plugin has a fragment (see source/server/CMakeLists.txt)
+    file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/etc/plugins.d" )
+  endif()
 
-  file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/etc/plugins.d" )
   if( NOT "${PLUGIN_CONFIG_FILE}" STREQUAL "" )
+    if( UDA_IN_TREE )
+      set( FRAGMENT "${CMAKE_BINARY_DIR}/etc/plugins.d/${PLUGIN_CONFIG_FILE}" )
+    else()
+      set( FRAGMENT "${CMAKE_CURRENT_BINARY_DIR}/${PLUGIN_CONFIG_FILE}" )
+    endif()
     configure_file(
       "${CMAKE_CURRENT_LIST_DIR}/${PLUGIN_CONFIG_FILE}.in"
-      "${CMAKE_BINARY_DIR}/etc/plugins.d/${PLUGIN_CONFIG_FILE}"
+      "${FRAGMENT}"
       @ONLY
     )
+    if( NOT UDA_IN_TREE )
+      install( FILES "${FRAGMENT}" DESTINATION "${UDA_PLUGIN_INSTALL_FRAGMENTDIR}" COMPONENT plugins )
+    endif()
   endif()
 
 endfunction()

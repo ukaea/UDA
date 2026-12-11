@@ -11,7 +11,7 @@ if( NOT ENABLE_TLS AND NOT ENABLE_OIDC_AUTH )
     target_include_directories( authentication-server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
     target_link_libraries( authentication-server-objects PRIVATE nlohmann_json::nlohmann_json )
   endif()
-  install( FILES auth_build_info.h claim_access.h claims.h DESTINATION include/uda/authentication )
+  install( FILES auth_build_info.h claim_access.h claims.h DESTINATION include/uda/authentication COMPONENT development )
   return()
 endif()
 
@@ -98,4 +98,5 @@ endif()
 
 install( FILES ${HEADER_FILES}
   DESTINATION include/uda/authentication
+  COMPONENT development
 )

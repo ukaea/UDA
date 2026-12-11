@@ -18,6 +18,15 @@
 #  define LIBRARY_API
 #endif
 
+// Marks a separately built plugin's entry point without changing imports of the core API.
+#if defined(_WIN32)
+#  define UDA_PLUGIN_API __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define UDA_PLUGIN_API __attribute__((visibility("default")))
+#else
+#  define UDA_PLUGIN_API
+#endif
+
 // The library-global error stack and logger (addIdamError(), UDA_LOG, ...) and the helper forms that report through
 // them (makeRequestData(), printDataBlock(), ...) are declared only where code can use them: not in the plugin
 // support library (UDA_COMMON_BUILD), which has no such state, nor in plugins that have opted out of the deprecated

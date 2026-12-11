@@ -32,10 +32,12 @@ function( uda_install_library TARGET NAME )
   if( ARG_EXPORT )
     set( _export EXPORT ${ARG_EXPORT} )
   endif()
+  # COMPONENT is given before the artifact kinds so that it applies to all of them: after ARCHIVE it would bind to
+  # ARCHIVE alone, leaving the runtime libraries in the default component.
   install( TARGETS ${TARGET} ${_export}
+    COMPONENT ${_component}
     RUNTIME DESTINATION ${UDA_INSTALL_BINDIR}
     LIBRARY DESTINATION ${UDA_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${UDA_INSTALL_LIBDIR}
-    COMPONENT ${_component}
   )
 endfunction()

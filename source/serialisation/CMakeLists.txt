@@ -21,7 +21,13 @@ foreach( _VARIANT IN LISTS _VARIANTS )
   target_include_directories( ${_TARGET}
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/extlib/GSL-4.0.0/include
   )
-  uda_install_library( ${_TARGET} ${PROJECT_NAME}_serialisation )
+  if( _VARIANT STREQUAL SHARED )
+    # Plugins built outside the source tree link this (as UDA::serialisation) when the package has capnp support. It stays in client-runtime, as pyuda needs it.
+    set_target_properties( ${_TARGET} PROPERTIES EXPORT_NAME serialisation )
+    uda_install_library( ${_TARGET} ${PROJECT_NAME}_serialisation EXPORT UDAPluginTargets )
+  else()
+    uda_install_library( ${_TARGET} ${PROJECT_NAME}_serialisation )
+  endif()
 endforeach()
 
 file( GLOB HEADER_FILES "*.h" )

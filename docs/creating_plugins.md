@@ -289,3 +289,54 @@ for example holding onto file handles to avoid re-opening files.
 
 You can use the structure as provided or implement the functionality however you desire as long as each call
 to the entry function handles the function requested and returns an error code accordingly.
+
+## Building against an installed UDA
+
+Set `CMAKE_PREFIX_PATH` to a UDA installation containing the development headers,
+client runtime and plugin libraries. To install into the same tree, set
+`CMAKE_INSTALL_PREFIX` to the UDA prefix as well. Use the installed helper in
+your plugin's `CMakeLists.txt`.
+
+```cmake
+cmake_minimum_required(VERSION 3.12)
+project(my_uda_plugin LANGUAGES CXX)
+
+find_package(UDA CONFIG REQUIRED COMPONENTS Plugin)
+uda_plugin(
+  NAME EXAMPLE
+  LIBNAME example_plugin
+  ENTRY_FUNC examplePlugin
+  SOURCES example.cpp
+  DESCRIPTION "Example UDA plugin"
+  EXAMPLE "EXAMPLE::read()"
+)
+```
+
+Define the entry point with C linkage and mark it `UDA_PLUGIN_API`, which
+exports the plugin entry point on Windows.
+
+```cpp
+#include <plugins/udaPlugin.h>
+
+extern "C" UDA_PLUGIN_API int examplePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    return setReturnDataIntScalar(plugin_interface->data_block, 42, "Example value");
+}
+```
+
+The helper links only the plugin support library (`UDA::plugins`). Add `LINK_CLIENT` if the plugin uses the
+client API (`UDA::client_shared`), and `LEGACY_API` if it still uses the deprecated plugin API (`UDA::plugins_legacy`,
+present only when the package was built with `UDA_LEGACY_PLUGIN_API`; otherwise configuration stops with an error).
+`INTERFACE_VERSION` works as in the source tree. Supply any additional
+dependencies with `EXTRA_LINK_LIBS` and extra headers with `EXTRA_INCLUDE_DIRS`.
+The `plugins` install component places the library and its
+`udaPlugins_EXAMPLE.conf` registration file in the directories for the UDA
+install layout. Override them with `UDA_PLUGIN_INSTALL_LIBDIR` and
+`UDA_PLUGIN_INSTALL_CONFIGDIR` if your deployment uses another layout.
+`CONFIG_FILE` configures a `.in` template from the calling source directory
+and installs it under `UDA_PLUGIN_INSTALL_FRAGMENTDIR`.
+
+Run UDA's `install_plugin install EXAMPLE` against that configuration directory
+to add the entry to the server's registry. For a staging installation, deploy
+the library and registration file to the server's configured plugin directories
+before registering the plugin.

@@ -22,6 +22,9 @@
 #include <logging/logging.h>
 #ifndef NOXMLPARSER
 
+#include <libxml/parser.h>
+#include <libxml/xmlmemory.h>
+
 #include <clientserver/udaTypes.h>
 #include <clientserver/stringUtils.h>
 #include <clientserver/parseOperation.h>
