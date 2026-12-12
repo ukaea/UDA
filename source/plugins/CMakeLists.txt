@@ -115,6 +115,12 @@ elseif( TIRPC_FOUND )
   set( LINK_LIB ${LINK_LIB} TIRPC::TIRPC )
 endif()
 
+# The plugin loader (server/pluginLoader.cpp) and the ABI stamp check (pluginAbiCheck.h) call dlopen, dlsym, dlerror and
+# dladdr. Before glibc 2.34 those are in libdl, so libuda_plugins must link it to record NEEDED libdl.
+if( NOT WIN32 AND NOT MINGW )
+  set( LINK_LIB ${LINK_LIB} ${CMAKE_DL_LIBS} )
+endif()
+
 # Objects need the same headers and dependencies as the archives that contain them.
 target_link_libraries( plugins-objects PRIVATE ${LINK_LIB} Boost::boost )
 
