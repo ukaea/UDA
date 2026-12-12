@@ -57,7 +57,6 @@ jobs:
   # Builds a client-only pyuda wheel, installs it into a Python 3.10 virtual
   # environment and runs the server-independent MATLAB suite against it. R2023a
   # supports Python 3.8 to 3.10 through pyenv, so 3.10 is the newest it accepts.
-  # This job has not run yet: it first runs when this workflow is pushed.
   test_core:
     runs-on: ubuntu-22.04
     steps:
@@ -116,11 +115,23 @@ jobs:
         with:
           release: R2023a
 
-      # Python runs out of process, so MATLAB's bundled libraries should not
-      # clash with the system ones that the UDA client loads. If the first run
-      # fails with "GLIBCXX not found" (MATLAB's bundled libstdc++ is older than
-      # the system one), add LD_PRELOAD: /usr/lib/x86_64-linux-gnu/libstdc++.so.6
-      # to this step's env. Do not preload pre-emptively.
+      # Observed on R2023a: the out-of-process Python host (pycli) loads libstdc++ from MATLAB's own
+      # sys/os/glnxa64 directory, which lacks GLIBCXX_3.4.29, so importing cpyuda fails. Setting
+      # LD_PRELOAD for the test step did not help: pycli does not inherit it. The usual workaround is
+      # to move MATLAB's libstdc++.so.6 aside, so the loader falls back to the system library.
+      - name: Use the system libstdc++ in MATLAB
+        run: |
+          matlab_bin="$(command -v matlab)" || { echo "matlab is not on PATH" >&2; exit 1; }
+          matlab_root="$(dirname "$(dirname "$(readlink -f "$matlab_bin")")")"
+          lib="$matlab_root/sys/os/glnxa64/libstdc++.so.6"
+          if [ ! -e "$lib" ] && [ ! -L "$lib" ]; then
+            echo "Expected MATLAB's libstdc++ at $lib" >&2
+            exit 1
+          fi
+          mv "$lib" "$lib.bak" 2>/dev/null || sudo mv "$lib" "$lib.bak"
+          test ! -e "$lib"
+          echo "Moved aside $lib"
+
       - name: Run the server-independent MATLAB tests
         uses: matlab-actions/run-command@v3
         env:

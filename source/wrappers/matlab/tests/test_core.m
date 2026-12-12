@@ -4,13 +4,16 @@ end
 
 function setupOnce(testCase)
     folder = string(fileparts(mfilename('fullpath')));
-    py.sys.path.insert(int32(0), folder);
+    % Bind the list first: MATLAB does not allow dot indexing into py.sys.path directly.
+    search_path = py.sys.path;
+    search_path.insert(int32(0), folder);
     addTeardown(testCase, @remove_python_path, folder);
     testCase.TestData.fixtures = py.importlib.import_module("matpyuda_test_fixtures");
 end
 
 function remove_python_path(folder)
-    py.sys.path.remove(folder);
+    search_path = py.sys.path;
+    search_path.remove(folder);
 end
 
 function test_client_properties(testCase)

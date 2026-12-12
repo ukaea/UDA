@@ -4,9 +4,9 @@
 The initial target pairing is MATLAB R2023a with CPython 3.9 (R2023a supports
 Python 3.8 to 3.10). The CI job runs the newest supported Python, 3.10, with
 Python out of process. The Python side has been checked with NumPy 2.0.2, the
-newest NumPy with Python 3.9 wheels. The **Build MATLAB toolbox** workflow has a
-`test_core` job that runs `test_core.m` on that pairing, but it has not yet run:
-treat the pairing as unvalidated until it passes. Select a Python version
+newest NumPy with Python 3.9 wheels; CI does not test Python 3.9. The
+`test_core` job of the **Build MATLAB toolbox** workflow runs `test_core.m` on
+R2023a with Python 3.10 out of process on Linux. Select a Python version
 supported by your MATLAB release and use a matching `pyuda` build.
 See the [MathWorks Python compatibility table](https://www.mathworks.com/support/requirements/python-compatibility.html).
 
@@ -61,6 +61,26 @@ Install PyUDA built from this checkout in MATLAB's Python environment. Add
 
 MATLAB extensions such as `uda-mast` can subclass `pyuda.matlab.Client` from
 Python and use the core `.mltbx` as their MATLAB add-on dependency.
+
+## Linux: MATLAB's bundled libstdc++
+
+On Linux, MATLAB loads its own `libstdc++.so.6` from
+`<matlabroot>/sys/os/glnxa64`, including into the out-of-process Python host.
+R2023a's copy is older than the one `pyuda` is built against on current
+distributions, so importing `pyuda` fails with an error naming a missing
+`GLIBCXX_3.4.29` (or later) symbol version. Setting `LD_PRELOAD` does not help
+with Python out of process. CI works around this by renaming MATLAB's copy so
+the system library is used:
+
+```sh
+mv "<matlabroot>/sys/os/glnxa64/libstdc++.so.6" \
+   "<matlabroot>/sys/os/glnxa64/libstdc++.so.6.bak"
+```
+
+This changes the MATLAB installation for all of its users, so on shared
+systems agree it with whoever administers MATLAB, or build `pyuda` against a
+toolchain no newer than MATLAB's libstdc++. To undo it, rename the `.bak` file
+back. Reinstalling or updating MATLAB may restore the bundled library.
 
 ## API
 

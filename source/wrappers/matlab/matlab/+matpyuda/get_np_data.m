@@ -36,10 +36,9 @@ function data = get_np_data(value)
     try
       data = reshape_result(feval(matlab_type, array), shape);
       return
-    catch exception
-      if ~strcmp(exception.identifier, 'MATLAB:invalidConversion')
-        rethrow(exception)
-      end
+    catch
+      % The direct conversion may not work in every interpreter mode (out of process, for one;
+      % unverified): fall back to the byte copy below, which handles every supported dtype.
     end
   end
 
