@@ -2,7 +2,10 @@ include( UDAStrictFloat )
 uda_pin_floating_point( ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
 add_executable( test_compress_dim compress_dim.test.cpp ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
 target_include_directories( test_compress_dim PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
-target_link_libraries( test_compress_dim PRIVATE Catch2::Catch2WithMain )
+# compressDim.h includes udaStructs.h, which includes parseXML.h and so the libxml2 headers (not necessarily on the
+# default include path: /usr/include/libxml2 on Linux).
+find_package( LibXml2 REQUIRED )
+target_link_libraries( test_compress_dim PRIVATE LibXml2::LibXml2 Catch2::Catch2WithMain )
 add_test( NAME TestCompressDim COMMAND test_compress_dim )
 
 if( CLIENT_ONLY AND WIN32 )
