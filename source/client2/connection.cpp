@@ -11,7 +11,7 @@
 
 #include <cstdlib>
 #include <cerrno>
-#include <csignal>
+#include <authentication/sigpipeGuard.h>
 #include <vector>
 #include <string>
 #include <boost/algorithm/string.hpp>
@@ -43,6 +43,7 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/manageSockets.h>
+#include <clientserver/socketIO.h>
 #include <logging/logging.h>
 
 #include "host_list.hpp"
@@ -561,89 +562,46 @@ void uda::client::Connection::close_down(ClosedownType type)
     canceller_.reset();
 }
 
-void update_select_params(int fd, fd_set *rfds, struct timeval *tv) {
-    FD_ZERO(rfds);
-    FD_SET(fd, rfds);
-    tv->tv_sec = 0;
-    tv->tv_usec = 500;    // in microsecs => 0.5 ms wait
-}
-
 int uda::client::writeout(void* iohandle, char* buf, int count)
 {
-#ifndef _WIN32
-    void (* OldSIGPIPEHandler)(int);
-#endif
     int rc = 0;
-    size_t BytesSent = 0;
-
-    fd_set wfds;
-    struct timeval tv = {};
-
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
-    update_select_params(*io_data->client_socket, &wfds, &tv);
+    // A write to a peer that has gone returns EPIPE rather than raising SIGPIPE, which would end the application with
+    // status 141. The guard keeps the signal from being delivered for this write only (see sigpipeGuard.h): the
+    // application's SIGPIPE handling is never changed, and other threads are unaffected.
+    int write_errno = 0;
+    {
+        uda::authentication::SigpipeGuard sigpipe_guard;
 
-    errno = 0;
+        // Write to socket, checking for EINTR, as happens if called from IDL
 
-    while (select(*io_data->client_socket + 1, nullptr, &wfds, nullptr, &tv) <= 0) {
+        errno = 0;
+        rc = udaWriteAll(*io_data->client_socket, buf, count);    // continues after a short write
+        write_errno = errno;
+    }
 
-        if (errno == ECONNRESET || errno == ENETUNREACH || errno == ECONNREFUSED) {
-            if (errno == ECONNRESET) {
+    if (rc < 0) {
+        switch (write_errno) {
+            case ECONNRESET:
+            case EPIPE:
                 UDA_LOG(UDA_LOG_DEBUG, "ECONNRESET error!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, -2,
                              "ECONNRESET: The server program has crashed or closed the socket unexpectedly");
                 return -2;
-            } else {
-                if (errno == ENETUNREACH) {
-                    UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
-                    return -3;
-                } else {
-                    UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
-                    return -4;
-                }
-            }
+            case ENETUNREACH:
+                UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
+                return -3;
+            case ECONNREFUSED:
+                UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
+                return -4;
+            default:
+                addIdamError(UDA_SYSTEM_ERROR_TYPE, __func__, write_errno, "");
+                return -1;
         }
-
-        update_select_params(*io_data->client_socket, &wfds, &tv);
     }
-
-    /* UNIX version
-
-     Ignore the SIG_PIPE signal.  Standard behaviour terminates
-     the application with an error code of 141.  When the signal
-     is ignored, write calls (when there is no server process to
-     communicate with) will return with errno set to EPIPE
-    */
-
-#ifndef _WIN32
-    if ((OldSIGPIPEHandler = signal(SIGPIPE, SIG_IGN)) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to ignore SIG_PIPE");
-        return -1;
-    }
-#endif
-
-    // Write to socket, checking for EINTR, as happens if called from IDL
-
-    while (BytesSent < (unsigned int)count) {
-#ifndef _WIN32
-        while (((rc = (int)write(*io_data->client_socket, buf, count)) == -1) && (errno == EINTR)) {}
-#else
-        while (((rc = send(*io_data->client_socket, buf , count, 0)) == SOCKET_ERROR) && (errno == EINTR)) {}
-#endif
-        BytesSent += rc;
-        buf += rc;
-    }
-
-// Restore the original SIGPIPE handler set by the application
-
-#ifndef _WIN32
-    if (signal(SIGPIPE, OldSIGPIPEHandler) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to restore SIG_PIPE handler");
-        return -1;
-    }
-#endif
 
     return rc;
 }
@@ -651,22 +609,11 @@ int uda::client::writeout(void* iohandle, char* buf, int count)
 int uda::client::readin(void* iohandle, char* buf, int count)
 {
     int rc;
-    fd_set rfds;
-    struct timeval tv = {};
-
-    int maxloop = 0;
-
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
     errno = 0;
 
-    /* Wait till it is possible to read from socket */
-
-    update_select_params(*io_data->client_socket, &rfds, &tv);
-
-    while ((select(*io_data->client_socket + 1, &rfds, nullptr, nullptr, &tv) <= 0) && maxloop++ < MAXLOOP) {
-        update_select_params(*io_data->client_socket, &rfds, &tv);        // Keep trying ...
-    }
+    // The socket is blocking: read() waits until the server answers or hangs up, with no polling
 
     // Read from it, checking for EINTR, as happens if called from IDL
 

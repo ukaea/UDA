@@ -31,6 +31,7 @@ set( SRC_FILES
   initStructs.cpp
   makeRequestBlock.cpp
   manageSockets.cpp
+  socketIO.cpp
   parseOperation.cpp
   parseXML.cpp
   printStructs.cpp

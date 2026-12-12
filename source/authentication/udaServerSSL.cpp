@@ -8,7 +8,8 @@
 
 #include <ctime>
 #include <cerrno>
-#include <fcntl.h>
+#include <cstring>
+#include <clientserver/socketIO.h>
 #include <sys/socket.h>
 #include <initializer_list>
 #include <memory>
@@ -154,6 +155,9 @@ static SslCtxPtr create_server_context()
     }
     SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
                                    SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+#ifdef SSL_OP_NO_RENEGOTIATION
+    SSL_CTX_set_options(ctx.get(), SSL_OP_NO_RENEGOTIATION);    // no mid-stream handshakes for the I/O callbacks
+#endif
     UDA_LOG(UDA_LOG_DEBUG, "SSL Context created (TLS 1.2 minimum)\n");
     return ctx;
 }
@@ -561,42 +565,10 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
 {
     int rc;
 
-    fd_set wfds;
-    struct timeval tv = {};
-
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
-    setSelectParms(g_state.ssl_socket, &wfds, &tv, io_data->server_tot_block_time);
-
-    while ((rc = select(g_state.ssl_socket + 1, nullptr, &wfds, nullptr, &tv)) <= 0) {
-
-        if (rc < 0) {
-            if (errno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Client Socket is closed! Closing server down.\n");
-            } else {
-                UDA_LOG(UDA_LOG_DEBUG, "Read error - %s\n", strerror(errno));
-                UDA_LOG(UDA_LOG_DEBUG, "Closing server down.\n");
-            }
-            return -1;
-        }
-
-#ifndef _WIN32
-        int fopts = 0;
-        if (fcntl(g_state.ssl_socket, F_GETFL, &fopts) < 0 || errno == EBADF) {
-            UDA_LOG(UDA_LOG_DEBUG, "Client Socket is closed! Closing server down.\n");
-            return -1;
-        }
-#endif
-
-        *io_data->server_tot_block_time += tv.tv_usec / 1000;
-
-        if (*io_data->server_tot_block_time / 1000 > *io_data->server_timeout) {
-            UDA_LOG(UDA_LOG_DEBUG, "Total Blocking Time: %d (ms). Closing server down.\n",
-                    *io_data->server_tot_block_time);
-            return -1;
-        }
-
-        updateSelectParms(g_state.ssl_socket, &wfds, &tv, *io_data->server_tot_block_time);
+    if (!serverWaitForClient(g_state.ssl_socket, true, io_data)) {
+        return -1;
     }
 
     rc = SSL_write(g_state.ssl.get(), buf, count);
@@ -614,12 +586,6 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
             reportServerSSLErrorCode(rc);
             UDA_LOG(UDA_LOG_DEBUG, "Write to socket failed!\n");
             UDA_ADD_ERROR(999, "Write to socket failed!");
-#ifndef _WIN32
-            int fopts = 0;
-            if (fcntl(g_state.ssl_socket, F_GETFL, &fopts) < 0 || errno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Client Socket is closed! Closing server down.\n");
-            }
-#endif
             return -1;
     }
 
@@ -629,49 +595,19 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
 int readUdaServerSSL(void* iohandle, char* buf, int count)
 {
     int rc;
-    fd_set rfds;
-    struct timeval tv, tvc;
 
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
-    setSelectParms(g_state.ssl_socket, &rfds, &tv, io_data->server_tot_block_time);
-    tvc = tv;
-
-    while ((rc = select(g_state.ssl_socket + 1, &rfds, nullptr, nullptr, &tvc)) <= 0) {
-
-        if (rc < 0) {
-            if (errno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Client Socket is closed! Closing server down.\n");
-            } else {
-                UDA_LOG(UDA_LOG_DEBUG, "Read error - %s\n", strerror(errno));
-                UDA_LOG(UDA_LOG_DEBUG, "Closing server down.\n");
-            }
-            return -1;
-        }
-
-        *io_data->server_tot_block_time += (int)tv.tv_usec / 1000;
-
-        if (*io_data->server_tot_block_time > 1000 * *io_data->server_timeout) {
-            UDA_LOG(UDA_LOG_DEBUG, "Total Wait Time Exceeds Lifetime Limit = %d (ms). Closing server down.\n",
-                    *io_data->server_timeout * 1000);
-            return -1;
-        }
-
-#ifndef _WIN32
-        int fopts = 0;
-        if (fcntl(g_state.ssl_socket, F_GETFL, &fopts) < 0 || errno == EBADF) {
-            UDA_LOG(UDA_LOG_DEBUG, "Client Socket is closed! Closing server down.\n");
-            return -1;
-        }
-#endif
-
-        updateSelectParms(g_state.ssl_socket, &rfds, &tv, *io_data->server_tot_block_time);
-        tvc = tv;
-    }
-
+    // Plaintext OpenSSL has already decrypted is returned without waiting: the socket may be empty while it holds
+    // the rest of a record.
+    bool wait_for_write = false;
     int blocked;
     do {
         blocked = 0;
+        if (!SSL_has_pending(g_state.ssl.get()) && !serverWaitForClient(g_state.ssl_socket, wait_for_write, io_data)) {
+            return -1;
+        }
+        wait_for_write = false;
         rc = SSL_read(g_state.ssl.get(), buf, count);
 
         switch (SSL_get_error(g_state.ssl.get(), rc)) {
@@ -689,10 +625,10 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
                 break;
 
             case SSL_ERROR_WANT_WRITE:
-                reportServerSSLErrorCode(rc);
-                UDA_LOG(UDA_LOG_DEBUG, "A read operation failed!\n");
-                UDA_ADD_ERROR(999, "A read operation failed!");
-                return -1;
+                // The read needs to send first (a TLS 1.2 renegotiation, say): wait until the socket is writable
+                blocked = 1;
+                wait_for_write = true;
+                break;
 
             case SSL_ERROR_SYSCALL:
                 reportServerSSLErrorCode(rc);
@@ -704,13 +640,6 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
                 reportServerSSLErrorCode(rc);
                 UDA_LOG(UDA_LOG_DEBUG, "Read from socket failed!\n");
                 UDA_ADD_ERROR(999, "Read from socket failed!");
-#ifndef _WIN32
-                int fopts = 0;
-                if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
-                    errno == EBADF) {
-                    UDA_LOG(UDA_LOG_DEBUG, "writeUdaServerSSL: Client Socket is closed! Closing server down.\n");
-                }
-#endif
                 return -1;
         }
 

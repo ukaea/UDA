@@ -5,6 +5,7 @@
 *        0 (False) if No Request within the Time Limit
 *
 *--------------------------------------------------------------*/
+#include <clientserver/socketIO.h>
 #include "sleepServer.h"
 
 #include <logging/logging.h>
@@ -32,7 +33,7 @@ int sleepServer(XDR* server_input, XDR* server_output, LOGMALLOCLIST* logmallocl
 
         UDA_LOG(UDA_LOG_DEBUG, "Protocol 3 Error Listening for Wake-up %d\n", err);
 
-        if (server_tot_block_time <= 1000 * server_timeout) {
+        if (server_tot_block_time <= udaIdleLimitMs(server_timeout)) {
             addIdamError(UDA_CODE_ERROR_TYPE, "sleepServer", err, "Protocol 3 Error: Listening for Server Wake-up");
         }
         return 0;

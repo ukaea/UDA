@@ -1,7 +1,8 @@
+#include <clientserver/socketIO.h>
+#include <fmt/format.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fmt/format.h>
 #if defined(__GNUC__)
 #include <strings.h>
 #else
@@ -1124,7 +1125,7 @@ int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, 
     // Server Destruct.....
 
     UDA_LOG(UDA_LOG_DEBUG, "Server Shutting Down\n");
-    if (server_tot_block_time > 1000 * server_timeout) {
+    if (server_tot_block_time > udaIdleLimitMs(server_timeout)) {
         UDA_LOG(UDA_LOG_DEBUG, "Server Timeout after %d secs\n", server_timeout);
     }
 

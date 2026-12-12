@@ -1,0 +1,294 @@
+// Socket I/O callbacks of the server (server_read / server_write): short writes, EINTR, idle accounting, wake-ups
+// and descriptor numbers above FD_SETSIZE. Written ahead of the fix (uda-8xg.15): each case documents a defect of
+// the select()-slice implementation.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <pthread.h>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <server/createXDRStream.h>
+#include <climits>
+
+#include <clientserver/socketIO.h>
+#include <server/writer.h>
+#include <plugins/pluginStructs.h>
+
+extern int serverSocket;
+
+// Link-time stub: only serverParseServerSide (not exercised here) refers to it.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) int findPluginRequestByFormat(const char*, const PLUGINLIST*) { return -1; }
+#endif
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+long long ms_since(Clock::time_point t0)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+}
+
+struct SocketPair {
+    int fd[2] = {-1, -1};
+    SocketPair()
+    {
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    }
+    ~SocketPair()
+    {
+        for (int f : fd) {
+            if (f >= 0) close(f);
+        }
+    }
+};
+
+std::atomic<int> g_alarms{0};
+
+void on_alarm(int) { ++g_alarms; }
+
+// Helper threads must not take the SIGALRM storm: it is aimed at the thread under test
+void block_alarm()
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGALRM);
+    pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+// A SIGALRM every `usec` microseconds, handled without SA_RESTART so that blocking calls return EINTR
+struct SignalStorm {
+    struct sigaction old_action = {};
+    explicit SignalStorm(long usec)
+    {
+        struct sigaction action = {};
+        action.sa_handler = on_alarm;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGALRM, &action, &old_action);
+        itimerval timer = {};
+        timer.it_interval.tv_usec = timer.it_value.tv_usec = static_cast<decltype(timer.it_value.tv_usec)>(usec);
+        setitimer(ITIMER_REAL, &timer, nullptr);
+    }
+    ~SignalStorm()
+    {
+        itimerval off = {};
+        setitimer(ITIMER_REAL, &off, nullptr);
+        sigaction(SIGALRM, &old_action, nullptr);
+    }
+};
+
+struct ServerSocket {
+    int old;
+    explicit ServerSocket(int fd) : old(serverSocket) { serverSocket = fd; }
+    ~ServerSocket() { serverSocket = old; }
+};
+
+struct Io {
+    int tot_block_time = 0;
+    int timeout = 0;
+    IoData data;
+    explicit Io(int timeout_seconds) : timeout(timeout_seconds)
+    {
+        data.server_tot_block_time = &tot_block_time;
+        data.server_timeout = &timeout;
+    }
+};
+
+} // namespace
+
+// A write interrupted by a signal after sending part of the buffer must continue from where it stopped, with the
+// remaining length. The reader counts what arrives until end of stream.
+TEST_CASE("server_write sends exactly the bytes it is given across short writes", "[socket_io][server]")
+{
+    constexpr size_t N = 3 * 1024 * 1024;
+    constexpr size_t PAD = 4 * 1024 * 1024;     // what an over-long write would send after the buffer
+    std::vector<char> storage(N + PAD, '\x5a');
+    for (size_t i = 0; i < N; ++i) storage[i] = static_cast<char>(i * 31 + (i >> 8));
+
+    SocketPair sp;
+    int small = 4096;
+    setsockopt(sp.fd[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+    setsockopt(sp.fd[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+
+    std::vector<char> received;
+    std::thread reader([&] {
+        block_alarm();
+        char buf[8192];
+        for (;;) {
+            ssize_t n = read(sp.fd[1], buf, sizeof buf);
+            if (n <= 0) break;
+            received.insert(received.end(), buf, buf + n);
+            if (received.size() < N / 2) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+
+    Io io(60);
+    int rc;
+    int alarms = 0;
+    {
+        ServerSocket s(sp.fd[0]);
+        g_alarms = 0;
+        SignalStorm storm(300);    // interrupts the blocked write after it has sent part of the buffer
+        rc = server_write(&io.data, storage.data(), static_cast<int>(N));
+        alarms = g_alarms;
+    }
+    shutdown(sp.fd[0], SHUT_WR);
+    reader.join();
+
+    REQUIRE(alarms > 10);    // signals arrived during the write; the pre-fix runs (macOS and Linux) show these produce short writes
+    REQUIRE(rc >= 0);
+    REQUIRE(received.size() == N);
+    REQUIRE(std::memcmp(received.data(), storage.data(), N) == 0);
+}
+
+// The idle limit is real elapsed time: signals must neither shorten nor lengthen it
+TEST_CASE("server_read idle timeout is elapsed time even when signals interrupt the wait", "[socket_io][server]")
+{
+    SocketPair sp;
+    Io io(1);
+    char byte;
+    ServerSocket s(sp.fd[0]);
+
+    SignalStorm storm(200);
+    const auto t0 = Clock::now();
+    const int rc = server_read(&io.data, &byte, 1);
+    const long long elapsed = ms_since(t0);
+
+    REQUIRE(rc == -1);
+    REQUIRE(elapsed >= 950);
+    REQUIRE(elapsed <= 1400);
+    REQUIRE(io.tot_block_time > 1000);    // strictly past the limit: what the shut-down code tests for
+    REQUIRE(udaIdleLimitMs(1) == 1000);
+    REQUIRE(udaIdleLimitMs(2000000000) == INT_MAX);    // a client-supplied lifetime cannot overflow
+    REQUIRE(udaIdleLimitMs(-5) == 0);
+}
+
+TEST_CASE("server_read accounts the time it waited in server_tot_block_time", "[socket_io][server]")
+{
+    SocketPair sp;
+    Io io(10);
+    char byte;
+    ServerSocket s(sp.fd[0]);
+
+    bool sent = false;    // checked after the join: Catch2 assertions stay out of helper threads
+    std::thread sender([&] {
+        block_alarm();
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const char c = 'x';
+        sent = write(sp.fd[1], &c, 1) == 1;
+    });
+    SignalStorm storm(200);
+    const auto t0 = Clock::now();
+    const int rc = server_read(&io.data, &byte, 1);
+    const long long elapsed = ms_since(t0);
+    sender.join();
+
+    REQUIRE(sent);
+    REQUIRE(rc == 1);
+    REQUIRE(elapsed >= 380);
+    // total waiting time ~ elapsed (one slice of slack)
+    REQUIRE(io.tot_block_time >= elapsed - 50);
+    REQUIRE(io.tot_block_time <= elapsed + 50);
+}
+
+// The idle limit applies to each wait, not to the whole transfer: the count starts again for every server_read/server_write
+// call. A long exchange made of short waits must never trip it.
+TEST_CASE("a slow transfer made of waits shorter than the idle limit is never cut off", "[socket_io][server]")
+{
+    SocketPair sp;
+    Io io(1);
+    ServerSocket s(sp.fd[0]);
+
+    bool sent_all = true;    // checked after the join: Catch2 assertions stay out of helper threads
+    std::thread sender([&] {
+        block_alarm();
+        for (int i = 0; i < 5; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            const char c = static_cast<char>('a' + i);
+            sent_all = sent_all && write(sp.fd[1], &c, 1) == 1;
+        }
+    });
+    const auto t0 = Clock::now();
+    for (int i = 0; i < 5; ++i) {
+        char byte = 0;
+        REQUIRE(server_read(&io.data, &byte, 1) == 1);
+        REQUIRE(byte == 'a' + i);
+        REQUIRE(io.tot_block_time <= 800);    // this wait only, not the transfer so far
+    }
+    sender.join();
+    REQUIRE(sent_all);
+    REQUIRE(ms_since(t0) >= 2800);              // longer than the 1 s limit: the whole exchange
+}
+
+// An idle server blocks in the kernel: no periodic wake-ups
+TEST_CASE("server_read does not wake up while idle", "[socket_io][server]")
+{
+    SocketPair sp;
+    Io io(1);
+    char byte;
+    ServerSocket s(sp.fd[0]);
+
+    rusage before = {};
+    getrusage(RUSAGE_SELF, &before);
+    std::thread waiter([&] { server_read(&io.data, &byte, 1); });
+    waiter.join();
+    rusage after = {};
+    getrusage(RUSAGE_SELF, &after);
+
+    const long switches = (after.ru_nvcsw - before.ru_nvcsw) + (after.ru_nivcsw - before.ru_nivcsw);
+    INFO("context switches during one idle second: " << switches);
+    REQUIRE(switches < 50);    // select slices of 1 ms then 10 ms give several hundred
+}
+
+// select()/FD_SET cannot represent a descriptor number >= FD_SETSIZE. Run in a child: the old code corrupts memory.
+TEST_CASE("server_read and server_write work on a descriptor number above FD_SETSIZE", "[socket_io][server]")
+{
+    rlimit limit = {};
+    getrlimit(RLIMIT_NOFILE, &limit);
+    if (limit.rlim_cur < 1600) {
+        limit.rlim_cur = limit.rlim_max < 1600 ? limit.rlim_max : 1600;
+        setrlimit(RLIMIT_NOFILE, &limit);
+    }
+    SocketPair sp;
+    const int high = 1500;
+    if (dup2(sp.fd[0], high) != high) {
+        SKIP("cannot create a descriptor above FD_SETSIZE (RLIMIT_NOFILE)");
+    }
+
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        alarm(15);    // a hang is a failure, not a stuck test run
+        Io io(5);
+        serverSocket = high;
+        const char out[] = "ping";
+        char in[8] = {};
+        int status = 0;
+        if (write(sp.fd[1], out, 4) != 4) _exit(10);
+        if (server_read(&io.data, in, sizeof in) != 4 || std::memcmp(in, "ping", 4) != 0) status = 11;
+        char reply[] = "pong";
+        if (server_write(&io.data, reply, 4) < 0) status = 12;
+        char back[8] = {};
+        if (read(sp.fd[1], back, 4) != 4 || std::memcmp(back, "pong", 4) != 0) status = 13;
+        _exit(status);
+    }
+    int wstatus = 0;
+    waitpid(pid, &wstatus, 0);
+    close(high);
+    INFO("child wait status " << wstatus);
+    REQUIRE(WIFEXITED(wstatus));
+    REQUIRE(WEXITSTATUS(wstatus) == 0);
+}

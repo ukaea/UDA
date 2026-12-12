@@ -3,6 +3,7 @@
 #include "clientserver/xdrlib.h"
 #include "clientserver/protocol.h"
 #include "clientserver/errorLog.h"
+#include "clientserver/socketIO.h"
 #include "clientserver/udaErrors.h"
 #include "clientserver/udaTypes.h"
 #include "structures/struct.h"
@@ -106,8 +107,6 @@ int server_write(void* iohandle, char* buf, int count)
     // This routine is only called when there is something to write back to the Client
 
     int rc = 0;
-    int BytesSent = 0;
-
     fd_set wfds;        // File Descriptor Set for Writing to the Socket
     timeval tv = {};
 
@@ -128,11 +127,7 @@ int server_write(void* iohandle, char* buf, int count)
 
     // Write to socket, checking for EINTR, as happens if called from IDL
 
-    while (BytesSent < count) {
-        while (((rc = (int)write(serverSocket, buf, count)) == -1) && (errno == EINTR)) {}
-        BytesSent += rc;
-        buf += rc;
-    }
+    rc = udaWriteAll(serverSocket, buf, count);    // continues after a short write
 
     return rc;
 }

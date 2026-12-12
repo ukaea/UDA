@@ -33,8 +33,13 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include <atomic>
+#include <thread>
+
 #include "authentication/udaClientSSL.h"
+#include "authentication/udaServerSSL.h"
 #include "clientserver/udaErrors.h"
+#include "server/createXDRStream.h"
 #endif
 
 // -------------------------------------------------------------------------
@@ -684,6 +689,96 @@ TEST_CASE("Client without a token still starts TLS when hostname verification is
     const auto [rc, received] = run_client(nullptr, "uda.example.org", "0");
     REQUIRE(rc != UDA_TLS_ERR_HOSTNAME_MISMATCH);
     REQUIRE(received > 0);
+}
+
+
+// -------------------------------------------------------------------------
+// Socket I/O of the server's TLS reader (uda-8xg.15). A raw OpenSSL client handshakes with startUdaServerSSL() over a
+// socketpair and sends one small message; the server reads it back through readUdaServerSSL() in pieces. After the
+// first piece the rest of the plaintext sits inside OpenSSL while the socket is empty, so a reader that waits on the
+// socket alone does not return until its idle limit expires.
+
+namespace {
+
+struct ServerTlsSession {
+    int fd[2] = {-1, -1};
+    std::string cert_path, key_path;
+    std::thread client;
+    std::atomic<bool> done{false};
+    int send_bytes;
+
+    explicit ServerTlsSession(int bytes) : send_bytes(bytes) {}
+
+    ~ServerTlsSession()
+    {
+        done = true;
+        if (client.joinable()) client.join();
+        closeUdaServerSSL();
+        for (int f : fd) if (f >= 0) close(f);
+        if (!cert_path.empty()) unlink(cert_path.c_str());
+        if (!key_path.empty()) unlink(key_path.c_str());
+    }
+};
+
+std::string write_temp(const std::string& content)
+{
+    char tmpl[] = "/tmp/uda_tls_srv_XXXXXX";
+    int fd = mkstemp(tmpl);
+    const ssize_t n = write(fd, content.data(), content.size());
+    (void)n;
+    close(fd);
+    return tmpl;
+}
+
+} // namespace
+
+TEST_CASE("readUdaServerSSL returns buffered plaintext without waiting for the socket", "[tls][socket_io]")
+{
+    const auto& f = fixture();
+    ServerTlsSession session(4000);
+    session.cert_path = write_temp(f.server_cert_pem);
+    session.key_path = write_temp(f.server_key_pem);
+
+    EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
+    EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
+    EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
+    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
+
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
+
+    session.client = std::thread([&session, &f] {
+        TestSslCtxPtr ctx = make_client_ctx(f.ca_pem, true);
+        TestSslPtr ssl(SSL_new(ctx.get()));
+        SSL_set_fd(ssl.get(), session.fd[1]);
+        SSL_set1_host(ssl.get(), "test-server.example.com");
+        if (SSL_connect(ssl.get()) != 1) return;
+        std::vector<char> msg(session.send_bytes);
+        for (size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<char>('A' + i % 23);
+        SSL_write(ssl.get(), msg.data(), static_cast<int>(msg.size()));
+        while (!session.done) usleep(10000);
+    });
+
+    putUdaServerSSLSocket(session.fd[0]);
+    REQUIRE(startUdaServerSSL() == 0);
+
+    int tot_block_time = 0;
+    int timeout = 3;
+    IoData io{&tot_block_time, &timeout};
+
+    std::vector<char> got;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (got.size() < static_cast<size_t>(session.send_bytes)) {
+        char piece[100];
+        const int n = readUdaServerSSL(&io, piece, sizeof piece);
+        REQUIRE(n > 0);
+        got.insert(got.end(), piece, piece + n);
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    REQUIRE(got.size() == 4000);
+    for (size_t i = 0; i < got.size(); ++i) REQUIRE(got[i] == static_cast<char>('A' + i % 23));
+    REQUIRE(elapsed < 1000);    // every piece after the first is already decrypted
 }
 
 #endif // _WIN32

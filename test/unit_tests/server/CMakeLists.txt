@@ -21,6 +21,13 @@ foreach( CASE rank1_stride3 rank1_stride3_errors rank1_stride_exact rank1_negati
   add_test( NAME ServerSubset_${CASE} COMMAND test_server_subset "[${CASE}]" )
 endforeach()
 
+# Server socket I/O callbacks (writer.cpp): short writes, EINTR, idle accounting, wake-ups
+add_executable( test_server_socket_io socket_io.test.cpp )
+target_include_directories( test_server_socket_io PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_socket_io PRIVATE server-static client-static Catch2::Catch2WithMain Threads::Threads )
+add_test( NAME ServerSocketIO COMMAND test_server_socket_io )
+set_tests_properties( ServerSocketIO PROPERTIES TIMEOUT 120 )
+
 # copyUserDefinedType(List) with a type that has no image (count 0, null pointer)
 add_executable( test_copy_user_defined_type copy_user_defined_type.test.cpp )
 target_include_directories( test_copy_user_defined_type PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

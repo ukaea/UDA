@@ -3,6 +3,7 @@
 *
 *---------------------------------------------------------------------------------------------------------------------*/
 
+#include <clientserver/socketIO.h>
 #include "udaLegacyServer.h"
 
 #include <clientserver/errorLog.h>
@@ -745,7 +746,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
 
     UDA_LOG(UDA_LOG_DEBUG, "Server Shuting Down\n");
 
-    if (server_tot_block_time > 1000 * server_timeout) {
+    if (server_tot_block_time > udaIdleLimitMs(server_timeout)) {
         UDA_LOG(UDA_LOG_DEBUG, "Server Timeout after %d secs\n", server_timeout);
     }
 

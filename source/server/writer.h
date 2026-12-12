@@ -19,33 +19,20 @@
 #define MIN_BLOCK_TIME    1000
 #define MAX_BLOCK_TIME    10000
 
+// Unused since 2.10: the server's socket waits use poll() (clientserver/socketIO.h). Kept for API/ABI compatibility.
 void setSelectParms(int fd, fd_set* rfds, struct timeval* tv, int* server_tot_block_time);
 void updateSelectParms(int fd, fd_set* rfds, struct timeval* tv, int server_tot_block_time);
+
+struct IoData;
+
+// Wait until the client's socket is readable (or writable), up to the idle limit *io_data->server_timeout seconds. The
+// limit is for this wait alone; *io_data->server_tot_block_time is left holding how long it took (ms). False on
+// timeout or failure.
+bool serverWaitForClient(int fd, bool for_write, IoData* io_data);
+
 int server_write(void* iohandle, char* buf, int count);
 
-/*
-//-----------------------------------------------------------------------------------------
-// This routine is only called when the Server expects to Read something from the Client
-//
-// There are two time constraints:
-//
-//    The Maximum Blocking period is 1ms when reading
-//    A Maximum number (MAXLOOP) of blocking periods is allowed before this time
-//    is modified: It is extended to 100ms to minimise server resource consumption.
-//
-// When the Server is in a Holding state, it is listening to the Socket for either a
-// Closedown or a Data request. 
-//
-// Three Global variables are used to control the Blocking timeout
-//
-//    min_block_time
-//    max_block_time
-//    tot_block_time
-//
-// A Maximum time (MAXBLOCK in seconds) from the last Data Request is permitted before the Server Automatically
-// closes down.
-//-----------------------------------------------------------------------------------------
-*/
+// Read what the client has sent, waiting for it up to the idle limit; a hang-up or a timeout returns -1.
 int server_read(void* iohandle, char* buf, int count);
 
 // Whether any bytes have arrived from the client on this connection, through server_read or
