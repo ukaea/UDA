@@ -129,8 +129,11 @@ on every open, including for plugins that do their own file I/O.
 In a Landlock build, the installed `etc/udaserver.cfg` sets an active starter policy
 when the server launches. It grants read access to the install's `etc` directory,
 every directory in `LD_LIBRARY_PATH`, the system library directories, the loader
-cache and configuration, time zone data, the name-resolution files, `/etc/ssl` and
-`/dev/urandom`. It grants read/write access to a scratch directory,
+cache and configuration, time zone data, the name-resolution files, the system trust stores (`/etc/ssl`, `/etc/pki`,
+`/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`, `/etc/ca-certificates` and
+`/var/lib/ca-certificates`) and `/dev/urandom`. Landlock judges the path a symbolic link resolves to, and
+`/etc/ssl/certs` links into another tree on most distributions (for example `/etc/pki` on RHEL and Rocky), so the
+trust store a server's TLS and OIDC requests use must be listed, not just `/etc/ssl`. It grants read/write access to a scratch directory,
 `etc/scratch` (created with mode 700, and used for `UDA_PLUGIN_REDIRECT_DIR` and
 `UDA_WORK_DIR`), and to `/dev/null`. It grants execute access to `/bin/sh`, `head`,
 the programs named by `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA`, and the ELF loaders in

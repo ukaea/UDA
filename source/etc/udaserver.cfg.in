@@ -86,16 +86,23 @@ then
     export UDA_PLUGIN_REDIRECT_DIR="$UDA_LANDLOCK_SCRATCH"
     export UDA_WORK_DIR="$UDA_LANDLOCK_SCRATCH"
 
+    # Trust stores. Landlock checks the resolved path, and /etc/ssl/certs (and the default CA bundle libcurl and OpenSSL
+    # open) is a symlink into another tree on most distributions: /etc/pki on RHEL, Rocky and Fedora,
+    # /usr/share/ca-certificates and /usr/local/share/ca-certificates on Debian and Ubuntu, /etc/ca-certificates on Arch,
+    # /var/lib/ca-certificates on SUSE. Without the target, every TLS or OIDC fetch from the server fails.
+    uda_landlock_ca_stores="/etc/ssl /etc/pki /usr/share/ca-certificates /usr/local/share/ca-certificates \
+        /etc/ca-certificates /var/lib/ca-certificates"
+
     IFS=: read -r -a uda_landlock_libs <<< "$LD_LIBRARY_PATH"
     export UDA_LANDLOCK_READONLY_PATHS="$(uda_landlock_existing "@UDA_INSTALL_FULL_CONFIGDIR@" "${uda_landlock_libs[@]}" \
         /usr/lib /usr/lib64 /lib /lib64 /usr/local/lib /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d \
         /etc/localtime /usr/share/zoneinfo /etc/hosts /etc/host.conf /etc/resolv.conf /etc/nsswitch.conf \
-        /etc/gai.conf /etc/ssl /dev/urandom)"
+        /etc/gai.conf $uda_landlock_ca_stores /dev/urandom)"
     export UDA_LANDLOCK_READWRITE_PATHS="$UDA_LANDLOCK_SCRATCH:/dev/null"
     export UDA_LANDLOCK_EXECUTE_PATHS="$(uda_landlock_existing /bin/sh "$(type -P head)" \
         "$UDA_DUMP_NETCDF" "$UDA_DUMP_IDA" /lib64/ld-linux*.so* /lib/ld-linux*.so* /lib/ld-musl*.so*)"
 
     unset -f uda_landlock_existing
-    unset uda_landlock_libs UDA_LANDLOCK_SCRATCH
+    unset uda_landlock_libs uda_landlock_ca_stores UDA_LANDLOCK_SCRATCH
 fi
 unset uda_landlock_setting
