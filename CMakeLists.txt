@@ -206,14 +206,13 @@ endif()
 
 option( ENABLE_TLS      "Enable TLS/SSL transport encryption" OFF )
 option( ENABLE_OIDC_AUTH "Enable OIDC bearer-token authentication" OFF )
-option( ENABLE_AUTH     "Enable TLS and OIDC authentication (umbrella)" OFF )
-# Legacy name for ENABLE_AUTH. It used to mean TLS only; it now also enables OIDC, which
+# Legacy name for TLS plus OIDC. It used to mean TLS only; it now also enables OIDC, which
 # brings in libcurl, jwt-cpp and toml++ (see docs/authentication.md, "Building").
-option( SSLAUTHENTICATION "Legacy umbrella; prefer ENABLE_AUTH" OFF )
+option( SSLAUTHENTICATION "Legacy: same as ENABLE_OIDC_AUTH (which includes ENABLE_TLS)" OFF )
 
-if( ENABLE_AUTH OR SSLAUTHENTICATION )
-  set( ENABLE_TLS      ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
-  set( ENABLE_OIDC_AUTH ON CACHE BOOL "Activated by ENABLE_AUTH / SSLAUTHENTICATION" FORCE )
+# These are ordinary variables, not cache writes, so that turning the option off again turns the feature off again.
+if( SSLAUTHENTICATION )
+  set( ENABLE_OIDC_AUTH ON )
 endif()
 
 # OIDC always comes with TLS, so a bearer token can always be sent encrypted. Sending one
@@ -221,7 +220,7 @@ endif()
 # not a build option.
 if( ENABLE_OIDC_AUTH AND NOT ENABLE_TLS )
   message( STATUS "ENABLE_OIDC_AUTH: enabling ENABLE_TLS, which OIDC requires" )
-  set( ENABLE_TLS ON CACHE BOOL "Enabled by ENABLE_OIDC_AUTH" FORCE )
+  set( ENABLE_TLS ON )
 endif()
 
 if( ENABLE_TLS )

@@ -93,9 +93,8 @@ for the current rules.
   `log_context`, `log_level`), in that fixed order; there is no version 3. The registration
   configuration's interface-version field now matters: the server gives each plugin the lower of that version and
   its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
-- **Downloadable files.** `check_allowed_path()` and `open_downloadable_file()` are deprecated and no longer report
-  why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the plugin
-  interface.
+- **Downloadable files.** `check_allowed_path()` is deprecated and no longer reports why a path was refused;
+  `udaCheckAllowedPath()` and the new `udaOpenDownloadableFile()` record the reason on the plugin interface.
 - **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
 - **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
   request with an error instead of being misread. Index ranges are checked: a zero stride or a start outside the

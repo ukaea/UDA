@@ -30,7 +30,7 @@ UDA_INSTALL=/path/to/install ./run_matrix.sh
 docker compose down
 ```
 
-`UDA_INSTALL` is an install prefix from a build with `-DENABLE_AUTH=ON`
+`UDA_INSTALL` is an install prefix from a build with `-DENABLE_OIDC_AUTH=ON`
 (`cmake --install`). Given one, the suite starts a real UDA server, drives real requests
 through it, and asserts on the audit log. Without one, the token and claim-policy groups
 still run and the connection group reports SKIP.
@@ -53,7 +53,7 @@ docker compose down
 `run_matrix.sh --list` shows the scenario groups without running them.
 
 The claim-policy scenarios need `uda_token_check`, which is built as part of any
-`-DENABLE_AUTH=ON` build. The script finds it automatically in the usual build
+`-DENABLE_OIDC_AUTH=ON` build. The script finds it automatically in the usual build
 directories, or set `UDA_TOKEN_CHECK` to its path. Without it the token-shape checks
 still run and the policy decisions are skipped — which is most of the point of the suite,
 so the skip is loud.

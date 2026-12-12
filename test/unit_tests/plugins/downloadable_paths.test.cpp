@@ -143,14 +143,16 @@ TEST_CASE("UDA_DOWNLOADABLE_PATHS takes precedence over UDA_ALLOWED_PATHS", "[do
     }
 }
 
-TEST_CASE("open_downloadable_file checks the file it opened", "[downloadable-paths]")
+TEST_CASE("udaOpenDownloadableFile checks the file it opened", "[downloadable-paths]")
 {
     Tree tree;
     EnvVar value{"UDA_DOWNLOADABLE_PATHS", tree("data")};
     FILE* file = reinterpret_cast<FILE*>(1);
+    IDAM_PLUGIN_INTERFACE plugin_interface{};
+    plugin_interface.interfaceVersion = 1;
 
     auto opens = [&](const std::string& path) {
-        const int rc = open_downloadable_file(path.c_str(), &file);
+        const int rc = udaOpenDownloadableFile(&plugin_interface, path.c_str(), &file);
         REQUIRE((rc == 0) == (file != nullptr));
         if (file != nullptr) {
             REQUIRE(std::fgetc(file) == 'x');

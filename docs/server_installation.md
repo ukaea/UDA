@@ -232,8 +232,8 @@ relative and missing entries are ignored and logged as warnings.
 
 On Linux and macOS, the `bytes` plugin opens the file first and then checks where the opened file actually is,
 so a symbolic link swapped in during the request cannot redirect it. Only regular files are served; directories,
-FIFOs and devices are rejected. Plugin authors should use `open_downloadable_file` from `plugins/utils.h` rather
-than checking a name with `check_allowed_path` and opening it afterwards.
+FIFOs and devices are rejected. Plugin authors should use `udaOpenDownloadableFile` from `plugins/utils.h` rather
+than checking a name with `udaCheckAllowedPath` (or the legacy `check_allowed_path`) and opening it afterwards.
 
 **Example**
 ```sh

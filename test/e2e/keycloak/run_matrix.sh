@@ -2,7 +2,7 @@
 # End-to-end authentication matrix against a real Keycloak.
 #
 # Requires: docker compose up -d --build   (see README.md)
-# Optional: a UDA server built with -DENABLE_AUTH=ON. Without one, the token-shape and
+# Optional: a UDA server built with -DENABLE_OIDC_AUTH=ON. Without one, the token-shape and
 #           claim-policy checks still run; the connection checks are skipped.
 #
 #   ./run_matrix.sh              run everything available
@@ -253,7 +253,7 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
         no "a token from the wrong issuer is refused" "$out"
     fi
 else
-    skipit "uda_token_check not built — build with -DENABLE_AUTH=ON, or set UDA_TOKEN_CHECK"
+    skipit "uda_token_check not built — build with -DENABLE_OIDC_AUTH=ON, or set UDA_TOKEN_CHECK"
     skipit "  (the claim-policy decisions are the part this suite exists to prove)"
 fi
 
@@ -282,7 +282,7 @@ group "UDA server connection"
 # socket: the protocol-11 handshake carrying the authentication block, the server-side
 # OIDC gate, a plugin call, and the error code the client actually receives.
 #
-# Set UDA_INSTALL to an install prefix built with -DENABLE_AUTH=ON. The server is started
+# Set UDA_INSTALL to an install prefix built with -DENABLE_OIDC_AUTH=ON. The server is started
 # here, under inetd_shim.py, and stopped on exit.
 CONNECT=${UDA_CONNECT_CHECK:-}
 if [ -z "$CONNECT" ]; then
@@ -564,7 +564,7 @@ sys.exit(0)" 2>/dev/null; then
     fi
 else
     skipit "no UDA server available"
-    skipit "  either UDA_INSTALL=<prefix built with -DENABLE_AUTH=ON> to start one here,"
+    skipit "  either UDA_INSTALL=<prefix built with -DENABLE_OIDC_AUTH=ON> to start one here,"
     skipit "  or UDA_EXTERNAL_SERVER=1 with UDA_HOST/UDA_PORT for one already running"
 fi
 

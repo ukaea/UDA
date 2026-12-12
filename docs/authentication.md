@@ -157,8 +157,7 @@ endpoint per request.
 | --- | --- |
 | `ENABLE_TLS` | TLS transport only. Needs OpenSSL 1.1.1 or later |
 | `ENABLE_OIDC_AUTH` | OIDC bearer-token authentication. Always enables `ENABLE_TLS` as well. Also needs libcurl, jwt-cpp and toml++ (jwt-cpp and toml++ are downloaded if not installed) |
-| `ENABLE_AUTH` | both of the above |
-| `SSLAUTHENTICATION` | legacy name for `ENABLE_AUTH` |
+| `SSLAUTHENTICATION` | legacy name for `ENABLE_OIDC_AUTH` |
 
 **Upgrading:** `-DSSLAUTHENTICATION=ON` used to build TLS alone. It now builds OIDC too, and
 so needs libcurl, jwt-cpp and toml++. A build that wants TLS without OIDC should use
@@ -166,7 +165,7 @@ so needs libcurl, jwt-cpp and toml++. A build that wants TLS without OIDC should
 
 ### Enabling it
 
-Build with `-DENABLE_AUTH=ON` (or `-DENABLE_OIDC_AUTH=ON`), then on the server:
+Build with `-DENABLE_OIDC_AUTH=ON`, then on the server:
 
 ```sh
 export UDA_SERVER_AUTHENTICATION=OIDC

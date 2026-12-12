@@ -192,13 +192,12 @@ are then not declared at all (in-tree plugins are built this way unless they use
 | `UDA_LOG(level, fmt, ...)` | `UDA_PLUGIN_LOG(plugin_interface, level, fmt, ...)` |
 | `makeRequestData(...)`, `printDataBlock(...)`, ... | `udaMakeRequestData(&diag, ...)`, `udaPrintDataBlock(&diag, ...)`, ... with `diag = udaPluginDiagnostics(plugin_interface)` |
 | `check_allowed_path(path)` | `udaCheckAllowedPath(plugin_interface, path)` |
-| `open_downloadable_file(path, &file)` | `udaOpenDownloadableFile(plugin_interface, path, &file)` |
 
 Differences from earlier releases:
 
 - `concatUdaError()` moves the records onto the given stack instead of copying them, so they are not reported twice.
 - `udaSetLogLevel()`, `udaSetLogFile()` and the other logger set-up functions do nothing: the server owns its log.
-- `check_allowed_path()` and `open_downloadable_file()` live in `libuda_plugins`, not the legacy library, and do not
+- `check_allowed_path()` lives in `libuda_plugins`, not the legacy library, and does not
   report why a path was refused (the client gets the return code with a generic message).
 
 On Windows the legacy library must be linked explicitly (`uda_plugins_legacy.lib`), as UDA provides no pkg-config

@@ -43,13 +43,13 @@ common and confusing failure, because the client can reach the IdP perfectly wel
 ## Build
 
 ```sh
-cmake -B build -DENABLE_AUTH=ON -DBUILD_SHARED_LIBS=ON
+cmake -B build -DENABLE_OIDC_AUTH=ON -DBUILD_SHARED_LIBS=ON
 cmake --build build && cmake --install build
 ```
 
-`ENABLE_AUTH=ON` enables TLS transport and OIDC together. `ENABLE_TLS` and
-`ENABLE_OIDC_AUTH` can be set separately; enabling OIDC alone auto-enables TLS unless you
-pass `-DALLOW_OIDC_WITHOUT_TLS=ON`, which you should not do outside a test rig.
+`ENABLE_OIDC_AUTH=ON` always enables TLS transport as well, so a bearer token can always be sent encrypted;
+`ENABLE_TLS` can also be set on its own. For local development only, a client can send a token over plain TCP
+at run time by setting `UDA_ALLOW_TOKEN_WITHOUT_TLS=1`.
 
 Dependencies: nlohmann/json is required and is found with `find_package`; jwt-cpp and
 toml++ (which reads the auth config file) are required only for OIDC. Each is downloaded

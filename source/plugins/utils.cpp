@@ -247,14 +247,9 @@ int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface, const char*
 #endif
 }
 
-// Legacy forms, kept so existing plugin binaries still load: a failure still returns its code, and the server
-// reports it with its generic fallback message. Use udaCheckAllowedPath() / udaOpenDownloadableFile() for detail.
+// Legacy form, kept so existing plugin binaries still load: a failure still returns its code, and the server
+// reports it with its generic fallback message. Use udaCheckAllowedPath() for detail.
 int check_allowed_path(const char* expanded_path)
 {
     return udaCheckAllowedPath(legacy_interface().get(), expanded_path);
-}
-
-int open_downloadable_file(const char* expanded_path, FILE** file)
-{
-    return udaOpenDownloadableFile(legacy_interface().get(), expanded_path, file);
 }

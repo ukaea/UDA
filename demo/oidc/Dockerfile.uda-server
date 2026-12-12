@@ -31,13 +31,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY . /uda
 
-# ENABLE_AUTH turns on both TLS transport and OIDC bearer-token authentication.
+# ENABLE_OIDC_AUTH turns on OIDC bearer-token authentication, and TLS transport with it.
 # nlohmann/json comes from the distribution package above; jwt-cpp is not packaged in
 # Ubuntu 22.04, so the build fetches the pinned version.
 RUN cmake -G Ninja -S /uda -B /build \
       -DBUILD_SHARED_LIBS=ON \
       -DCMAKE_BUILD_TYPE=Release \
-      -DENABLE_AUTH=ON \
+      -DENABLE_OIDC_AUTH=ON \
       -DCLIENT_ONLY=OFF \
       -DENABLE_CAPNP=OFF \
       -DNO_MEMCACHE=ON \
