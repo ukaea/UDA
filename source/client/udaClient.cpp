@@ -24,7 +24,7 @@
 #include "accAPI.h"
 
 #ifdef FATCLIENT
-#  include <clientserver/compressDim.h>
+#  include <clientserver/compressDimInternal.h>
 #  include <server/udaServer.h>
 #else
 #  include "clientXDRStream.h"

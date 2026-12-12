@@ -18,7 +18,7 @@
 #include <plugins/pluginStructs.h>
 #include <server/getPluginAddress.h>
 #include <server/pluginInterface.h>
-#include <server/pluginLoader.h>
+#include <server/pluginLoaderCore.h>
 
 #ifndef ABI_FIXTURE_SUFFIX
 #  error ABI_FIXTURE_SUFFIX must be the shared library suffix

@@ -1,4 +1,5 @@
 #include "utils.h"
+#include "pathList.h"
 
 #include <vector>
 #include <logging/logging.h>

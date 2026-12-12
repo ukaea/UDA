@@ -5,6 +5,10 @@
 
 // Internal to the server and the plugin support library; not installed.
 
+#ifdef __cplusplus
+#include <string>
+#endif
+
 #include "pluginLoader.h"
 
 // Open `library` (under UDA_PLUGIN_DIR if that is set) unless *handle is already open, and find `symbol` in it: the
@@ -20,5 +24,11 @@ int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, 
 // locations their errors have always had). Which entries count as "registered, not loaded" is decided in
 // registered_not_loaded() of pluginLoader.cpp; initPluginList.cpp registers lazily the entries it matches.
 int udaEnsurePluginLoadedAt(PLUGIN_DATA* plugin, const UDA_DIAGNOSTICS* diag, const char* location);
+
+#ifdef __cplusplus
+// The message a client sees for a registered external plugin that has no callable entry point. Built from the
+// registration only: the dlopen/dlsym reason is in the server log. C++ only, and not exported.
+std::string pluginLoadFailure(const PLUGIN_DATA* plugin);
+#endif
 
 #endif // UDA_SERVER_PLUGINLOADERCORE_H

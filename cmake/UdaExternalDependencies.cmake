@@ -87,10 +87,18 @@ function( uda_require_jwt_cpp )
   set( JWT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE )
   set( JWT_DISABLE_PICOJSON ON CACHE BOOL "" FORCE )
   set( JWT_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE )
+  # UDA only uses jwt-cpp to build its own libraries, and installs none of the headers that include it, so
+  # jwt-cpp's own headers must not be installed into the UDA prefix. EXCLUDE_FROM_ALL also skips its install
+  # rules (CMake 3.28 and later).
+  set( _uda_jwt_exclude "" )
+  if( NOT CMAKE_VERSION VERSION_LESS 3.28 )
+    set( _uda_jwt_exclude EXCLUDE_FROM_ALL )
+  endif()
   FetchContent_Declare( jwt-cpp
     GIT_REPOSITORY https://github.com/Thalhammer/jwt-cpp.git
     GIT_TAG        ${UDA_JWT_CPP_VERSION}
     GIT_SHALLOW    TRUE
+    ${_uda_jwt_exclude}
   )
   FetchContent_MakeAvailable( jwt-cpp )
 endfunction()

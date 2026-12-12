@@ -342,7 +342,29 @@ install(
   COMPONENT server
 )
 
-install( FILES ${HEADER_FILES}
+# Not installed: landlock.h, pluginInterface.h, serverParseServerSide.h (internal to the server)
+set( INSTALL_HEADER_FILES
+  applyXML.h
+  closeServerSockets.h
+  createXDRStream.h
+  getPluginAddress.h
+  pluginLoader.h
+  getServerEnvironment.h
+  initPluginList.h
+  makeServerRequestBlock.h
+  serverGetData.h
+  serverLegacyPlugin.h
+  serverPlugin.h
+  serverProcessing.h
+  serverStartup.h
+  serverSubsetData.h
+  sleepServer.h
+  udaLegacyServer.h
+  udaServer.h
+  writer.h
+)
+
+install( FILES ${INSTALL_HEADER_FILES}
   DESTINATION ${UDA_INSTALL_INCLUDEDIR}/server
   COMPONENT development
 )

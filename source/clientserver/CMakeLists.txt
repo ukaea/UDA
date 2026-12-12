@@ -164,9 +164,45 @@ if( NOT CLIENT_ONLY )
   target_link_libraries( clientserver-common-objects PUBLIC fmt::fmt )
 endif()
 
-file( GLOB HEADER_FILES "*.h" )
+# The installed (public) headers, listed explicitly so that an internal header is never
+# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h.
+set( INSTALL_HEADER_FILES
+  allocData.h
+  allocXMLData.h
+  compressDim.h
+  copyStructs.h
+  errorLog.h
+  expand_path.h
+  export.h
+  initStructs.h
+  initXMLStructs.h
+  makeRequestBlock.h
+  manageSockets.h
+  memstream.h
+  mkstemp.h
+  nameValueSubstitution.h
+  parseOperation.h
+  parseXML.h
+  printStructs.h
+  protocol.h
+  protocolXML.h
+  protocolXML2.h
+  protocolXML2Put.h
+  readXDRFile.h
+  socketStructs.h
+  stringUtils.h
+  udaDefines.h
+  udaDiagnostics.h
+  udaErrors.h
+  udaStructs.h
+  udaTypes.h
+  userid.h
+  xdrHData.h
+  xdrlib.h
+  xmlStructs.h
+)
 
-install( FILES ${HEADER_FILES}
+install( FILES ${INSTALL_HEADER_FILES}
   DESTINATION ${UDA_INSTALL_INCLUDEDIR}/clientserver
   COMPONENT development
 )

@@ -29,7 +29,7 @@
 #include <clientserver/udaTypes.h>
 
 #include "allocData.h"
-#include "compressDim.h"
+#include "compressDimInternal.h"
 #include "printStructs.h"
 #include "xdrlib.h"
 #include "initStructs.h"

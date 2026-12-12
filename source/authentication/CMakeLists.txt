@@ -11,7 +11,7 @@ if( NOT ENABLE_TLS AND NOT ENABLE_OIDC_AUTH )
     target_include_directories( authentication-server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
     target_link_libraries( authentication-server-objects PRIVATE nlohmann_json::nlohmann_json )
   endif()
-  install( FILES auth_build_info.h claim_access.h claims.h DESTINATION include/uda/authentication COMPONENT development )
+  install( FILES claims.h DESTINATION ${UDA_INSTALL_INCLUDEDIR}/authentication COMPONENT development )
   return()
 endif()
 
@@ -37,12 +37,6 @@ else()
     add_definitions( -D__TIRPC__ )
   endif()
 endif()
-
-set( HEADER_FILES
-  jwt_validation.h auth_log.h oidc_config.h claim_policy.h claim_access.h claims.h
-  jwks_cache.h tls_policy.h refusal_log.h http_client.h auth_build_info.h auth_session.h
-  auth_error.h tls_mode.h
-)
 
 include_directories(
   ${CMAKE_SOURCE_DIR}/source
@@ -96,7 +90,9 @@ if( NOT CLIENT_ONLY )
   endif()
 endif()
 
-install( FILES ${HEADER_FILES}
-  DESTINATION include/uda/authentication
+# Only claims.h is public: the installed serverGetData.h includes it. The other authentication headers are
+# internal to the server and the client, and are not installed.
+install( FILES claims.h
+  DESTINATION ${UDA_INSTALL_INCLUDEDIR}/authentication
   COMPONENT development
 )

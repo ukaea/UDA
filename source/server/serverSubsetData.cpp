@@ -31,7 +31,7 @@
 #include <clientserver/udaTypes.h>
 #include <structures/struct.h>
 #include <clientserver/initStructs.h>
-#include <clientserver/compressDim.h>
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/stringUtils.h>
 #include <boost/algorithm/string.hpp>
 

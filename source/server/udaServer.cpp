@@ -23,7 +23,7 @@
 #include <authentication/auth_log.h>
 #include <authentication/claims.h>
 #include <cache/memcache.hpp>
-#include <clientserver/compressDim.h>
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>

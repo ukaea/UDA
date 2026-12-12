@@ -9,10 +9,6 @@
 // Built into both the server and the plugin support library, so it depends only on clientserver and plugins: errors and
 // logging go to the diagnostics context it is given, never to the server's own stack.
 
-#ifdef __cplusplus
-#include <string>
-#endif
-
 #include <plugins/pluginStructs.h>
 #include <clientserver/export.h>
 #include <clientserver/udaDiagnostics.h>
@@ -34,10 +30,6 @@ LIBRARY_API int udaEnsurePluginLoaded(PLUGIN_DATA* plugin, const UDA_DIAGNOSTICS
 
 #ifdef __cplusplus
 }
-
-// The message a client sees for a registered external plugin that has no callable entry point. Built from the
-// registration only: the dlopen/dlsym reason is in the server log.
-std::string pluginLoadFailure(const PLUGIN_DATA* plugin);
 #endif
 
 #endif // UDA_SERVER_PLUGINLOADER_H

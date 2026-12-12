@@ -6,7 +6,7 @@
 #include <clientserver/socketIO.h>
 #include "udaLegacyServer.h"
 
-#include <clientserver/compressDim.h>
+#include <clientserver/compressDimInternal.h>
 
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>

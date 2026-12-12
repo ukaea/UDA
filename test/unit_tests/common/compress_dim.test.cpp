@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <clientserver/compressDim.h>
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>

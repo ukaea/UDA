@@ -57,9 +57,17 @@ if( NOT CLIENT_ONLY )
   target_compile_definitions( structures-common-objects PRIVATE UDA_COMMON_BUILD )
 endif()
 
-file( GLOB HEADER_FILES "*.h" )
+# The installed (public) headers, listed explicitly so that an internal header is never
+# installed by accident. Not installed: sizeUserDefinedData.h.
+set( INSTALL_HEADER_FILES
+  accessors.h
+  genStructs.h
+  parseIncludeFile.h
+  struct.h
+  xdrUserDefinedData.h
+)
 
-install( FILES ${HEADER_FILES}
+install( FILES ${INSTALL_HEADER_FILES}
   DESTINATION ${UDA_INSTALL_INCLUDEDIR}/structures
   COMPONENT development
 )

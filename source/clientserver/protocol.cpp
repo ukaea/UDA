@@ -28,7 +28,7 @@
 #include <cstdlib>
 
 #include "allocData.h"
-#include "compressDim.h"
+#include "compressDimInternal.h"
 #include "xdrlib.h"
 #include "initStructs.h"
 #include "protocolXML.h"

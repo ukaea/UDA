@@ -1,4 +1,4 @@
-#include "compressDim.h"
+#include "compressDimInternal.h"
 
 #include <cfloat>
 #include <cmath>

@@ -102,8 +102,9 @@ LIBRARY_API UDA_DIAGNOSTICS udaPluginDiagnostics(IDAM_PLUGIN_INTERFACE* plugin_i
 
 LIBRARY_API const char* authPayloadValue(const char* key, const IDAM_PLUGIN_INTERFACE* plugin_interface);
 
-// Navigate a claim path into the verified JWT payload. See authentication/claim_access.h
-// for the path syntax — the same syntax is used by UDA_SERVER_OIDC_REQUIRED_CLAIMS.
+// Navigate a claim path into the verified JWT payload. The path syntax is
+// documented in docs/authentication.md ("Verified claims in plugins") and is the same as in
+// UDA_SERVER_OIDC_REQUIRED_CLAIMS.
 // Examples:
 //   authPayloadPath("preferred_username", pi)  → same as authPayloadValue
 //   authPayloadPath("realm_access.roles[0]", pi) → first element of the roles array

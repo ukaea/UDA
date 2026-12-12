@@ -184,7 +184,7 @@ typedef struct Actions {
 LIBRARY_API int parseDoc(char* docname, ACTIONS* actions);
 #endif
 #ifndef UDA_NO_GLOBAL_DIAGNOSTICS
-// Print through the calling library's own logger; see actionStructs.h for the diagnostics-taking forms
+// Print through the calling library's own logger
 UDA_PLUGIN_DEPRECATED("use udaPrintAction(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void printAction(ACTION action);
 UDA_PLUGIN_DEPRECATED("use udaPrintActions(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")

@@ -14,7 +14,7 @@
 #include <logging/logging.h>
 #include <structures/struct.h>
 
-#include "compressDim.h"
+#include "compressDimInternal.h"
 #include "errorLog.h"
 #include "printStructs.h"
 #include "stringUtils.h"

@@ -198,9 +198,29 @@ if( BUILD_SHARED_LIBS )
   uda_install_library( client-shared ${PROJECT_NAME}_client EXPORT UDAClientSharedTargets )
 endif()
 
-file( GLOB HEADER_FILES "*.h" )
+# The installed (public) headers, listed explicitly so that an internal header is never
+# installed by accident. Not installed: interruptCancel.h (the C API is in udaGetAPI.h).
+set( INSTALL_HEADER_FILES
+  accAPI.h
+  clientAPI.h
+  clientMDS.h
+  clientXDRStream.h
+  closedown.h
+  connection.h
+  generateErrors.h
+  getEnvironment.h
+  legacy_accAPI.h
+  legacy_client.h
+  makeClientRequestBlock.h
+  startup.h
+  udaClient.h
+  udaClientHostList.h
+  udaGetAPI.h
+  udaPutAPI.h
+  updateSelectParms.h
+)
 
-install( FILES ${HEADER_FILES}
+install( FILES ${INSTALL_HEADER_FILES}
   DESTINATION ${UDA_INSTALL_INCLUDEDIR}/client
   COMPONENT development
 )

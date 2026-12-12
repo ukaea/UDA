@@ -3,7 +3,7 @@
 #include <cstdlib>
 
 #include <logging/logging.h>
-#include <clientserver/compressDim.h>
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/udaTypes.h>
 
 template <typename T>

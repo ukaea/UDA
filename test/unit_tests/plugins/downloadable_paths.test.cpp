@@ -11,6 +11,7 @@
 
 // uda includes
 #include <plugins/utils.h>
+#include <plugins/pathList.h>
 
 namespace fs = std::filesystem;
 using uda::plugins::path_in_list;
