@@ -186,8 +186,10 @@ TEST_CASE("Irregular or unrepresentable dimensions are not compressed", "[compre
         std::vector<int64_t> v(10);
         for (int i = 0; i < 10; ++i) v[i] = INT64_C(1764633600123456789) + 1001 * i;
         require_not_compressed(UDA_TYPE_LONG64, v);
-        std::vector<long> l(v.begin(), v.end());
-        require_not_compressed(UDA_TYPE_LONG, l);
+        if constexpr (sizeof(long) == 8) {      // LLP64 (Windows) has a 32-bit long: the values would be truncated
+            std::vector<long> l(v.begin(), v.end());
+            require_not_compressed(UDA_TYPE_LONG, l);
+        }
     }
     SECTION("float accumulated by repeated addition drifts from any linear model") {
         std::vector<float> v(200000);

@@ -226,9 +226,17 @@ jobs:
           -DENABLE_CAPNP=${{ matrix.capnp }}
           -DCMAKE_INSTALL_PREFIX=$(pwd -W)/uda_install
           -DZLIB_USE_STATIC_LIBS=ON
+          -DUDA_CLIENT_UNIT_TESTS=ON
 
       - name: Build
         run: cmake --build build --config $CONFIG
+
+      # Client-only on Windows builds just the platform independent codec test (see test/unit_tests/CMakeLists.txt).
+      # It checks the method 0 and method 4 dimension compression models against fixed bit patterns, which also
+      # verifies that this toolchain's fma rounds once (mingw-w64's fmaf has been a double-rounded fma).
+      - name: Run codec unit test (windows)
+        if: matrix.os == 'windows-latest'
+        run: ctest --test-dir build/test/unit_tests -R TestCompressDim --output-on-failure --no-tests=error
 
       - name: Build Intel
         if: matrix.os == 'ubuntu-latest'
