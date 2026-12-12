@@ -1,3 +1,17 @@
+include( UDAStrictFloat )
+uda_pin_floating_point( ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
+add_executable( test_compress_dim compress_dim.test.cpp ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
+target_include_directories( test_compress_dim PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+# compressDim.h includes udaStructs.h, which includes parseXML.h and so the libxml2 headers (not necessarily on the
+# default include path: /usr/include/libxml2 on Linux).
+find_package( LibXml2 REQUIRED )
+target_link_libraries( test_compress_dim PRIVATE LibXml2::LibXml2 Catch2::Catch2WithMain )
+add_test( NAME TestCompressDim COMMAND test_compress_dim )
+
+if( CLIENT_ONLY AND WIN32 )
+  return()    # the remaining tests need client-shared, the server sources or POSIX
+endif()
+
 add_executable( test_uda_env uda_env_options.test.cpp )
 target_include_directories( test_uda_env PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_link_libraries( test_uda_env PRIVATE Catch2::Catch2WithMain )
@@ -9,13 +23,6 @@ if( TARGET client-shared )
   target_link_libraries( test_size_user_defined_data PRIVATE client-shared Catch2::Catch2WithMain )
   add_test( NAME TestSizeUserDefinedData COMMAND test_size_user_defined_data )
 endif()
-
-include( UDAStrictFloat )
-uda_pin_floating_point( ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
-add_executable( test_compress_dim compress_dim.test.cpp ${CMAKE_SOURCE_DIR}/source/clientserver/compressDim.cpp )
-target_include_directories( test_compress_dim PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
-target_link_libraries( test_compress_dim PRIVATE Catch2::Catch2WithMain )
-add_test( NAME TestCompressDim COMMAND test_compress_dim )
 
 if( TARGET client-shared )
   add_executable( test_client_compress_property client_compress_property.test.cpp )

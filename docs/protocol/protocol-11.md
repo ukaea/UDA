@@ -124,3 +124,9 @@ method 0, and a protocol 11 client decodes method 0 as `dim0 + i*diff`, not by c
 can therefore differ in the last bits from what a 2.9.3 client shows for the same data (the 2.9.3 server derived
 `dim0` and `diff` from the mean step without checking that either decoder reproduces the array). Protocol 11
 servers do not have this problem because they only compress when the values are reproduced exactly.
+
+**Platform note (Windows).** Method 4 relies on a single-rounding `fma` for `float` as well as `double`. The unit test
+`TestCompressDim` checks it against fixed bit patterns, including a case where a double fma narrowed to `float` is
+wrong, and runs in the Windows CI job. mingw-w64's `fmaf` has in the past been implemented that way, so if that test
+fails on a MinGW build the toolchain's `fmaf` is not IEEE-correct: the build is not interoperable with other
+platforms for method 4 float dimensions until the codec uses its own correctly rounded fma.

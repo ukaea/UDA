@@ -149,6 +149,9 @@ endif()
 # Build options
 
 option( CLIENT_ONLY "Only build UDA client" OFF )
+# Validated on Windows only (the CI job builds just test_compress_dim). On Unix the CLIENT_ONLY + UDA_CLIENT_UNIT_TESTS
+# combination builds all the client unit tests; CI does not cover it.
+option( UDA_CLIENT_UNIT_TESTS "Build the client-side unit tests in a CLIENT_ONLY build" OFF )
 option( SERVER_ONLY "Only build UDA server" OFF )
 option( ENABLE_SERVER2 "Build the experimental uda_server2 (not for production)" OFF )
 option( BUILD_SHARED_LIBS "Build shared libraries" OFF )
@@ -286,6 +289,9 @@ include( UDAPkgConfig )
 uda_install_pkgconfig()
 if( NOT CLIENT_ONLY )
   add_subdirectory( test )
+elseif( UDA_CLIENT_UNIT_TESTS )
+  enable_testing()
+  add_subdirectory( test/unit_tests )
 endif()
 
 ########################################################################################################################
