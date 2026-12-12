@@ -83,7 +83,7 @@ if( TARGET plugins-shared AND TARGET server-shared AND TARGET client-shared AND 
     "HELP_PLUGIN_LIB=\"$<TARGET_FILE:help_plugin>\""
     "LEGACYTEST_PLUGIN_LIB=\"$<TARGET_FILE:legacytest_plugin>\""
     "TESTPLUGIN_PLUGIN_LIB=\"$<TARGET_FILE:testplugin_plugin>\"" )
-  target_link_libraries( test_lazy_plugins PRIVATE Catch2::Catch2WithMain plugins-shared server-shared client-shared )
+  target_link_libraries( test_lazy_plugins PRIVATE Catch2::Catch2WithMain plugins-shared server-shared client-shared ${CMAKE_DL_LIBS} )
   add_dependencies( test_lazy_plugins help_plugin legacytest_plugin testplugin_plugin )
   add_test( NAME TestLazyPlugins COMMAND test_lazy_plugins )
   if( TARGET plugins-legacy-shared AND NOT APPLE )
