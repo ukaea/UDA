@@ -32,6 +32,7 @@ set( SRC_FILES
   serverLegacyPlugin.cpp
   serverPlugin.cpp
   serverProcessing.cpp
+  serverAdopt.cpp
   serverParseServerSide.cpp
   serverStartup.cpp
   writer.cpp

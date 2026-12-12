@@ -45,6 +45,7 @@
 #include "initPluginList.h"
 #include "landlock.h"
 #include "pluginStreamRedirect.hpp"
+#include "serverAdopt.h"
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
@@ -1461,6 +1462,11 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "New Server Instance\n");
+
+#if !defined(FATCLIENT)
+    // Once per process, before any bytes (including the TLS handshake) are written.
+    serverAdoptConnection();
+#endif
 
     //-------------------------------------------------------------------------
     // Connect to the client with SSL (X509) authentication

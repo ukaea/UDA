@@ -26,15 +26,28 @@
 #endif
 
 #ifndef _WIN32
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
 #  include <sys/select.h>
+#  include <sys/socket.h>
 #else
 #  include <winsock2.h>
+#  include <ws2tcpip.h>
 #endif
 
 constexpr int MinBlockTime = 1000;
 constexpr int MaxBlockTime = 10000;
 
 int serverSocket = 0;
+
+// Best effort: an fd that is not a TCP socket is left alone; errno and the error stack are untouched.
+static void set_nodelay(int fd)
+{
+    const int saved_errno = errno;
+    int on = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    errno = saved_errno;
+}
 
 // Called by the shared TLS reader (udaServerSSL.cpp); server2 does not use it.
 void serverNoteBytesReceived() {}
@@ -152,6 +165,8 @@ void uda::XdrProtocol::create_streams()
 {
     server_output_.x_ops = nullptr;
     server_input_.x_ops = nullptr;
+    // Replies are several small writes; without NODELAY Nagle holds them for the client's delayed ACK.
+    set_nodelay(serverSocket);
 
 #if defined(SSLAUTHENTICATION)
     if (getUdaServerSSLDisabled()) {

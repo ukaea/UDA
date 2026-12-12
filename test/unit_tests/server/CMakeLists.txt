@@ -33,3 +33,9 @@ add_executable( test_copy_user_defined_type copy_user_defined_type.test.cpp )
 target_include_directories( test_copy_user_defined_type PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_copy_user_defined_type PRIVATE server-static client-static Catch2::Catch2WithMain )
 add_test( NAME TestCopyUserDefinedType COMMAND test_copy_user_defined_type )
+
+# serverAdoptConnection: TCP_NODELAY on the inherited connection
+add_executable( test_server_adopt server_adopt.test.cpp )
+target_include_directories( test_server_adopt PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_adopt PRIVATE server-static client-static Catch2::Catch2WithMain )
+add_test( NAME TestServerAdopt COMMAND test_server_adopt )
