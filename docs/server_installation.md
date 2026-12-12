@@ -63,7 +63,7 @@ Cmake configuration options
 |NO_CXX_WRAPPER:BOOL | OFF | Don't build C++ wrapper (this also skips the CLI)|
 |NO_IDL_WRAPPER:BOOL | OFF | Don't build IDL wrapper|
 |FAT_IDL:BOOL | OFF | Build IDL wrapper using fat-client|
-|NO_JAVA_WRAPPER:BOOL | OFF | Don't build Java wrapper|
+|NO_JAVA_WRAPPER:BOOL | ON | Don't build Java wrapper|
 |NO_PYTHON_WRAPPER:BOOL | OFF | Don't build Python wrapper|
 
 

@@ -41,7 +41,7 @@ if( NOT NO_JAVA_WRAPPER )
     message( WARNING "JAVA or JNI not found - not building Java wrapper" )
   endif()
 else()
-  message( WARNING "Java wrapper not being built due to CMake option NO_JAVA_WRAPPER" )
+  message( STATUS "Java wrapper not being built due to CMake option NO_JAVA_WRAPPER" )
 endif()
 
 #add_subdirectory( matlab )
