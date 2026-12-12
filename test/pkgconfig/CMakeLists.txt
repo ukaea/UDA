@@ -81,6 +81,16 @@ execute_process( COMMAND ${PKG_CONFIG_EXECUTABLE} --exists uda-plugins${PC_SUFFI
 if( _HAS_PLUGINS EQUAL 0 )
 # A plugin that needs only the plugin support library, built from uda-plugins alone.
 uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_plugin ../plugin_consumer/plugin.cpp )
+# ... which carries the plugin ABI stamp the server requires, in its own library (no stamp is emitted or checked on Windows)
+if( NOT WIN32 )
+  uda_pc_flags( uda-plugins${PC_SUFFIX} --cflags _ABI_CFLAGS )
+  add_executable( pc_plugin_abi ../plugin_consumer/abi_check.cpp )
+  target_compile_features( pc_plugin_abi PRIVATE cxx_std_17 )
+  target_compile_options( pc_plugin_abi PRIVATE ${_ABI_CFLAGS} )
+  target_link_libraries( pc_plugin_abi PRIVATE ${CMAKE_DL_LIBS} )
+  add_dependencies( pc_plugin_abi pc_plugin )
+  add_test( NAME pc_plugin_abi COMMAND pc_plugin_abi $<TARGET_FILE:pc_plugin> )
+endif()
 # A plugin still written against the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...) must keep
 # building, unchanged, from uda-plugins alone until 3.0 (it is expected to compile with deprecation warnings), when the
 # package provides libuda_plugins_legacy.

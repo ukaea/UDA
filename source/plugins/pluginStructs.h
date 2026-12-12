@@ -6,6 +6,7 @@
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaDiagnostics.h>
 #include <structures/genStructs.h>
+#include <clientserver/export.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +48,43 @@ typedef struct AuthPayload AUTH_PAYLOAD;
 // plugin builds itself and passes to callPlugin or udaDispatchPlugin must be a copy of the one it was given, or
 // zero-initialised.
 #define UDA_PLUGIN_INTERFACE_VERSION 2
+
+// The plugin ABI version: the layout of the structures a plugin shares with the server (CLIENT_BLOCK, DATA_BLOCK,
+// IDAM_PLUGIN_INTERFACE, REQUEST_DATA, ...), which is fixed when the plugin is compiled. The server refuses a plugin
+// library that does not carry a stamp of this exact version, because a plugin built against a different layout reads
+// and writes the shared structures at the wrong offsets and corrupts the server's heap.
+//   1  releases up to 2.9.x. These have no stamp, so "no stamp" means ABI 1.
+//   2  release 2.10: CLIENT_BLOCK grew by the authentication block, shifting every DATA_BLOCK field after client_block.
+// Bump this whenever the test_plugin_abi layout table changes. Appending fields to IDAM_PLUGIN_INTERFACE under a higher
+// interface version (see UDA_PLUGIN_INTERFACE_VERSION) does not need a bump.
+#define UDA_PLUGIN_ABI_VERSION 2
+
+// The symbol the server looks for in a plugin library, in the same image as the plugin's entry point: a stamp found
+// only in a library the plugin depends on does not count.
+#define UDA_PLUGIN_ABI_SYMBOL "udaPluginAbiVersion"
+
+// Every translation unit that includes this header defines the stamp: a plugin gets it by including pluginStructs.h
+// (directly, or through udaPlugin.h) and nothing needs to be written. It is a weak, non-inline definition with C
+// linkage, so it is valid in C and C++ of any standard, and the linker keeps one copy in each library.
+// It must not be a C++17 inline variable: GCC emits those as STB_GNU_UNIQUE, which glibc binds process-wide, so every
+// plugin's dlsym() would return the same copy and the stamp would say nothing about the plugin.
+//
+// UDA_PLUGIN_NO_ABI_STAMP, defined before including this header, suppresses the definition. The UDA tree defines it for
+// all its targets, so that its libraries, server and wrappers do not export a stamp that is not a plugin's, and
+// uda_plugin() defines UDA_PLUGIN_ABI_STAMP for the plugins it builds, which overrides it. Do not define
+// UDA_PLUGIN_NO_ABI_STAMP in a plugin: it would then be refused.
+//
+// Windows has no stamp and the server does not check for one there: there is no Windows server in this release, and a
+// weak dllexport definition is fragile on PE. A Windows plugin built for the wrong layout is not detected.
+#if !defined(_WIN32) && (!defined(UDA_PLUGIN_NO_ABI_STAMP) || defined(UDA_PLUGIN_ABI_STAMP))
+// extern under C++, where a namespace-scope const has internal linkage otherwise and GCC rejects a weak definition with
+// internal linkage ("weak declaration must be public") even after an extern declaration. In C an initialised extern
+// warns, and a const already has external linkage.
+#  ifdef __cplusplus
+extern
+#  endif
+__attribute__((weak, used)) UDA_PLUGIN_API const unsigned int udaPluginAbiVersion = UDA_PLUGIN_ABI_VERSION;
+#endif
 
 typedef struct IdamPluginInterface {    // Standard Plugin interface
     unsigned short interfaceVersion;    // Interface Version: see udaNegotiatePluginInterfaceVersion

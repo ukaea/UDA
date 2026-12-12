@@ -9,7 +9,8 @@
 
 // Open `library` (under UDA_PLUGIN_DIR if that is set) unless *handle is already open, and find `symbol` in it: the
 // shared core of getPluginAddress() and udaEnsurePluginLoaded(). *handle is a handle opened here or passed in (one
-// handle may serve several plugins of a library). Returns 0, or 999 with the reason in diag's log; with report_errors
+// handle may serve several plugins of a library). Returns 0, UDA_PLUGIN_ABI_REFUSED (plugins/pluginAbiCheck.h) if the
+// library does not carry this server's plugin ABI stamp (nothing from it is called), or 999, with the reason in diag's log; with report_errors
 // also a short message (no server paths, no dlerror() text) in diag's errors, recorded under `location`. A handle
 // opened here is closed again if the symbol is not found.
 int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, PLUGINFUNP* funp,

@@ -4,11 +4,14 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
+#include <utility>
 
 #include <fmt/format.h>
 
 #include <logging/logging.h>
+#include <plugins/pluginAbiCheck.h>
 #include <plugins/udaPlugin.h>
 
 
@@ -36,6 +39,9 @@ std::string libraryBasename(const char* library)
 
 std::string pluginLoadFailure(const PLUGIN_DATA* plugin)
 {
+    if (plugin->status == UDA_PLUGIN_ABI_REFUSED) {
+        return udaPluginAbiRefusalText(plugin->format, plugin->library) + "; see server log";
+    }
     return fmt::format("Plugin {} is registered but could not be loaded (library '{}', symbol '{}'); see server log",
                        plugin->format, libraryBasename(plugin->library), plugin->symbol);
 }
@@ -87,8 +93,28 @@ int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, 
     const char* errstr = dlerror();
 
     if (errstr == nullptr) {
-        *funp = (PLUGINFUNP)fptr;
-        return 0;
+        // Before any plugin code is called, in eager and lazy mode alike: a plugin built for another layout of the
+        // shared structures corrupts the heap
+        const unsigned int stamp = udaPluginAbiStamp(*handle, (const void*)fptr);
+        if (stamp == UDA_PLUGIN_ABI_VERSION) {
+            *funp = (PLUGINFUNP)fptr;
+            return 0;
+        }
+        // A library registered under several names is refused once per name: log it once
+        // (plugins are loaded from one thread, at start or on a plugin's first use, so no locking)
+        static std::set<std::pair<std::string, unsigned int>> logged_refusals;
+        if (logged_refusals.insert({full_path, stamp}).second) {
+            UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Refusing plugin library %s: stamp %u (0 = none); this server needs ABI %d\n",
+                         full_path.c_str(), stamp, UDA_PLUGIN_ABI_VERSION);
+        }
+        if (report_errors) {
+            udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, location, 999, udaPluginAbiRefusalText(nullptr, library).c_str());
+        }
+        if (opened_here) {
+            dlclose(*handle);
+            *handle = nullptr;
+        }
+        return UDA_PLUGIN_ABI_REFUSED;
     }
 
     UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Cannot locate symbol %s in the target shared library %s: %s\n", symbol,
@@ -116,8 +142,10 @@ int udaEnsurePluginLoadedAt(PLUGIN_DATA* plugin, const UDA_DIAGNOSTICS* diag, co
     // handle at the end balances, as it does for entries that share a library in eager mode
     void* handle = nullptr;
     PLUGINFUNP funp = nullptr;
-    if (udaLoadPluginSymbol(&handle, plugin->library, plugin->symbol, &funp, diag, 0, location) != 0) {
-        plugin->status = UDA_PLUGIN_NOT_OPERATIONAL;    // final: no retry, no repeated log
+    const int rc = udaLoadPluginSymbol(&handle, plugin->library, plugin->symbol, &funp, diag, 0, location);
+    if (rc != 0) {
+        // Final: no retry, no repeated log. A refusal for the plugin ABI is kept distinct so the client is told to rebuild
+        plugin->status = rc == UDA_PLUGIN_ABI_REFUSED ? UDA_PLUGIN_ABI_REFUSED : UDA_PLUGIN_NOT_OPERATIONAL;
         udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, location, 999, pluginLoadFailure(plugin).c_str());
         return 999;
     }

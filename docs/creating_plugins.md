@@ -39,6 +39,15 @@ function arguments, returning the resultant data, etc. The returned `int` value 
 the return state of the plugin call — zero for success or non-zero for an error state
 (the actual error is returned via the `IDAM_PLUGIN_INTERFACE`).
 
+## The plugin ABI stamp
+
+The server only loads a plugin library that carries the plugin ABI stamp of its own release: a plugin compiled against
+a different layout of the structures it shares with the server would corrupt the server's memory. A plugin gets the stamp (the exported variable `udaPluginAbiVersion`) by including
+`plugins/pluginStructs.h`, which `plugins/udaPlugin.h` includes; nothing needs to be written, in C or C++. The entry point must be defined in the plugin library itself, not in a
+library it links: the server accepts a stamp only from the library that holds the entry point. A plugin
+built for an earlier release is refused with a message saying it must be rebuilt, see
+[API changes](api_changes.md).
+
 ## Accessing function name and arguments
 
 The function being called is provided in the `IDAM_PLUGIN_INTERFACE` structure passed into

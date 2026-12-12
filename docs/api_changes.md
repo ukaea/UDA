@@ -25,6 +25,20 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 These change how plugins are built and how they report errors and log. See [Creating a UDA plugin](creating_plugins.md)
 for the current rules.
 
+- **Plugin binaries built before 2.10 are refused.** The plugin ABI changed: `CLIENT_BLOCK`, and so `DATA_BLOCK`, which
+  embeds it, gained the authentication block, moving `opaque_type`, `opaque_count`, `opaque_block`,
+  `totalDataBlockSize` and `cachePermission` by 16 bytes. A plugin built for 2.9.x writes those fields at the old
+  offsets and corrupts the server's heap, so the server loads only plugins that carry the ABI stamp
+  (`udaPluginAbiVersion`, defined by including `plugins/pluginStructs.h`). A refused plugin is not called: the server
+  logs an error (with the stamp it found, 0 for none) and a client that uses it is told the plugin was not built for this
+  server's plugin ABI (it needs the 2.10 or later headers) and must be rebuilt.
+  To migrate, rebuild every plugin against the 2.10 headers (with `uda_plugin()` or pkg-config's `uda-plugins`);
+  no source change is needed unless the plugin copies a `DATA_BLOCK` or `CLIENT_BLOCK` by value or depends on their
+  size. The stamp must be in the plugin library itself (the library that defines its entry point), not in a library it
+  links; code that reads `PLUGIN_DATA.status` as a boolean must compare it with `UDA_PLUGIN_OPERATIONAL`, because a
+  refused plugin has a status that is neither operational nor `UDA_PLUGIN_NOT_OPERATIONAL`. There is no stamp, and no
+  check, on Windows. `UDA_PLUGIN_ABI_VERSION` is increased whenever the layout of a structure shared with plugins
+  changes, and the `test_plugin_abi` unit test pins those layouts.
 - **Deprecated plugin API (removed in 3.0).** Plugins report through their `IDAM_PLUGIN_INTERFACE`
   (`UDA_PLUGIN_RAISE_ERROR`, `UDA_PLUGIN_LOG`, ...). The older API (`RAISE_PLUGIN_ERROR*`, `FIND_REQUIRED_*`,
   `addIdamError()`, `UDA_LOG`, `makeRequestData()`, `printDataBlock()`, ...) moves to a new library,

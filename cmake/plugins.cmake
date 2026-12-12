@@ -100,6 +100,10 @@ function( uda_plugin )
   if( WIN32 )
     set_target_properties( ${PLUGIN_LIBNAME} PROPERTIES IMPORT_SUFFIX ${IMPLIB_SUFFIX} )
   endif()
+  # A plugin carries the plugin ABI stamp (pluginStructs.h). The UDA tree suppresses it for everything else
+  # (UDA_PLUGIN_NO_ABI_STAMP, defined in the top level CMakeLists.txt), so ask for it here.
+  target_compile_definitions( ${PLUGIN_LIBNAME} PRIVATE UDA_PLUGIN_ABI_STAMP )
+
   # Report unresolved symbols when the plugin is linked, not when the server loads it. Gated on the GNU compiler
   # variables, not on Clang: Clang is deliberately left as it was in tree, so do not widen this to the compiler id.
   if( NOT APPLE AND NOT WIN32 AND NOT MINGW AND ( CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX ) )

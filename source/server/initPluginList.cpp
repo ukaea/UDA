@@ -14,6 +14,7 @@
 #include "getPluginAddress.h"
 
 #include <common/uda_env_options.hpp>
+#include <plugins/pluginAbiCheck.h>
 
 namespace {
 constexpr std::size_t initial_plugin_capacity = 8;
@@ -409,8 +410,11 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     }
                 }
 
+                // Operational, or refused for its plugin ABI (kept distinct so the client is told to rebuild it)
                 if (rc == 0) {
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
+                } else if (rc == UDA_PLUGIN_ABI_REFUSED) {
+                    plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_ABI_REFUSED;
                 }
 
                 ++plugin_list->count;

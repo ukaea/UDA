@@ -32,6 +32,49 @@ if( TARGET plugins-shared AND TARGET client-shared AND NOT WIN32 )
   set_tests_properties( TestBytesRead PROPERTIES TIMEOUT 60 )
 endif()
 
+if( TARGET plugins-shared AND TARGET server-shared AND BUILD_SHARED_LIBS AND NOT WIN32 )
+  # The plugin ABI: the pinned layout of the structures shared with plugins, and the server's check of a plugin's stamp.
+  # Each fixture is a one-function plugin library.
+  set( ABI_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/abi" )
+  # UDA_PLUGIN_NO_ABI_STAMP is defined for the whole tree: a fixture that carries the header's stamp overrides it with
+  # UDA_PLUGIN_ABI_STAMP, as uda_plugin() does
+  function( abi_fixture NAME SOURCE )
+    cmake_parse_arguments( PARSE_ARGV 2 FIX "STAMPED" "" "DEFINITIONS;LIBRARIES" )
+    add_library( abi_fixture_${NAME} SHARED abi/${SOURCE} )
+    set_target_properties( abi_fixture_${NAME} PROPERTIES
+      OUTPUT_NAME abi_fixture_${NAME}
+      LIBRARY_OUTPUT_DIRECTORY "${ABI_FIXTURE_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY "${ABI_FIXTURE_DIR}" )
+    if( FIX_STAMPED )
+      target_compile_definitions( abi_fixture_${NAME} PRIVATE UDA_PLUGIN_ABI_STAMP )
+    endif()
+    target_include_directories( abi_fixture_${NAME} PRIVATE ${CMAKE_SOURCE_DIR}/source )
+    target_compile_definitions( abi_fixture_${NAME} PRIVATE SERVERBUILD ${FIX_DEFINITIONS} )
+    target_link_libraries( abi_fixture_${NAME} PRIVATE plugins-shared ${FIX_LIBRARIES} )
+  endfunction()
+
+  # A library that is not a plugin but carries a stamp, which the unstamped fixture depends on: its stamp is visible
+  # through the plugin's dlopen() handle but is not the plugin's
+  abi_fixture( dep abi_fixture_dep.cpp STAMPED )
+
+  # auto: the header's stamp; c: the same from a C source; none: no stamp of its own, but it depends on a library that has
+  # one; wrong: a stamp that is not this server's
+  abi_fixture( auto abi_fixture.cpp STAMPED DEFINITIONS ABI_FIXTURE_STAMP=-1 )
+  abi_fixture( c abi_fixture_c.c STAMPED )
+  abi_fixture( none abi_fixture.cpp LIBRARIES abi_fixture_dep DEFINITIONS ABI_FIXTURE_STAMP=-1 ABI_FIXTURE_USE_DEP )
+  abi_fixture( wrong abi_fixture.cpp DEFINITIONS ABI_FIXTURE_STAMP=1 )
+  # counted: refused, and records each load (for the test that a refused plugin is not opened again)
+  abi_fixture( counted abi_fixture.cpp DEFINITIONS ABI_FIXTURE_STAMP=1 ABI_FIXTURE_COUNT_LOADS )
+
+  add_executable( test_plugin_abi plugin_abi.test.cpp )
+  target_include_directories( test_plugin_abi PRIVATE ${CMAKE_SOURCE_DIR}/source ${LIBXML2_INCLUDE_DIR} )
+  target_compile_definitions( test_plugin_abi PRIVATE SERVERBUILD ABI_FIXTURE_DIR="${ABI_FIXTURE_DIR}"
+    ABI_FIXTURE_SUFFIX="${CMAKE_SHARED_LIBRARY_SUFFIX}" )
+  target_link_libraries( test_plugin_abi PRIVATE Catch2::Catch2WithMain plugins-shared server-shared client-shared ${CMAKE_DL_LIBS} )
+  add_dependencies( test_plugin_abi abi_fixture_auto abi_fixture_c abi_fixture_none abi_fixture_wrong abi_fixture_counted abi_fixture_dep )
+  add_test( NAME TestPluginAbi COMMAND test_plugin_abi )
+endif()
+
 if( TARGET plugins-shared AND TARGET server-shared AND TARGET client-shared AND BUILD_SHARED_LIBS AND NOT WIN32
     AND TARGET help_plugin AND TARGET legacytest_plugin AND TARGET testplugin_plugin )
   add_executable( test_lazy_plugins lazy_plugins.test.cpp )
