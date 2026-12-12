@@ -226,6 +226,39 @@ Two consequences for a deployment:
 `UDA_SERVER_OIDC_JWKS_CACHE_TTL` governs the in-process key cache. Under inetd that cache
 lives for one connection and is never reused, so the setting has no practical effect there.
 
+### Identity provider over HTTPS
+
+The discovery document and the JWKS are fetched with libcurl over HTTPS, and the IdP's
+certificate is checked against the **system CA store**. UDA does not set a CA file or
+directory; libcurl uses the default compiled into the host's build. Environment variables
+such as `CURL_CA_BUNDLE` and `SSL_CERT_FILE` should not be relied on (the first is read only
+by the `curl` tool, the second depends on the libcurl build). If the IdP's certificate is
+issued by a private CA, install that CA in the system trust store. An untrusted certificate
+fails the fetch: 702 (`DISCOVERY_FAILED`) when it is the discovery document, 703
+(`JWKS_FETCH_FAILED`) when it is the JWKS, which is the case when
+`UDA_SERVER_OIDC_JWKS_URI` is set, or when the discovery document points at a different
+host.
+
+On a server built with `ENABLE_LANDLOCK=ON`, the trust store must also be readable under the
+sandbox policy. The starter policy grants the common trust stores: `/etc/ssl`, `/etc/pki`,
+`/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`, `/etc/ca-certificates` and
+`/var/lib/ca-certificates`. Landlock checks the resolved path, so a trust store kept anywhere
+else, or reached through a symlink that points elsewhere, must be added to
+`UDA_LANDLOCK_READONLY_PATHS`. A denied read shows up as 702 or 703, like an untrusted
+certificate; the Landlock error appears only in the server log.
+
+Every URL must be `https`, including the `jwks_uri` the discovery document publishes. An
+`http` URL is refused with 701 (`CONFIG_INVALID`) unless `UDA_SERVER_OIDC_ALLOW_HTTP=1` is
+set, which is for testing only. A redirect to an `http` URL is not followed and fails the
+fetch like a certificate problem (702 or 703). An IdP behind a TLS
+reverse proxy must therefore know its public `https` address. For Keycloak, set
+`KC_HOSTNAME=https://<public host>` and `KC_PROXY_HEADERS=xforwarded`. Then check the URLs
+in `<issuer>/.well-known/openid-configuration`:
+
+```sh
+curl -s https://idp.example.org/realms/fusion/.well-known/openid-configuration | grep -o '"jwks_uri":"[^"]*"'
+```
+
 ### Key rotation
 
 Because the keys are fetched for each connection, a rotation at the IdP is picked up by the

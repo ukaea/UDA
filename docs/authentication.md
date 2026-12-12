@@ -395,9 +395,9 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | Code | Name | Meaning and action |
 | --- | --- | --- |
 | 700 | `TOKEN_MISSING` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
-| 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
-| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, wrong issuer, no `jwks_uri`) |
-| 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material) |
+| 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, the discovery document names a different issuer, an `http` discovery URL or `jwks_uri` was refused (unless `UDA_SERVER_OIDC_ALLOW_HTTP` is set), or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
+| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, no `jwks_uri`), or the issuer's TLS certificate is not trusted (system CA store; see [Identity provider over HTTPS]({{ '/authentication-deployment' | relative_url }}#identity-provider-over-https)) |
+| 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material), or the JWKS host's TLS certificate is not trusted |
 | 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, no usable `exp` claim (unless `allow_no_exp` is set), or an `exp`, `nbf` or `iat` more than 9e9 seconds from the epoch (year 2255) |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
 | 706 | `TOKEN_EXPIRED` | `exp` is in the past (or `nbf` in the future). Obtain a fresh token |
