@@ -50,12 +50,19 @@ function( uda_plugin )
   # plugin support library (libuda_plugins), and must report through the plugin interface.
   # LEGACY_API: the plugin still uses the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...),
   # which libuda_plugins_legacy provides until 3.0. Without it that API is not declared (UDA_NO_LEGACY_PLUGIN_API).
-  set( optionArgs LINK_CLIENT LEGACY_API )
+  # NO_INSTALL: a plugin that exists only to be tested. It is built, but neither installed nor added to the combined
+  # udaPlugins.conf, so no default server registers it; its own udaPlugins_<NAME>.conf is written in the build tree for a
+  # test to register.
+  set( optionArgs LINK_CLIENT LEGACY_API NO_INSTALL )
   set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION INTERFACE_VERSION )
   set( multiValueArgs SOURCES EXTRA_INCLUDE_DIRS EXTRA_LINK_DIRS EXTRA_LINK_LIBS EXTRA_DEFINITIONS EXTRA_INSTALL_FILES EXTRA_NAMES )
   cmake_parse_arguments( PARSE_ARGV 0 PLUGIN "${optionArgs}" "${oneValueArgs}" "${multiValueArgs}" )
   if( NOT PLUGIN_NAME OR NOT PLUGIN_LIBNAME OR NOT PLUGIN_ENTRY_FUNC OR NOT PLUGIN_SOURCES )
     message( FATAL_ERROR "uda_plugin requires NAME, LIBNAME, ENTRY_FUNC and SOURCES." )
+  endif()
+
+  if( PLUGIN_NO_INSTALL AND ( PLUGIN_EXTRA_INSTALL_FILES OR PLUGIN_CONFIG_FILE ) )
+    message( FATAL_ERROR "plugin ${PLUGIN_NAME}: NO_INSTALL cannot be combined with EXTRA_INSTALL_FILES or CONFIG_FILE" )
   endif()
 
   if( NOT PLUGIN_VERSION )
@@ -161,16 +168,22 @@ function( uda_plugin )
     set_property( GLOBAL APPEND PROPERTY UDA_STATELESS_PLUGIN_TARGETS ${PLUGIN_LIBNAME} )
   endif()
 
-  install(
-    TARGETS ${PLUGIN_LIBNAME}
-    DESTINATION "${UDA_PLUGIN_INSTALL_LIBDIR}"
-    COMPONENT plugins
-  )
-  install(
-    FILES "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf"
-    DESTINATION "${UDA_PLUGIN_INSTALL_CONFIGDIR}"
-    COMPONENT plugins
-  )
+  # NO_INSTALL plugins (test plugins) are neither installed nor registered in the combined configuration
+  if( NOT PLUGIN_NO_INSTALL )
+    install(
+      TARGETS ${PLUGIN_LIBNAME}
+      DESTINATION "${UDA_PLUGIN_INSTALL_LIBDIR}"
+      COMPONENT plugins
+    )
+    install(
+      FILES "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf"
+      DESTINATION "${UDA_PLUGIN_INSTALL_CONFIGDIR}"
+      COMPONENT plugins
+    )
+    # The names of the installed per-plugin conf files, which packaging.cmake lists as package conffiles. Only what is
+    # installed: a file written to the build tree but not installed (NO_INSTALL) must not be listed.
+    set_property( GLOBAL APPEND PROPERTY UDA_INSTALLED_PLUGIN_CONF_FILES "udaPlugins_${PLUGIN_NAME}.conf" )
+  endif()
   foreach( INSTALL_FILE IN LISTS PLUGIN_EXTRA_INSTALL_FILES )
     set( INSTALL_DIR "${UDA_PLUGIN_INSTALL_CONFIGDIR}" )
     if( NOT IS_ABSOLUTE "${INSTALL_FILE}" )
@@ -200,7 +213,9 @@ function( uda_plugin )
   endforeach()
   file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf" "${_CONF}" )
   if( UDA_IN_TREE )
-    file( APPEND "${_UDA_PLUGIN_REGISTRY}" "${_CONF}" )
+    if( NOT PLUGIN_NO_INSTALL )
+      file( APPEND "${_UDA_PLUGIN_REGISTRY}" "${_CONF}" )
+    endif()
     # Installed whether or not this plugin has a fragment (see source/server/CMakeLists.txt)
     file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/etc/plugins.d" )
   endif()

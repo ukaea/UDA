@@ -17,6 +17,7 @@
 #include <regex>
 #include <string>
 #include <cstring>
+#include <server/pluginLoaderCore.h>
 #include <nlohmann/json.hpp>
 
 #include "authentication/claim_access.h"
@@ -857,6 +858,30 @@ int run_step(IDAM_PLUGIN_INTERFACE* plugin_interface, Step step)
     return err;
 }
 
+// Diagnostics for loading a plugin at its first use (lazy loading). Like udaPluginDiagnostics(), but a plugin of
+// interface version 1 gets the host's log sink too, if its interface has one: the interface structure is always the
+// full-size one (the host's, or a copy zero-filled past what the caller's version holds), and the reason a library
+// would not load (its path and the dlerror() text) must reach the server log whatever version the caller is.
+UDA_DIAGNOSTICS load_diagnostics(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    // log_level must be a valid level: a cheap check that the fields were set, for an interface built without them
+    if (diag.log_function == nullptr && plugin_interface != nullptr && plugin_interface->log_function != nullptr &&
+        plugin_interface->log_level >= 0 && plugin_interface->log_level <= UDA_LOG_NONE) {
+        diag.log_function = plugin_interface->log_function;
+        diag.log_context = plugin_interface->log_context;
+        diag.log_level = plugin_interface->log_level;
+    }
+    return diag;
+}
+
+// True for a registered external plugin that has no callable entry point: one whose library or symbol did not load
+bool is_unloadable(const PLUGIN_DATA* plugin)
+{
+    return plugin->external == UDA_PLUGIN_EXTERNAL && plugin->plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
+           plugin->library[0] != '\0' && plugin->symbol[0] != '\0' && plugin->idamPlugin == nullptr;
+}
+
 // The registered plugin for a parsed request, or nullptr (with an error recorded) if there is none
 const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugin_list,
                                REQUEST_DATA* request, const char* signal)
@@ -868,6 +893,19 @@ const PLUGIN_DATA* find_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PL
     }
 
     int id = findPluginIdByRequest(request->request, plugin_list);
+    if (id >= 0) {
+        // Lazy loading (UDA_PLUGIN_LAZY_LOAD): this may be the plugin's first use. The list does not move after
+        // initialisation, so the entry (and any pointer to it already held up the call chain) stays valid.
+        UDA_DIAGNOSTICS diag = load_diagnostics(plugin_interface);
+        if (udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(plugin_list)->plugin[id], &diag, "callPlugin") != 0) {
+            return nullptr;    // the reason is on the caller's error stack
+        }
+        if (is_unloadable(&plugin_list->plugin[id])) {
+            // Failed before (at start, or at an earlier use): say so, as a data request for it does
+            add_call_error(plugin_interface, 999, pluginLoadFailure(&plugin_list->plugin[id]));
+            return nullptr;
+        }
+    }
     if (id < 0 || plugin_list->plugin[id].idamPlugin == nullptr) {
         add_call_error(plugin_interface, 999, "Data Access is not available for this data request!");
         return nullptr;
@@ -1019,7 +1057,19 @@ int call_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugi
 int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* plugin,
                       IDAM_PLUGIN_INTERFACE* child)
 {
-    if (plugin == nullptr || plugin->idamPlugin == nullptr || child == nullptr) {
+    if (plugin == nullptr || child == nullptr) {
+        return 999;
+    }
+
+    // Lazy loading (UDA_PLUGIN_LAZY_LOAD): the plugin may not be loaded yet. A failure is on the parent's error stack.
+    // (const_cast: the list is shared and never moves; loading changes only the entry's own fields.)
+    if (plugin->idamPlugin == nullptr) {
+        UDA_DIAGNOSTICS load_diag = load_diagnostics(const_cast<IDAM_PLUGIN_INTERFACE*>(parent));
+        if (udaEnsurePluginLoadedAt(const_cast<PLUGIN_DATA*>(plugin), &load_diag, "udaDispatchPlugin") != 0) {
+            return 999;
+        }
+    }
+    if (plugin->idamPlugin == nullptr) {
         return 999;
     }
 
@@ -1035,6 +1085,15 @@ int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* pl
         child->log_function = nested_log;
         child->log_context = &nested_log_context;
         child->log_level = log_level;
+    }
+
+    // A version 1 child never reads the log fields, but plugins it calls in turn may need the host's sink to log why a
+    // library would not load (see load_diagnostics): pass it down the chain
+    if (child->interfaceVersion < 2 && child->log_function == nullptr && parent != nullptr &&
+        parent->log_function != nullptr) {
+        child->log_function = parent->log_function;
+        child->log_context = parent->log_context;
+        child->log_level = parent->log_level;
     }
 
     // A plugin using the deprecated API reports through libuda_plugins_legacy: connect its log to the caller's

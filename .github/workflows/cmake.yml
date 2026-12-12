@@ -365,6 +365,33 @@ jobs:
           UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest &&
           uda_cli --help && uda_cli --request "help::help()"
 
+      # A library that writes to stdout while it loads, loaded at first use by a server that has the client's socket as
+      # its stdout (inetd style, via inetd_shim.py): the output must be captured. The systemd server below cannot show
+      # this, as udaserver.sh sends its stdout to a log file.
+      - name: Run lazy plugin loading constructor-output test
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest --test-dir build/test -R LazyCtorOutput --output-on-failure
+
+      # The same plugin suites with lazy plugin loading (UDA_PLUGIN_LAZY_LOAD=1): the server opens each plugin library at
+      # its first use. The server sources udaserver.cfg for every connection, so the setting applies to the next request.
+      - name: Run plugin system tests with lazy plugin loading
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
+        run: |
+          # Put the configuration back as it was when the step ends, so that the steps after it run eager
+          cp /usr/local/etc/udaserver.cfg "$RUNNER_TEMP/udaserver.cfg.orig"
+          trap 'cp "$RUNNER_TEMP/udaserver.cfg.orig" /usr/local/etc/udaserver.cfg' EXIT
+          echo "export UDA_PLUGIN_LAZY_LOAD=1" >> /usr/local/etc/udaserver.cfg
+          echo "export UDA_LOG_LEVEL=INFO" >> /usr/local/etc/udaserver.cfg
+          export UDA_HOST=localhost
+          export UDA_PORT=56565
+          LOGDIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG')
+          ./build/test/plugins/plugin_test_help
+          ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$LOGDIR ./build/test/plugins/plugin_test_legacytest
+          # The suites pass whether or not the switch is honoured, so require the server's own record of a first-use
+          # load: it is only written by a plugin that was registered at start and opened when first called
+          grep -rq "loaded at its first use" "$LOGDIR" || { echo "no first-use plugin load in the server log: UDA_PLUGIN_LAZY_LOAD was not honoured"; exit 1; }
+
       # NB: this was previously gated on ubuntu-22.04, which is not in the matrix, so the
       # step never ran. The matrix uses ubuntu-latest.
       - name: Run SSL system tests

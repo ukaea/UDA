@@ -4,6 +4,7 @@
 #include "serverPlugin.h"
 #include "pluginInterface.h"
 #include "initPluginList.h"
+#include "pluginLoaderCore.h"
 
 #ifndef FATCLIENT
 #  include "pluginStreamRedirect.hpp"
@@ -38,6 +39,27 @@ void allocPluginList(int count, PLUGINLIST* plugin_list)
         UDA_ADD_ERROR(999, "Unable to grow the server plugin list");
     }
 }
+
+namespace {
+
+// Lazy loading (UDA_PLUGIN_LAZY_LOAD): load the plugin at plugin_list[id] on first use. A failure marks it not
+// operational and is on the error stack; the callers' existing "plugin not usable" paths follow.
+void ensure_loaded(const PLUGINLIST* plugin_list, int id, const char* location)
+{
+#ifndef FATCLIENT
+    // Under a capture, so that the libraries' constructors do not write to the protocol stream
+    uda::PluginOutputCapture capture;
+    if (capture.status() != 0) {
+        UDA_LOG(UDA_LOG_ERROR, "Unable to redirect plugin output: plugin %s is not loaded\n",
+                plugin_list->plugin[id].format);
+        return;
+    }
+#endif
+    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(plugin_list)->plugin[id], &diag, location);
+}
+
+} // namespace
 
 void resetPlugins(const PLUGINLIST* plugin_list)
 {
@@ -238,6 +260,10 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
                 UDA_LOG(UDA_LOG_DEBUG, "plugin_list->plugin[id].idamPlugin   != nullptr = %d\n",
                         plugin_list->plugin[id].idamPlugin != nullptr);
             }
+            if (id >= 0 && plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
+                !environment->external_user) {
+                ensure_loaded(plugin_list, id, __func__);    // lazy loading: this is its first use
+            }
             if (id >= 0 &&
                 plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
                 !environment->external_user &&
@@ -399,6 +425,9 @@ int udaServerMetaDataPluginId(const PLUGINLIST* plugin_list, const ENVIRONMENT* 
     char* env = nullptr;
     if ((env = getenv("UDA_METADATA_PLUGIN")) != nullptr) {        // Must be set in the server startup script
         int id = findPluginIdByFormat(env, plugin_list);        // Must be defined in the server plugin configuration file
+        if (id >= 0 && plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
+            ensure_loaded(plugin_list, id, __func__);    // lazy loading: this is its first use
+        }
         if (id >= 0 &&
             plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
             plugin_list->plugin[id].status == UDA_PLUGIN_OPERATIONAL &&

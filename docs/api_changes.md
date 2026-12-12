@@ -49,6 +49,25 @@ for the current rules.
 - **Server-only functions.** An out-of-tree plugin that called a server-only function (for example
   `getServerEnvironment`, `makeServerRequestBlock` or `getPluginAddress`) now fails to link on macOS and Windows, or
   with `-z defs`; use the plugin interface instead (`environment`, `request_data`, `udaCallPlugin`).
+- **Lazy plugin loading (opt-in).** With `UDA_PLUGIN_LAZY_LOAD=1` (also `true`, `yes`, `on`; unset or any false or
+  unrecognised value is the default, eager loading) the server registers external plugins at start and opens each
+  library at the plugin's first use. Each connection is its own server process, so a connection no longer loads
+  plugins it never calls; the benefit is largest with heavy libraries. Differences to expect: a library that cannot be
+  loaded is reported when the plugin is first used and not at start (run deployment checks in eager mode);
+  `HELP::services()` lists registered plugins that have not been tried yet; library constructors run in the order
+  plugins are first used. An out-of-tree plugin that tests or calls another plugin's `idamPlugin` itself must call
+  `udaEnsurePluginLoaded()` (`server/pluginLoader.h`) first, or use `udaCallPlugin()`, which does. Eager mode is
+  unchanged, and its constructor output is not captured (existing behaviour): if the server binary is started
+  directly with the connection on its stdout (inetd style), output a plugin library writes to stdout or stderr while it
+  is loaded at start reaches the client and breaks the connection (the shipped `udaserver.sh` sends stdout to
+  `server.log`, where it is harmless). Lazy loading loads under the same output capture as the plugin call, so such a
+  library works there. A nested call to a plugin that failed to load at start now reports the same "registered but could
+  not be loaded" error as a data request for it, in eager mode too. server2 always loads at start.
+- **Plugin interface structure.** The structure passed to a plugin is always the full-size host one, whatever interface
+  version was negotiated. Plugins still must not read the version 2 fields of a version 1 interface; `libuda_plugins`
+  reads the log sink from any interface it is given, so that a failed load of a nested plugin reaches the server log.
+  An interface a plugin builds itself and passes to `callPlugin` or `udaDispatchPlugin` must therefore be a copy of the
+  one it was given, or zero-initialised.
 - **Plugin binaries.** Plugins built against an earlier release that call the helper forms (`makeRequestData()`,
   `printDataBlock()`, ...) or the error functions must be rebuilt: on macOS and Windows those symbols were bound to
   `libuda_plugins`, which no longer has them. (As before, plugins are only supported with the server release they

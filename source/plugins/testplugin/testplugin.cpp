@@ -36,6 +36,7 @@
 #endif
 
 #include <clientserver/initStructs.h>
+#include <server/pluginLoader.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/stringUtils.h>
@@ -3819,6 +3820,12 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
         for (int i = 0; i < pluginList->count; i++) {
             if (next_request.request == pluginList->plugin[i].request) {
+                // With lazy loading (UDA_PLUGIN_LAZY_LOAD) the plugin may not be loaded yet: load it, as the server does
+                // before it calls a plugin. The list never moves, so the entry stays valid.
+                if (udaEnsurePluginLoaded(&const_cast<PLUGINLIST*>(pluginList)->plugin[i], &diag) != 0) {
+                    err = 999;
+                    break;
+                }
                 // Never offer the child a newer interface than it is registered for, or than this plugin was given
                 unsigned short version =
                     udaNegotiatePluginInterfaceVersion(&pluginList->plugin[i], plugin_interface->interfaceVersion);

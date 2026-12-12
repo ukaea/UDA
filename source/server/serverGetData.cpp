@@ -17,6 +17,7 @@
 
 #include "applyXML.h"
 #include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
 #include "getServerEnvironment.h"
 #include "makeServerRequestBlock.h"
 #include "serverPlugin.h"
@@ -1125,6 +1126,23 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 #endif
             if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL) {
 
+#ifndef FATCLIENT
+                // Redirect Output to temporary file if no file handles passed
+                uda::PluginOutputCapture capture;
+                if (const int rc = capture.status(); rc != 0) {
+                    UDA_THROW_ERROR(rc, "Error Redirecting Plugin Message Output");
+                }
+#endif
+
+                // With lazy loading (UDA_PLUGIN_LAZY_LOAD) this is the plugin's first use: load it, inside the capture so
+                // that its libraries' constructors do not write to the protocol stream
+                {
+                    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+                    if (udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(pluginlist)->plugin[id], &diag, __func__) != 0) {
+                        return 999;
+                    }
+                }
+
                 // A registered plugin whose library or entry point failed to load (e.g. blocked by Landlock) must be
                 // reported: falling through would send the client an empty data block as a success.
                 if (pluginlist->plugin[id].status != UDA_PLUGIN_OPERATIONAL ||
@@ -1136,14 +1154,6 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
                 }
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
-
-#ifndef FATCLIENT
-                // Redirect Output to temporary file if no file handles passed
-                uda::PluginOutputCapture capture;
-                if (const int rc = capture.status(); rc != 0) {
-                    UDA_THROW_ERROR(rc, "Error Redirecting Plugin Message Output");
-                }
-#endif
 
                 // Call the plugin
                 int err = udaInvokePlugin(&idam_plugin_interface, &pluginlist->plugin[id]);

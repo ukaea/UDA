@@ -40,6 +40,12 @@ typedef struct AuthPayload AUTH_PAYLOAD;
 // interface column of its udaPlugins.conf entry), so a plugin registered as version 1 keeps
 // working unchanged and simply sees no claims and no host logging. See
 // udaNegotiatePluginInterfaceVersion below.
+//
+// The structure a plugin is handed is always the full-size host one, whatever version was negotiated. A plugin must
+// not read the version 2 fields of a version 1 interface, but the plugin support library may: it reads the host's log
+// sink from any interface, only to log why a plugin that a plugin called could not be loaded. So an interface that a
+// plugin builds itself and passes to callPlugin or udaDispatchPlugin must be a copy of the one it was given, or
+// zero-initialised.
 #define UDA_PLUGIN_INTERFACE_VERSION 2
 
 typedef struct IdamPluginInterface {    // Standard Plugin interface

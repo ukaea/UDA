@@ -43,6 +43,7 @@ set( HEADER_FILES
   closeServerSockets.h
   createXDRStream.h
   getPluginAddress.h
+  pluginLoader.h
   getServerEnvironment.h
   initPluginList.h
   landlock.h
@@ -66,10 +67,10 @@ set( HEADER_FILES
 
 # Server-support: code shared by the server and the plugin support library (libuda_plugins), which uses it for
 # nested callPlugin() subsetting. It must depend only on clientserver/structures/logging, never on the server.
-add_library( server-support-objects OBJECT serverSubsetData.cpp serverSubsetData.h )
+add_library( server-support-objects OBJECT serverSubsetData.cpp serverSubsetData.h pluginLoader.cpp pluginLoader.h )
 
 # The same, built for the plugin support library: no legacy global-state entry points (UDA_COMMON_BUILD)
-add_library( server-support-common-objects OBJECT serverSubsetData.cpp serverSubsetData.h )
+add_library( server-support-common-objects OBJECT serverSubsetData.cpp serverSubsetData.h pluginLoader.cpp pluginLoader.h )
 target_compile_definitions( server-support-common-objects PRIVATE UDA_COMMON_BUILD )
 
 foreach( target server-support-objects server-support-common-objects )
@@ -106,6 +107,7 @@ endif()
 add_library( fatserver-objects OBJECT
   fatServer.cpp
   serverSubsetData.cpp
+  pluginLoader.cpp
   ${SRC_FILES}
   ${HEADER_FILES}
 )

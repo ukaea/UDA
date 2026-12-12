@@ -335,6 +335,9 @@ install layout. Override them with `UDA_PLUGIN_INSTALL_LIBDIR` and
 `UDA_PLUGIN_INSTALL_CONFIGDIR` if your deployment uses another layout.
 `CONFIG_FILE` configures a `.in` template from the calling source directory
 and installs it under `UDA_PLUGIN_INSTALL_FRAGMENTDIR`.
+`NO_INSTALL` is for a plugin that exists only to be tested: it is built, but not installed, not added to the combined
+`udaPlugins.conf` registry and not listed as a package configuration file, and it cannot be combined with
+`EXTRA_INSTALL_FILES` or `CONFIG_FILE`.
 
 Run UDA's `install_plugin install EXAMPLE` against that configuration directory
 to add the entry to the server's registry. For a staging installation, deploy
