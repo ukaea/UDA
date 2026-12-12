@@ -6,7 +6,12 @@ FetchContent_Declare(
   GIT_TAG        v3.8.0
 )
 
+# Catch2 is only ever linked into the test executables, so build it static whatever BUILD_SHARED_LIBS is. Shared, it
+# is a DLL under build/_deps that a Windows test executable cannot find at run time (no rpath, not on PATH).
+set( _uda_saved_build_shared_libs ${BUILD_SHARED_LIBS} )
+set( BUILD_SHARED_LIBS OFF )
 FetchContent_MakeAvailable( Catch2 )
+set( BUILD_SHARED_LIBS ${_uda_saved_build_shared_libs} )
 
 if( CLIENT_ONLY AND WIN32 )
   # Windows client build: only the platform independent codec test. The other suites assume POSIX sockets, the server

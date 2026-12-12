@@ -21,8 +21,6 @@ if( TARGET client-shared )
   add_test( NAME TestSizeUserDefinedData COMMAND test_size_user_defined_data )
 endif()
 
-
-
 if( TARGET client-shared )
   add_executable( test_client_compress_property client_compress_property.test.cpp )
   target_include_directories( test_client_compress_property PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

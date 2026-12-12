@@ -189,6 +189,12 @@ TEST_CASE("Irregular or unrepresentable dimensions are not compressed", "[compre
         if constexpr (sizeof(long) == 8) {      // LLP64 (Windows) has a 32-bit long: the values would be truncated
             std::vector<long> l(v.begin(), v.end());
             require_not_compressed(UDA_TYPE_LONG, l);
+        } else {
+            // long is 32 bits: irregular values at the top of the type must not compress ...
+            const std::vector<long> irregular = {INT32_MAX - 10, INT32_MAX - 7, INT32_MAX - 3, INT32_MAX - 2, INT32_MAX};
+            require_not_compressed(UDA_TYPE_LONG, irregular);
+            // ... and a small regular sequence must round trip exactly
+            require_lossless_round_trip(UDA_TYPE_LONG, std::vector<long>{10, 20, 30, 40, 50});
         }
     }
     SECTION("float accumulated by repeated addition drifts from any linear model") {
