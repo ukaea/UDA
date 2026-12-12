@@ -23,6 +23,7 @@
 #include <authentication/auth_log.h>
 #include <authentication/claims.h>
 #include <cache/memcache.hpp>
+#include <clientserver/compressDim.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -324,6 +325,22 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
                    int trap1Err, METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
                    XDR* server_output, unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
 {
+    //----------------------------------------------------------------------------
+    // Apply the client's transmission properties to the dimensions before anything is sent, so that a failure
+    // (e.g. an invalid plugin compression model) is reported through the server block rather than truncating
+    // the data record. udaGetData does not copy the client block into the data block on every return path,
+    // and the protocol layer reads it from there.
+
+    for (int i = 0; i < data_block_list->count; ++i) {
+        DATA_BLOCK* data_block = &data_block_list->data[i];
+        data_block->client_block = *client_block;
+        if (int dim_err = prepareDimsForClient(data_block)) {
+            // The block is now empty (prepareDimsForClient), so the record cannot be truncated part way through
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
+                         "Invalid compressed dimension model supplied by the data source");
+        }
+    }
+
     //----------------------------------------------------------------------------
     // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
 
@@ -919,8 +936,18 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          auth_payload);
 
-        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
-                    CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
+        // not check, so a truncated entry would be cached. The invalid block is reported to the client instead.
+        bool dims_valid = true;
+        for (unsigned int k = 0; k < data_block->rank; ++k) {
+            if (validateDim(&data_block->dims[k]) != 0) {
+                dims_valid = false;
+            }
+        }
+        if (dims_valid) {
+            cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
+                        CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        }
     }
 
     for (int i = 0; i < request_block->num_requests; ++i) {

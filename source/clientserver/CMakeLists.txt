@@ -21,6 +21,9 @@ include_directories(
   ${CMAKE_SOURCE_DIR}/source
 )
 
+include( UDAStrictFloat )
+uda_pin_floating_point( compressDim.cpp )
+
 set( SRC_FILES
   version.cpp
   allocData.cpp

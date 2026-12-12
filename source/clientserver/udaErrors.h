@@ -110,6 +110,8 @@
 #define UNKNOWN_DATA_TYPE                   41
 #define ERROR_ALLOCATING_HEAP               42
 #define ERROR_ALLOCATING_META_DATA_HEAP     43
+#define UNCOMPRESS_INVALID_MODEL            44      // Compression model inconsistent with the dimension length
+#define UNCOMPRESS_UNKNOWN_METHOD           45
 
 //-------------------------------------------------------
 #define MDS_ERROR_READING_SERVER_NAME           50

@@ -179,6 +179,18 @@ int allocDim(DATA_BLOCK* data_block)
                     data_block->dims[i].ints = (char*)malloc(data_size);
                     break;
             }
+
+            // The domain counts came off the wire: an allocation that fails must not be decoded into.
+            const DIMS& dim = data_block->dims[i];
+            // (malloc(0) may legitimately return null, so a model with no domains needs nothing.)
+            const bool domains = dim.method == 3 || dim.udoms > 0;
+            const bool need_sams = domains && dim.method == 1;
+            const bool need_offs = domains && dim.method >= 1 && dim.method <= 3;
+            const bool need_ints = domains && (dim.method == 1 || dim.method == 3);
+            if ((need_sams && dim.sams == nullptr) || (need_offs && dim.offs == nullptr) ||
+                (need_ints && dim.ints == nullptr)) {
+                return ERROR_ALLOCATING_HEAP;
+            }
         }
     }
 

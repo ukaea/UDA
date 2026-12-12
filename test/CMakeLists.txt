@@ -31,6 +31,22 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plu
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME CompressDims_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compress_dims/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    # Slow builds (sanitizers, emulation) configure -DUDA_TEST_TIMEOUT_SCALE=N: the test's own waits and the CTest limit
+    # (60 s, which ctest --timeout does not override) are both multiplied by it.
+    set( UDA_TEST_TIMEOUT_SCALE 1 CACHE STRING "Integer multiplier for the timeouts of tests that start a server" )
+    math( EXPR COMPRESS_DIMS_TEST_TIMEOUT "60 * ${UDA_TEST_TIMEOUT_SCALE}" )
+    set_tests_properties( CompressDims_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
+      ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
+  endif()
+endif()
+
 # The wrapper tests (and the plugin tests, which are written against the C++ wrapper) need the wrapper library;
 # the unit tests do not.
 set( BUILD_WRAPPER_TESTS ON )

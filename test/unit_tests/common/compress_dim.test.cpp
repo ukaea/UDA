@@ -1,0 +1,910 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <clientserver/compressDim.h>
+#include <clientserver/udaDefines.h>
+#include <clientserver/udaErrors.h>
+#include <clientserver/udaTypes.h>
+
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+namespace {
+
+// Owns the heap a DIMS points at for the duration of a test.
+struct Dim {
+    DIMS d{};
+
+    template <typename T>
+    Dim(int type, const std::vector<T>& values)
+    {
+        d.data_type = type;
+        d.dim_n = static_cast<int>(values.size());
+        d.dim = static_cast<char*>(malloc(values.size() * sizeof(T)));
+        std::memcpy(d.dim, values.data(), values.size() * sizeof(T));
+    }
+
+    Dim() = default;
+    Dim(const Dim&) = delete;
+    Dim& operator=(const Dim&) = delete;
+
+    ~Dim()
+    {
+        free(d.dim);
+        free(d.sams);
+        free(d.offs);
+        free(d.ints);
+    }
+
+    // Simulate transmission of a compressed dimension: the receiver has the model but not the array.
+    void drop_array()
+    {
+        free(d.dim);
+        d.dim = nullptr;
+    }
+
+    template <typename T>
+    std::vector<T> values() const
+    {
+        const T* p = reinterpret_cast<const T*>(d.dim);
+        return std::vector<T>(p, p + d.dim_n);
+    }
+};
+
+// Data producers, independent of how this test is compiled: t0 + i*dt with the product rounded first
+// (numpy, IDL, C without contraction), and the fused form.
+template <typename T>
+std::vector<T> unfused_producer(T t0, T dt, int n)
+{
+    std::vector<T> v(n);
+    for (int i = 0; i < n; ++i) {
+        volatile T product = static_cast<T>(i) * dt;
+        v[i] = t0 + product;
+    }
+    return v;
+}
+
+template <typename T>
+std::vector<T> fused_producer(T t0, T dt, int n)
+{
+    std::vector<T> v(n);
+    for (int i = 0; i < n; ++i) {
+        v[i] = std::fma(static_cast<T>(i), dt, t0);
+    }
+    return v;
+}
+
+template <typename T>
+bool bitwise_equal(const std::vector<T>& a, const std::vector<T>& b)
+{
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
+}
+
+// Round trip through compress/decompress and require bit-identical output.
+template <typename T>
+void require_lossless_round_trip(int type, const std::vector<T>& original, int method = UDA_DIM_METHOD_LINEAR)
+{
+    Dim dim(type, original);
+    REQUIRE(compressDim(&dim.d) == 0);
+    REQUIRE(dim.d.compressed == 1);
+    REQUIRE(dim.d.method == method);
+    dim.drop_array();
+    REQUIRE(uncompressDim(&dim.d) == 0);
+    REQUIRE(bitwise_equal(dim.values<T>(), original));
+}
+
+template <typename T>
+void require_not_compressed(int type, const std::vector<T>& original, int protocol = 11)
+{
+    Dim dim(type, original);
+    REQUIRE(compressDimForProtocol(&dim.d, protocol) == 1);
+    REQUIRE(dim.d.compressed == 0);
+    REQUIRE(bitwise_equal(dim.values<T>(), original));
+}
+
+// The decoder shipped in clients older than protocol 11.
+template <typename T>
+std::vector<T> legacy_decode(const DIMS& d)
+{
+    std::vector<T> out(d.dim_n);
+    T d0 = (T)d.dim0;
+    T diff = (T)d.diff;
+    out[0] = d0;
+    for (int i = 1; i < d.dim_n; i++) {
+        out[i] = out[i - 1] + diff;
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("Regular dimensions round trip losslessly", "[compressDim]")
+{
+    SECTION("ascending int index") {
+        std::vector<int> v(1000);
+        for (int i = 0; i < 1000; ++i) v[i] = i;
+        require_lossless_round_trip(UDA_TYPE_INT, v);
+    }
+    SECTION("descending unsigned int") {
+        require_lossless_round_trip<unsigned int>(UDA_TYPE_UNSIGNED_INT, {10, 9, 8, 7, 6});
+    }
+    SECTION("descending double") {
+        require_lossless_round_trip<double>(UDA_TYPE_DOUBLE, {3, 2, 1, 0});
+    }
+    SECTION("double timebase built as t0 + i*dt") {
+        require_lossless_round_trip(UDA_TYPE_DOUBLE, unfused_producer(-0.1, 1e-6, 2000000));
+    }
+    SECTION("double timebase built with fma") {
+        require_lossless_round_trip(UDA_TYPE_DOUBLE, fused_producer(-0.1, 1e-6, 2000000), UDA_DIM_METHOD_LINEAR_FMA);
+    }
+    SECTION("float timebase built in float arithmetic") {
+        require_lossless_round_trip(UDA_TYPE_FLOAT, unfused_producer(-0.05f, 2e-6f, 500000));
+    }
+    SECTION("linspace style: last element pinned to the stop value") {
+        const double start = 0.0123;
+        const double stop = 1.5;
+        const int n = 300001;
+        auto v = unfused_producer(start, (stop - start) / (n - 1), n);
+        v[n - 1] = stop;
+        require_lossless_round_trip(UDA_TYPE_DOUBLE, v);
+    }
+    SECTION("double timebase 0..10s at 1us") {
+        std::vector<double> v(10000001);
+        for (int i = 0; i < (int)v.size(); ++i) v[i] = i * 1e-6;
+        require_lossless_round_trip(UDA_TYPE_DOUBLE, v);
+    }
+    SECTION("exactly representable float step") {
+        std::vector<float> v(4096);
+        for (int i = 0; i < 4096; ++i) v[i] = i * 0.25f;
+        require_lossless_round_trip(UDA_TYPE_FLOAT, v);
+    }
+    SECTION("64-bit integers within 2^53") {
+        std::vector<int64_t> v(100);
+        for (int i = 0; i < 100; ++i) v[i] = (int64_t(1) << 52) + 7 * i;
+        require_lossless_round_trip(UDA_TYPE_LONG64, v);
+    }
+}
+
+TEST_CASE("Irregular or unrepresentable dimensions are not compressed", "[compressDim]")
+{
+    SECTION("NaN element") {
+        require_not_compressed<double>(UDA_TYPE_DOUBLE, {0, 1, NAN, 3, 4, 5});
+    }
+    SECTION("infinite element") {
+        require_not_compressed<double>(UDA_TYPE_DOUBLE, {0, 1, 2, INFINITY});
+    }
+    SECTION("slow quadratic drift") {
+        std::vector<double> v(1000000);
+        for (int i = 0; i < (int)v.size(); ++i) v[i] = i * 1e-9 * (1 + i * 1e-9);
+        require_not_compressed(UDA_TYPE_DOUBLE, v);
+    }
+    SECTION("nanosecond epoch timestamps exceed 2^53") {
+        std::vector<int64_t> v(10);
+        for (int i = 0; i < 10; ++i) v[i] = INT64_C(1764633600123456789) + 1001 * i;
+        require_not_compressed(UDA_TYPE_LONG64, v);
+        std::vector<long> l(v.begin(), v.end());
+        require_not_compressed(UDA_TYPE_LONG, l);
+    }
+    SECTION("float accumulated by repeated addition drifts from any linear model") {
+        std::vector<float> v(200000);
+        float t = 0.0f;
+        for (float& x : v) { x = t; t += 1e-4f; }
+        require_not_compressed(UDA_TYPE_FLOAT, v);
+    }
+    SECTION("one element perturbed by an ulp") {
+        auto v = unfused_producer(0.0, 1e-3, 1000);
+        v[500] = std::nextafter(v[500], 1.0);
+        require_not_compressed(UDA_TYPE_DOUBLE, v);
+    }
+    SECTION("constant values") {
+        require_not_compressed<int>(UDA_TYPE_INT, {5, 5, 5, 5});
+    }
+    SECTION("too short") {
+        require_not_compressed<int>(UDA_TYPE_INT, {1, 2});
+    }
+    SECTION("integer step change") {
+        require_not_compressed<int>(UDA_TYPE_INT, {0, 1, 2, 4});
+    }
+}
+
+TEST_CASE("Legacy clients only receive dimensions their decoder reproduces exactly", "[compressDim]")
+{
+    const int legacy = 10;
+
+    SECTION("ascending int index is still compressed and decodes exactly") {
+        std::vector<int> v(1000);
+        for (int i = 0; i < 1000; ++i) v[i] = 5 + 3 * i;
+        Dim dim(UDA_TYPE_INT, v);
+        REQUIRE(compressDimForProtocol(&dim.d, legacy) == 0);
+        REQUIRE(legacy_decode<int>(dim.d) == v);
+    }
+    SECTION("descending unsigned is not compressed") {
+        require_not_compressed<unsigned int>(UDA_TYPE_UNSIGNED_INT, {10, 9, 8, 7, 6}, legacy);
+    }
+    SECTION("fma-produced data is never sent as method 4") {
+        auto v = fused_producer(-0.1, 1e-6, 1000);
+        Dim dim(UDA_TYPE_DOUBLE, v);
+        if (compressDimForProtocol(&dim.d, legacy) == 0) {
+            REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR);
+            REQUIRE(legacy_decode<double>(dim.d) == v);
+        }
+    }
+    SECTION("64-bit types are not compressed") {
+        require_not_compressed<int64_t>(UDA_TYPE_LONG64, {0, 1, 2, 3}, legacy);
+        require_not_compressed<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, {0, 1, 2, 3}, legacy);
+    }
+    SECTION("double data that cumulative addition cannot reproduce is not compressed") {
+        auto v = unfused_producer(-0.1, 1e-6, 100000);
+        Dim modern(UDA_TYPE_DOUBLE, v);
+        REQUIRE(compressDim(&modern.d) == 0);
+        require_not_compressed(UDA_TYPE_DOUBLE, v, legacy);
+    }
+}
+
+TEST_CASE("Linear methods reconstruct with a fixed rounding model", "[compressDim]")
+{
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_DOUBLE;
+    dim.d.dim_n = 1000;
+    dim.d.compressed = 1;
+    dim.d.dim0 = 0.1;
+    dim.d.diff = 0.3;
+
+    SECTION("method 0 rounds the product before adding") {
+        dim.d.method = UDA_DIM_METHOD_LINEAR;
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(bitwise_equal(dim.values<double>(), unfused_producer(0.1, 0.3, 1000)));
+    }
+    SECTION("method 4 is a fused multiply-add") {
+        dim.d.method = UDA_DIM_METHOD_LINEAR_FMA;
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(bitwise_equal(dim.values<double>(), fused_producer(0.1, 0.3, 1000)));
+    }
+    SECTION("the two models differ for these inputs, so the method choice is meaningful") {
+        REQUIRE_FALSE(bitwise_equal(unfused_producer(0.1, 0.3, 1000), fused_producer(0.1, 0.3, 1000)));
+    }
+}
+
+TEST_CASE("Plugin index dimensions decode as before", "[compressDim]")
+{
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_UNSIGNED_INT;
+    dim.d.dim_n = 5;
+    dim.d.compressed = 1;
+    dim.d.dim0 = 0.0;
+    dim.d.diff = 1.0;
+    REQUIRE(uncompressDim(&dim.d) == 0);
+    REQUIRE(dim.values<unsigned int>() == std::vector<unsigned int>{0, 1, 2, 3, 4});
+}
+
+TEST_CASE("Multi-domain models are validated against the dimension length", "[compressDim]")
+{
+    auto make = [](Dim& dim, std::vector<int> sams, std::vector<double> offs, std::vector<double> ints, int n) {
+        dim.d.data_type = UDA_TYPE_DOUBLE;
+        dim.d.dim_n = n;
+        dim.d.compressed = 1;
+        dim.d.method = 1;
+        dim.d.udoms = static_cast<unsigned int>(sams.size());
+        dim.d.sams = static_cast<int*>(malloc(sams.size() * sizeof(int)));
+        dim.d.offs = static_cast<char*>(malloc(offs.size() * sizeof(double)));
+        dim.d.ints = static_cast<char*>(malloc(ints.size() * sizeof(double)));
+        std::memcpy(dim.d.sams, sams.data(), sams.size() * sizeof(int));
+        std::memcpy(dim.d.offs, offs.data(), offs.size() * sizeof(double));
+        std::memcpy(dim.d.ints, ints.data(), ints.size() * sizeof(double));
+    };
+
+    SECTION("consistent model decodes with fma per domain") {
+        Dim dim;
+        make(dim, {3, 2}, {0.0, 10.0}, {0.1, 0.5}, 5);
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        auto out = dim.values<double>();
+        REQUIRE(out[0] == 0.0);
+        REQUIRE(out[2] == std::fma(2.0, 0.1, 0.0));
+        REQUIRE(out[3] == 10.0);
+        REQUIRE(out[4] == 10.5);
+    }
+    SECTION("domain lengths exceeding dim_n are rejected") {
+        Dim dim;
+        make(dim, {3, 4}, {0.0, 10.0}, {0.1, 0.5}, 5);
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("domain lengths short of dim_n are rejected") {
+        Dim dim;
+        make(dim, {3}, {0.0}, {0.1}, 5);
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("negative domain length is rejected") {
+        Dim dim;
+        make(dim, {-1, 6}, {0.0, 1.0}, {0.1, 0.1}, 5);
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+}
+
+TEST_CASE("Other malformed models are rejected", "[compressDim]")
+{
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_DOUBLE;
+    dim.d.dim_n = 4;
+    dim.d.compressed = 1;
+
+    SECTION("method 2 with more domains than elements") {
+        dim.d.method = 2;
+        dim.d.udoms = 8;
+        dim.d.offs = static_cast<char*>(calloc(8, sizeof(double)));
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("method 3 without interval array") {
+        dim.d.method = 3;
+        dim.d.udoms = 4;
+        dim.d.offs = static_cast<char*>(calloc(1, sizeof(double)));
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("unknown method") {
+        dim.d.method = 7;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_UNKNOWN_METHOD);
+    }
+    SECTION("negative length") {
+        dim.d.dim_n = -1;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("unknown type") {
+        dim.d.data_type = UDA_TYPE_STRING;
+        REQUIRE(uncompressDim(&dim.d) == UNKNOWN_DATA_TYPE);
+    }
+}
+
+TEST_CASE("expandDim discards the compression model", "[compressDim]")
+{
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_INT;
+    dim.d.dim_n = 3;
+    dim.d.compressed = 1;
+    dim.d.method = 3;
+    dim.d.udoms = 3;
+    dim.d.offs = static_cast<char*>(malloc(sizeof(int)));
+    dim.d.ints = static_cast<char*>(malloc(sizeof(int)));
+    *reinterpret_cast<int*>(dim.d.offs) = 4;
+    *reinterpret_cast<int*>(dim.d.ints) = -2;
+
+    REQUIRE(expandDim(&dim.d) == 0);
+    REQUIRE(dim.d.compressed == 0);
+    REQUIRE(dim.d.method == 0);
+    REQUIRE(dim.d.udoms == 0);
+    REQUIRE(dim.d.offs == nullptr);
+    REQUIRE(dim.d.ints == nullptr);
+    REQUIRE(dim.values<int>() == std::vector<int>{4, 2, 0});
+}
+
+TEST_CASE("Client compressDim choice is applied before and during send", "[compressDim]")
+{
+    std::vector<double> regular = {0.0, 0.5, 1.0, 1.5};
+
+    auto* data_block = static_cast<DATA_BLOCK*>(calloc(1, sizeof(DATA_BLOCK)));
+    DIMS dims[2]{};
+    data_block->rank = 2;
+    data_block->dims = dims;
+    data_block->client_block.compressDim = COMPRESS_DIM;
+
+    // dims[0]: a regular array the server would normally compress
+    dims[0].data_type = UDA_TYPE_DOUBLE;
+    dims[0].dim_n = 4;
+    dims[0].dim = static_cast<char*>(malloc(4 * sizeof(double)));
+    std::memcpy(dims[0].dim, regular.data(), 4 * sizeof(double));
+
+    // dims[1]: a plugin supplied index, already compressed with no array
+    dims[1].data_type = UDA_TYPE_INT;
+    dims[1].dim_n = 4;
+    dims[1].compressed = 1;
+    dims[1].dim0 = 0.0;
+    dims[1].diff = 1.0;
+
+    SECTION("default: plugin model validated, regular array compressed for the send only") {
+        REQUIRE(prepareDimsForClient(data_block) == 0);
+        {
+            DimSendScope scope(data_block, 11);
+            REQUIRE(scope.error() == 0);
+            REQUIRE(dims[0].compressed == 1);
+            REQUIRE(dims[1].compressed == 1);
+        }
+        REQUIRE(dims[0].compressed == 0);       // the caller's block is as it was
+        REQUIRE(dims[1].compressed == 1);
+    }
+    SECTION("compressDim = 0: plain arrays on the wire, the plugin's model left in place") {
+        data_block->client_block.compressDim = 0;
+        REQUIRE(prepareDimsForClient(data_block) == 0);
+        {
+            DimSendScope scope(data_block, 11);
+            REQUIRE(scope.error() == 0);
+            REQUIRE(dims[0].compressed == 0);
+            REQUIRE(dims[1].compressed == 0);
+            REQUIRE(dims[1].dim != nullptr);
+            const int* idx = reinterpret_cast<const int*>(dims[1].dim);
+            REQUIRE(std::vector<int>(idx, idx + 4) == std::vector<int>{0, 1, 2, 3});
+        }
+        REQUIRE(dims[1].compressed == 1);
+        REQUIRE(dims[1].dim == nullptr);
+        REQUIRE(dims[1].diff == 1.0);
+    }
+    SECTION("invalid plugin model is reported before sending, whatever the client asked for") {
+        dims[1].method = 2;          // explicit values, but no offs array
+        dims[1].udoms = 4;
+        data_block->data_n = 4;
+        REQUIRE(prepareDimsForClient(data_block) == UNCOMPRESS_INVALID_MODEL);
+        REQUIRE(dims[1].compressed == 1);    // left untouched on failure
+        REQUIRE(data_block->data_n == 0);    // sent as an empty block, so no header is followed by a failed dimension
+        data_block->data_n = 4;
+        data_block->client_block.compressDim = 0;
+        REQUIRE(prepareDimsForClient(data_block) == UNCOMPRESS_INVALID_MODEL);
+        REQUIRE(data_block->data_n == 0);
+    }
+
+    free(dims[0].dim);
+    free(dims[1].dim);
+    free(data_block);
+}
+
+TEST_CASE("Models producing values outside the dimension type are rejected", "[compressDim]")
+{
+    Dim dim;
+    dim.d.compressed = 1;
+    dim.d.method = UDA_DIM_METHOD_LINEAR;
+
+    SECTION("non-finite origin") {
+        dim.d.data_type = UDA_TYPE_DOUBLE;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = NAN;
+        dim.d.diff = 1.0;
+        REQUIRE(validateDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("non-finite step") {
+        dim.d.data_type = UDA_TYPE_INT;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = 0.0;
+        dim.d.diff = INFINITY;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("integer end point past the type's maximum") {
+        dim.d.data_type = UDA_TYPE_SHORT;
+        dim.d.dim_n = 100;
+        dim.d.dim0 = 32000.0;
+        dim.d.diff = 10.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("negative values for an unsigned type") {
+        dim.d.data_type = UDA_TYPE_UNSIGNED_INT;
+        dim.d.dim_n = 5;
+        dim.d.dim0 = 2.0;
+        dim.d.diff = -1.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("descending unsigned that stays in range is valid") {
+        dim.d.data_type = UDA_TYPE_UNSIGNED_INT;
+        dim.d.dim_n = 5;
+        dim.d.dim0 = 4.0;
+        dim.d.diff = -1.0;
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(dim.values<unsigned int>() == std::vector<unsigned int>{4, 3, 2, 1, 0});
+    }
+    SECTION("origin outside float range") {
+        dim.d.data_type = UDA_TYPE_FLOAT;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = 1e300;
+        dim.d.diff = 1.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("integer domain end point past the type's maximum") {
+        dim.d.data_type = UDA_TYPE_CHAR;
+        dim.d.dim_n = 3;
+        dim.d.method = 3;
+        dim.d.udoms = 3;
+        dim.d.offs = static_cast<char*>(malloc(1));
+        dim.d.ints = static_cast<char*>(malloc(1));
+        dim.d.offs[0] = 120;
+        dim.d.ints[0] = 5;
+        // UDA_TYPE_CHAR is signed 8-bit to the codec whatever the platform's plain char: 130 is out of range everywhere
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("a model through the whole signed char range is valid, one past it is not") {
+        dim.d.data_type = UDA_TYPE_CHAR;
+        dim.d.dim_n = 3;
+        dim.d.method = UDA_DIM_METHOD_LINEAR;
+        dim.d.dim0 = -128.0;
+        dim.d.diff = 127.5;
+        REQUIRE(uncompressDim(&dim.d) == 0);       // -128, -1 (-0.5 rounds away from zero), 127
+        dim.d.dim0 = -129.0;
+        REQUIRE(uncompressDim(&dim.d) == UNCOMPRESS_INVALID_MODEL);
+    }
+    SECTION("char dimensions are not compressed for legacy peers, whose char may be unsigned") {
+        std::vector<signed char> v = {1, 2, 3, 4, 5};
+        Dim d(UDA_TYPE_CHAR, v);
+        REQUIRE(compressDimForProtocol(&d.d, 10) == 1);
+        REQUIRE(d.d.compressed == 0);
+        REQUIRE(compressDimForProtocol(&d.d, 11) == 0);
+        REQUIRE(d.d.compressed == 1);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// What a peer older than protocol 11 is sent
+
+namespace {
+
+// Verbatim from the 2.9.3 client: methods 0-3 only.
+template <typename T>
+void decompress_2_9_3(const DIMS& ddim, T* dim_data)
+{
+    int ndata = ddim.dim_n;
+    T d0 = (T)ddim.dim0;
+    T diff = (T)ddim.diff;
+    switch (ddim.method) {
+        case 0:
+            dim_data[0] = d0;
+            for (int i = 1; i < ndata; i++) {
+                dim_data[i] = dim_data[i - 1] + diff;
+            }
+            break;
+        case 1: {
+            int count = 0;
+            for (unsigned int i = 0; i < ddim.udoms; i++) {
+                for (int j = 0; j < *(ddim.sams + i); j++) {
+                    dim_data[count++] = *((T*)ddim.offs + i) + (T)j * *((T*)ddim.ints + i);
+                }
+            }
+            break;
+        }
+        case 2:
+            for (unsigned int i = 0; i < ddim.udoms; i++) {
+                dim_data[i] = *((T*)ddim.offs + i);
+            }
+            break;
+        case 3:
+            for (unsigned int i = 0; i < ddim.udoms; i++) {
+                dim_data[i] = *((T*)ddim.offs) + (T)i * *((T*)ddim.ints);
+            }
+            break;
+    }
+}
+
+// The values a 2.9.3 client ends up with for the dimension as sent.
+template <typename T>
+std::vector<T> received_by_2_9_3(const DIMS& sent)
+{
+    std::vector<T> out(sent.dim_n);
+    if (sent.compressed == 0) {
+        std::memcpy(out.data(), sent.dim, out.size() * sizeof(T));
+    } else {
+        REQUIRE(sent.method >= 0);
+        REQUIRE(sent.method <= 3);      // a method this client does not have is a bug
+        decompress_2_9_3<T>(sent, out.data());
+    }
+    return out;
+}
+
+// A one dimensional data block that owns nothing: the dimension is borrowed from a Dim.
+struct Block {
+    DATA_BLOCK db{};
+    explicit Block(DIMS* dim, int compress = COMPRESS_DIM)
+    {
+        db.rank = 1;
+        db.dims = dim;
+        db.client_block.compressDim = compress;
+    }
+};
+
+// A dimension as the forwarding path holds it: received compressed and uncompressed in place, so it has both
+// the array and the model.
+template <typename T>
+void make_forwarded(Dim& dim, int method, double dim0, double diff)
+{
+    dim.d.compressed = 1;
+    dim.d.method = method;
+    dim.d.dim0 = dim0;
+    dim.d.diff = diff;
+    REQUIRE(uncompressDim(&dim.d) == 0);
+}
+
+} // anon namespace
+
+TEST_CASE("A method 4 dimension is never sent to a peer that did not negotiate it", "[compressDim][legacy]")
+{
+    const double t0 = -0.1;
+    const double dt = 1e-6;
+    const int n = 5000;
+    const auto original = fused_producer(t0, dt, n);
+
+    // sanity: this data is one the model reproduces only when fused
+    {
+        Dim probe(UDA_TYPE_DOUBLE, original);
+        REQUIRE(compressDim(&probe.d) == 0);
+        REQUIRE(probe.d.method == UDA_DIM_METHOD_LINEAR_FMA);
+    }
+
+    Dim dim(UDA_TYPE_DOUBLE, std::vector<double>(n));
+    make_forwarded<double>(dim, UDA_DIM_METHOD_LINEAR_FMA, t0, dt);
+    REQUIRE(bitwise_equal(dim.values<double>(), original));
+    Block block(&dim.d);
+
+    for (int protocol : {10, 9, 8, 7}) {
+        DYNAMIC_SECTION("protocol " << protocol) {
+            {
+                DimSendScope scope(&block.db, protocol);
+                REQUIRE(scope.error() == 0);
+                REQUIRE(dim.d.method != UDA_DIM_METHOD_LINEAR_FMA);
+                REQUIRE(bitwise_equal(received_by_2_9_3<double>(dim.d), original));
+            }
+            // and the caller's dimension is as it was
+            REQUIRE(dim.d.compressed == 1);
+            REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR_FMA);
+            REQUIRE(bitwise_equal(dim.values<double>(), original));
+        }
+    }
+
+    SECTION("a protocol 11 peer gets method 4 as it is") {
+        DimSendScope scope(&block.db, 11);
+        REQUIRE(dim.d.compressed == 1);
+        REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR_FMA);
+    }
+    SECTION("compression not wanted: a plain array whatever the protocol") {
+        block.db.client_block.compressDim = 0;
+        for (int protocol : {10, 11}) {
+            DimSendScope scope(&block.db, protocol);
+            REQUIRE(dim.d.compressed == 0);
+            REQUIRE(bitwise_equal(dim.values<double>(), original));
+        }
+        REQUIRE(dim.d.compressed == 1);
+    }
+}
+
+TEST_CASE("A method 0 model is sent to an old peer only if its cumulative decoder reproduces it", "[compressDim][legacy]")
+{
+    const int n = 5000;
+    const auto original = unfused_producer(-0.1, 1e-6, n);
+
+    Dim dim(UDA_TYPE_DOUBLE, std::vector<double>(n));
+    make_forwarded<double>(dim, UDA_DIM_METHOD_LINEAR, -0.1, 1e-6);
+    REQUIRE(bitwise_equal(dim.values<double>(), original));
+    Block block(&dim.d);
+
+    // The cumulative sum of 5000 steps is not the same as t0 + i*dt, so this must have been expanded.
+    {
+        DimSendScope scope(&block.db, 10);
+        REQUIRE(bitwise_equal(received_by_2_9_3<double>(dim.d), original));
+        REQUIRE(dim.d.compressed == 0);
+    }
+    DimSendScope scope(&block.db, 11);
+    REQUIRE(dim.d.compressed == 1);
+}
+
+TEST_CASE("A model a legacy decoder evaluates with undefined behaviour is expanded for it", "[compressDim][legacy]")
+{
+    SECTION("step outside the dimension's type") {
+        Dim dim(UDA_TYPE_SHORT, std::vector<short>(2));
+        make_forwarded<short>(dim, UDA_DIM_METHOD_LINEAR, -30000.0, 60000.0);
+        REQUIRE(dim.values<short>() == (std::vector<short>{-30000, 30000}));
+        Block block(&dim.d);
+        DimSendScope scope(&block.db, 10);
+        REQUIRE(dim.d.compressed == 0);
+        REQUIRE(dim.values<short>() == (std::vector<short>{-30000, 30000}));
+    }
+    SECTION("values at the limits of int are compressed for legacy peers without overflow") {
+        const std::vector<int> v = {INT_MAX - 4, INT_MAX - 2, INT_MAX};
+        Dim dim(UDA_TYPE_INT, v);
+        REQUIRE(compressDimForProtocol(&dim.d, 10) == 0);
+        REQUIRE(received_by_2_9_3<int>(dim.d) == v);
+    }
+    SECTION("a descending sequence ending at the bottom of int") {
+        const std::vector<int> v = {INT_MIN + 4, INT_MIN + 2, INT_MIN};
+        Dim dim(UDA_TYPE_INT, v);
+        REQUIRE(compressDimForProtocol(&dim.d, 10) == 0);
+        REQUIRE(received_by_2_9_3<int>(dim.d) == v);
+    }
+    SECTION("a step the legacy decoder would have to overflow to apply is not compressed") {
+        const std::vector<int> v = {INT_MIN, 0, INT_MAX};     // irregular by one
+        require_not_compressed(UDA_TYPE_INT, v, 10);
+    }
+    SECTION("short values spanning most of the type") {
+        const std::vector<short> v = {-30000, -10000, 10000, 30000};
+        Dim dim(UDA_TYPE_SHORT, v);
+        REQUIRE(compressDimForProtocol(&dim.d, 10) == 0);
+        REQUIRE(received_by_2_9_3<short>(dim.d) == v);
+    }
+}
+
+TEST_CASE("A forwarded compressed CHAR dimension is expanded for a legacy peer and restored", "[compressDim][legacy]")
+{
+    // Plain char may be unsigned in a legacy client, so no model of this type may be sent to one.
+    Dim dim(UDA_TYPE_CHAR, std::vector<signed char>(5));
+    dim.d.compressed = 1;
+    dim.d.method = UDA_DIM_METHOD_LINEAR;
+    dim.d.dim0 = 10.0;
+    dim.d.diff = 2.0;
+    REQUIRE(uncompressDim(&dim.d) == 0);        // as a forwarded dimension holds it: the array and the model
+    Block block(&dim.d);
+    {
+        DimSendScope scope(&block.db, 10);
+        REQUIRE(scope.error() == 0);
+        REQUIRE(dim.d.compressed == 0);
+        REQUIRE(dim.values<signed char>() == (std::vector<signed char>{10, 12, 14, 16, 18}));
+    }
+    REQUIRE(dim.d.compressed == 1);
+    REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR);
+    REQUIRE(dim.d.dim0 == 10.0);
+    REQUIRE(dim.d.diff == 2.0);
+    {
+        DimSendScope scope(&block.db, 11);
+        REQUIRE(dim.d.compressed == 1);
+    }
+}
+
+TEST_CASE("Sending leaves the server's data block untouched", "[compressDim]")
+{
+    const auto original = unfused_producer(0.0, 0.25, 1000);
+
+    Dim dim(UDA_TYPE_DOUBLE, original);
+    Block block(&dim.d);
+    const DIMS before = dim.d;
+
+    SECTION("a legacy send (e.g. the cache write) does not leave a legacy model for the next client") {
+        {
+            DimSendScope cache(&block.db, 8);
+            REQUIRE(dim.d.compressed == 1);
+        }
+        REQUIRE(std::memcmp(&before, &dim.d, sizeof(DIMS)) == 0);
+        DimSendScope client(&block.db, 11);
+        REQUIRE(dim.d.compressed == 1);
+        REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR);
+    }
+    SECTION("noDimCompression does not overwrite the plugin's model") {
+        Dim model(UDA_TYPE_DOUBLE, std::vector<double>(1));
+        model.drop_array();
+        model.d.dim_n = 1000;
+        model.d.compressed = 1;
+        model.d.method = UDA_DIM_METHOD_LINEAR;
+        model.d.dim0 = 0.0;
+        model.d.diff = 0.25;
+        Block plugin(&model.d, 0);
+        {
+            DimSendScope scope(&plugin.db, 11);
+            REQUIRE(model.d.compressed == 0);
+            REQUIRE(bitwise_equal(model.values<double>(), original));
+        }
+        REQUIRE(model.d.compressed == 1);
+        REQUIRE(model.d.dim == nullptr);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Golden vectors: element i of a linear model, as bit patterns computed offline with exact arithmetic
+
+namespace {
+
+struct FloatVector { uint32_t dim0, diff; int i; uint32_t fma, unfused; };
+struct DoubleVector { uint64_t dim0, diff; int i; uint64_t fma, unfused; };
+
+// Generated by test/compress_dims/gen_golden_vectors.py (exact rational arithmetic, seed 20260521).
+// {type, dim0 bits, diff bits, i, fma bits, unfused bits}
+static const FloatVector FLOAT_VECTORS[] = {
+    {0x21800000u, 0x39800800u, 4097, 0x3F801001u, 0x3F801000u},  // double rounding
+    {0x36906427u, 0x38716644u, 2081, 0x3DF54C4Bu, 0x3DF54C4Cu},
+    {0x389ACAB8u, 0x3ABD3E87u, 1452, 0x40062D0Au, 0x40062D0Bu},
+    {0x3C3604F4u, 0x3AD92D47u, 2684, 0x408EAA6Eu, 0x408EAA6Du},
+    {0x340491E9u, 0x38556149u, 2867, 0x3E155B11u, 0x3E155B10u},
+    {0xB88F4D2Au, 0x32C8FEE2u, 2575, 0xB7078B6Eu, 0xB7078B70u},
+    {0x30EC1F63u, 0x38B02D11u, 2063, 0x3E317766u, 0x3E317765u},
+    {0x3C0C8700u, 0xBB1EC496u, 1732, 0xC085FEFDu, 0xC085FEFEu},
+    {0xBB5E6B39u, 0x3C01250Bu, 2898, 0x41B6B7B7u, 0x41B6B7B8u},
+    {0x31C27AF0u, 0x31EF0F2Eu, 270, 0x35FCE47Du, 0x35FCE47Eu},
+    {0x3608D5C5u, 0x38A129D1u, 2927, 0x3E66562Cu, 0x3E66562Du},
+    {0xB7A81543u, 0x39D233D5u, 402, 0x3E250572u, 0x3E250571u},
+    {0x33802B2Fu, 0xB5542C5Au, 768, 0xBA1F1D42u, 0xBA1F1D43u},
+    {0x390D4C3Fu, 0x3A05EC70u, 606, 0x3E9E9482u, 0x3E9E9483u},
+};
+static const DoubleVector DOUBLE_VECTORS[] = {
+    {0x3E7405DA3301B49Cull, 0xBEC7777E84AC919Eull, 1248, 0xBF6C997A25FDEB75ull, 0xBF6C997A25FDEB76ull},
+    {0xBF1A60435DD12E7Eull, 0x3F41CB6002BF6A94ull, 908, 0x3FDF8D0640A999F0ull, 0x3FDF8D0640A999EFull},
+    {0x3EFD0C932A567297ull, 0x3ED11C4AB5CAA672ull, 1246, 0x3F74EEF97B5E6BFAull, 0x3F74EEF97B5E6BFBull},
+    {0x3EEA0AC55656A82Full, 0xBEEA914F52A41BDCull, 143, 0xBF5D7A4113A6A9CFull, 0xBF5D7A4113A6A9D0ull},
+    {0x3F4ECB1F70C41C68ull, 0x3F15762F30264206ull, 2983, 0x3FCF614F1AB27D87ull, 0x3FCF614F1AB27D86ull},
+    {0x3F640EE05D1A2392ull, 0x3F8B0381EF5A23ACull, 169, 0x4001DA547F19C815ull, 0x4001DA547F19C816ull},
+    {0xBF732ACD0DCA70A5ull, 0x3F5D90CC6E564724ull, 123, 0x3FCBCFCE099894D7ull, 0x3FCBCFCE099894D8ull},
+    {0x3EBD7D7969090563ull, 0xBE4EB554E5D613EBull, 2469, 0xBF0196C1F18252B6ull, 0xBF0196C1F18252B7ull},
+    {0x3EB4DE7E67035042ull, 0x3E4422E3302E4F80ull, 1005, 0x3EE65F0D45E9DD8Full, 0x3EE65F0D45E9DD8Eull},
+    {0x3E1E373AEC0CE628ull, 0x3F72EC657CD40721ull, 1375, 0x401968ED467BEBCDull, 0x401968ED467BEBCEull},
+    {0x3ECD0605D75CE422ull, 0x3E443B6888657524ull, 618, 0x3EE3775C0C28743Bull, 0x3EE3775C0C28743Aull},
+    {0x3F1D0043302A2E02ull, 0xBE43E4E74041E54Bull, 1938, 0x3F184B6C3B069733ull, 0x3F184B6C3B069734ull},
+    {0x3EA226811A30C6FEull, 0x3F5BA600AB647201ull, 2934, 0x4013CE08DF12155Eull, 0x4013CE08DF12155Dull},
+    {0x3EBDEBC004476966ull, 0x3E69BCE40CB1715Eull, 1754, 0x3F1682B54FF015FDull, 0x3F1682B54FF015FEull},
+};
+
+template <typename T, typename U>
+T from_bit_pattern(U pattern)
+{
+    static_assert(sizeof(T) == sizeof(U), "pattern width");
+    T value;
+    std::memcpy(&value, &pattern, sizeof(T));
+    return value;
+}
+
+// Decode element `index` of a linear model of the given method through the public decoder.
+template <typename T>
+T decode_element(int type, int method, double dim0, double diff, int index)
+{
+    Dim dim(type, std::vector<T>(1));
+    dim.drop_array();
+    dim.d.dim_n = index + 1;
+    dim.d.compressed = 1;
+    dim.d.method = method;
+    dim.d.dim0 = dim0;
+    dim.d.diff = diff;
+    REQUIRE(uncompressDim(&dim.d) == 0);
+    return dim.values<T>()[index];
+}
+
+template <typename T, typename Vector, typename U>
+void check_golden(int type, const Vector& v, U fma_bits, U unfused_bits)
+{
+    const double dim0 = static_cast<double>(from_bit_pattern<T>(v.dim0));
+    const double diff = static_cast<double>(from_bit_pattern<T>(v.diff));
+    const T fused = decode_element<T>(type, UDA_DIM_METHOD_LINEAR_FMA, dim0, diff, v.i);
+    const T plain = decode_element<T>(type, UDA_DIM_METHOD_LINEAR, dim0, diff, v.i);
+    U got_fused, got_plain;
+    std::memcpy(&got_fused, &fused, sizeof(T));
+    std::memcpy(&got_plain, &plain, sizeof(T));
+    CHECK(got_fused == fma_bits);
+    CHECK(got_plain == unfused_bits);
+    CHECK(got_fused != got_plain);       // the vectors are ones where the two methods differ
+}
+
+} // anon namespace
+
+TEST_CASE("Method 4 and method 0 match independently computed bit patterns", "[compressDim][golden]")
+{
+    SECTION("float") {
+        for (const auto& v : FLOAT_VECTORS) {
+            DYNAMIC_SECTION("float i=" << v.i << " dim0=0x" << std::hex << v.dim0) {
+                check_golden<float>(UDA_TYPE_FLOAT, v, v.fma, v.unfused);
+            }
+        }
+    }
+    SECTION("double") {
+        for (const auto& v : DOUBLE_VECTORS) {
+            DYNAMIC_SECTION("double i=" << v.i << " dim0=0x" << std::hex << v.dim0) {
+                check_golden<double>(UDA_TYPE_DOUBLE, v, v.fma, v.unfused);
+            }
+        }
+    }
+}
+
+TEST_CASE("The compressor reproduces golden vectors as method 4 and the receiver decodes them exactly", "[compressDim][golden]")
+{
+    // Build the array the way a producer using fma would, from the golden operands, and require method 4 on the way out.
+    for (const auto& v : FLOAT_VECTORS) {
+        const float dim0 = from_bit_pattern<float>(v.dim0);
+        const float diff = from_bit_pattern<float>(v.diff);
+        const auto data = fused_producer(dim0, diff, v.i + 1);
+        Dim dim(UDA_TYPE_FLOAT, data);
+        REQUIRE(compressDim(&dim.d) == 0);
+        REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR_FMA);
+        REQUIRE(from_bit_pattern<uint32_t>(data.back()) == v.fma);
+        dim.drop_array();
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(bitwise_equal(dim.values<float>(), data));
+    }
+    for (const auto& v : DOUBLE_VECTORS) {
+        const double dim0 = from_bit_pattern<double>(v.dim0);
+        const double diff = from_bit_pattern<double>(v.diff);
+        const auto data = fused_producer(dim0, diff, v.i + 1);
+        Dim dim(UDA_TYPE_DOUBLE, data);
+        REQUIRE(compressDim(&dim.d) == 0);
+        REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR_FMA);
+        REQUIRE(from_bit_pattern<uint64_t>(data.back()) == v.fma);
+        dim.drop_array();
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        REQUIRE(bitwise_equal(dim.values<double>(), data));
+    }
+}

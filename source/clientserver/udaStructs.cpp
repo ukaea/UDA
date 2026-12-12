@@ -249,11 +249,12 @@ unsigned long long countDataBlockSize64(const DATA_BLOCK* data_block, CLIENT_BLO
             } else {
                 switch (dim.method) {
                     case 0:
+                    case 4:
                         count += 2 * sizeof(double);
                         break;
                     case 1:
                         for (unsigned int i = 0; i < dim.udoms; i++) {
-                            const long sams = *((long*)dim.sams + i);
+                            const int sams = dim.sams ? dim.sams[i] : 0;
                             count += (sams > 0 ? (ull)sams : 0ull) * getSizeOf((UDA_TYPE)dim.data_type);
                         }
                         break;

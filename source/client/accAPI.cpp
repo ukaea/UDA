@@ -496,6 +496,7 @@ void udaSetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags |= CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags |= CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags |= CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 1;
     }
 }
 
@@ -533,6 +534,7 @@ int udaGetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) return (int)(client_flags->flags & CLIENTFLAG_FILECACHE);
         if (STR_IEQUALS(property, "dbOnly")) return (int)(client_flags->flags & CLIENTFLAG_DB_ONLY);
         if (STR_IEQUALS(property, "idleTimeout")) return (int)(client_flags->flags & CLIENTFLAG_IDLE_TIMEOUT);
+        if (STR_IEQUALS(property, "noDimCompression")) return client_flags->no_dim_compression;
     }
     return 0;
 }
@@ -573,6 +575,7 @@ void udaResetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= ~CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= ~CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= ~CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 0;
     }
 }
 
@@ -604,6 +607,7 @@ void udaResetProperties()
     }
     client_flags->flags = 0;
     client_flags->alt_rank = 0;
+    client_flags->no_dim_compression = 0;
 }
 
 //! Return the client state associated with a specific data item

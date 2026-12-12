@@ -14,6 +14,7 @@
 #include <logging/logging.h>
 #include <structures/struct.h>
 
+#include "compressDim.h"
 #include "errorLog.h"
 #include "printStructs.h"
 #include "stringUtils.h"
@@ -275,6 +276,16 @@ bool_t xdr_client(XDR* xdrs, CLIENT_BLOCK* str, int protocolVersion)
 #ifdef SECURITYENABLED
         rc = rc && WrapXDRString(xdrs, (char*)str->uid2, STRING_LENGTH);
 #endif
+    }
+
+    // compressDim is not passed prior to version 11: older clients get the default (compression enabled).
+    // Unconditional v11 fields precede the flag-conditional authentication block (docs/protocol/protocol-11.md).
+
+    if (protocolVersion >= 11) {
+        rc = rc && xdr_int(xdrs, &str->compressDim);
+    } else if (xdrs->x_op == XDR_DECODE) {
+        // The server's receive buffer is not initialised by every caller, so say so explicitly.
+        str->compressDim = COMPRESS_DIM;
     }
 
     if (protocolVersion >= 11 && str->clientFlags & CLIENTFLAG_AUTHENTICATE) {

@@ -6,6 +6,8 @@
 #include <clientserver/socketIO.h>
 #include "udaLegacyServer.h"
 
+#include <clientserver/compressDim.h>
+
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
@@ -439,6 +441,16 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #2 Loop\n");
 
             //----------------------------------------------------------------------------
+            // An invalid compression model must be found before the Server Block is sent, so that the error reaches
+            // the client in it, and before the data header is written (the block is then sent empty), not part way
+            // through the record
+
+            if (int dim_err = prepareDimsForClient(&data_block)) {
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
+                             "Invalid compressed dimension model supplied by the data source");
+            }
+
+            //----------------------------------------------------------------------------
             // Send Server Error State
 
             udaMoveErrorsToServerBlock(&server_block, trap1_err);
@@ -592,6 +604,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             UDA_LOG(UDA_LOG_DEBUG, "Sending Data Block Structure to Client\n");
 
             protocol_id = UDA_PROTOCOL_DATA_BLOCK_LIST;
+
+            // The protocol layer reads client requested transmission properties from the data block
+            data_block.client_block = client_block;
 
             if ((err = protocol(server_output, protocol_id, XDR_SEND, nullptr, logmalloclist, userdefinedtypelist,
                                 &data_block, protocolVersion, &log_struct_list, &io_data, private_flags,
