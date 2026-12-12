@@ -307,7 +307,7 @@ configuration directory (`/etc/uda` with the `SYSTEM` layout, the install's `etc
 otherwise), so a file kept there needs nothing more. Kept anywhere else, add it to
 `UDA_LANDLOCK_READONLY_PATHS`, or the server refuses every token with 701 and logs that
 the file cannot be read. The same applies to the TLS certificate, key, CA and CRL files.
-See [server sandboxing](/UDA/server_sandboxing).
+See [server sandboxing]({{ '/server_sandboxing' | relative_url }}).
 
 Subject identifiers are only unique within an issuer. A plugin that identifies users on a
 server with more than one provider should key on `iss` and `sub` together, not `sub`

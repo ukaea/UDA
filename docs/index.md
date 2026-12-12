@@ -12,28 +12,18 @@ universal data format.
 
 ## Architecture
 
-The architecture can be seen in the figure below and is described in more
-detail in the sections below. UDA exists in both a client-server and fat-client
-forms. The client-server form allows for remote servers to be connected to
-over TCP sockets, whereas the fat-client form requires the data to be accessible
-from the locally run plugins.
+The [C4 architecture explorer]({{ '/architecture/' | relative_url }}) shows the
+client-server and fat-client forms, including deployment, request paths, and
+the native plugin interface. The thin client connects to a remote server over TCP.
+The fat client runs plugins inside the calling application.
 
 UDA supports SSL certificate based authentication.
 
-### UDA architecture
-
-![UDA Architecture](UDA architecture.svg)
-
-### UDA fat-client architecture
-
-![UDA Architecture](UDA fatclient.svg)
-
 ### Server
 
-The server runs behind [xinetd](https://linux.die.net/man/8/xinetd) which handles
-load balancing and creation of UDA server processes on demand. Each client socket
-connection is paired with a new UDA process, with that process living until the client
-socket is closed or until the server times out.
+The shipped socket-activated deployment starts a UDA server process on demand
+for each accepted client connection. The process serves that connection until
+it closes or the server times out.
 
 ### Plugins
 

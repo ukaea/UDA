@@ -119,7 +119,7 @@ cmake --install build
 
 ## Running the server
 
-There are currently two main options to run the server as a system service, either using xinetd or systemd as super-server daemons. It's also possible to run a test server manually using xinetd, but this is more for testing and debugging and will be covered in the [development](/UDA/development) section of the docs. 
+There are currently two main options to run the server as a system service, either using xinetd or systemd as super-server daemons. It's also possible to run a test server manually using xinetd, but this is more for testing and debugging and will be covered in the [development]({{ '/development' | relative_url }}) section of the docs. 
 
 Note that concurrent connections are managed by spinning up a new instance of the server process for each new client process. All the listener options listed here will have configurable options to control how many concurrent connections can be permitted at any one time, both as a total number of connections and the acceptable number from any single source (IP address).
 
@@ -174,7 +174,7 @@ launchctl unload ~/Library/LaunchAgents/launchd.udaserver.plist
 ### Aborted sessions
 
 A client can abort its session while a request is in progress (see
-[cancelling requests](/UDA/client_usage#cancelling-requests)). The server process
+[cancelling requests]({{ '/client_usage#cancelling-requests' | relative_url }})). The server process
 then exits straight away, wherever it is, including inside a plugin, with exit status
 `128 + SIGURG` (151 on Linux, 144 on macOS), and sends SIGTERM to the child processes
 started by plugins. Buffered log output of that request may be lost.
@@ -250,7 +250,7 @@ when renaming it to `UDA_DOWNLOADABLE_PATHS`, also change the separators to colo
 This controls what clients can *request*, which is different from what the server process can *open*. The
 server must be able to read its own configuration, TLS certificates and private key, and system files, so do
 not use `/` or any directory containing those. List only data directories. On Linux, the
-[Landlock policy](/UDA/server_sandboxing) separately limits what the server process can open; it does not
+[Landlock policy]({{ '/server_sandboxing' | relative_url }}) separately limits what the server process can open; it does not
 replace this list.
 
 ### Linux filesystem restrictions with Landlock
@@ -262,7 +262,7 @@ lists, and the shipped `udaserver.cfg` provides a starter policy to which you ad
 your data paths. Read access does not grant execution permission. Set
 `UDA_LANDLOCK=OFF` to disable enforcement.
 
-See [Server sandboxing](/UDA/server_sandboxing) for configuration, examples,
+See [Server sandboxing]({{ '/server_sandboxing' | relative_url }}) for configuration, examples,
 limitations, Linux testing from macOS, and administrator-managed alternatives such
 as systemd, AppArmor/SELinux, containers and Seatbelt.
 
@@ -273,7 +273,7 @@ Any configuration options for specific plugins will be stored in different files
 Refer to any plugin-specific documentation for more information on configuration options for a particular plugin.
 
 ## Configuring a server to accept authenticated connections only
-UDA currently only supports X509 based SSL certificate authentication, see the [authentication](/UDA/authentication) section for more details.
+UDA currently only supports X509 based SSL certificate authentication, see the [authentication]({{ '/authentication' | relative_url }}) section for more details.
 
 ```sh
 export UDA_SERVER_SSL_AUTHENTICATE=1

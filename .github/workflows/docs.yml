@@ -1,0 +1,112 @@
+name: UDA documentation
+
+# One Pages site, two versions. Pages deploys a single artifact per repository, so every
+# publish builds both branches and deploys them together:
+#   main    -> https://ukaea.github.io/UDA/          (released documentation)
+#   develop -> https://ukaea.github.io/UDA/develop/  (preview: banner, noindex, edits go to develop)
+# A push to main or develop (or a manual run with `publish` set) publishes. Pull requests
+# build and check both sides without deploying; the side matching the PR's base branch is
+# built from the PR merge commit.
+#
+# scripts/build-docs-site.sh does the work. Each side uses its own checkout's
+# scripts/build-docs.sh; a checkout without it (main, until the first release containing the
+# C4 tooling) gets a plain Jekyll build of its docs/. Any failed build fails the job, so a
+# half-built site is never deployed.
+#
+# Repository settings: Pages source must be "GitHub Actions", and Settings > Environments >
+# github-pages > Deployment branches must allow both main and develop.
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'scripts/build-docs.sh'
+      - 'scripts/build-docs-site.sh'
+      - 'scripts/check-c4-docs.rb'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main, develop]
+    paths:
+      - 'docs/**'
+      - 'scripts/build-docs.sh'
+      - 'scripts/build-docs-site.sh'
+      - 'scripts/check-c4-docs.rb'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the built site to GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # A newer push supersedes an in-flight build. Only the build is cancellable; the deploy
+    # job has its own group and is never cancelled mid-deploy.
+    concurrency:
+      group: pages-build-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha) || 'main' }}
+          path: main-src
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.sha || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.sha) || 'develop' }}
+          path: develop-src
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: develop-src/docs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download Structurizr
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://download.structurizr.com/structurizr-2026.09.19.war \
+            --output "$RUNNER_TEMP/structurizr.war"
+          printf '%s  %s\n' \
+            ac1a2806e246364b88261a542a36ca7f3006ef48e5de68830afa8672f58690f1 \
+            "$RUNNER_TEMP/structurizr.war" | sha256sum --check
+      - name: Build documentation (main at /, develop at /develop/) and validate C4 links
+        run: >-
+          bash ${{ (github.base_ref == 'main' || github.ref == 'refs/heads/main') && 'main-src' || 'develop-src' }}/scripts/build-docs-site.sh
+          "$RUNNER_TEMP/structurizr.war" "$RUNNER_TEMP/uda-docs" main-src develop-src
+      - name: Upload Pages artifact
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish)
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/uda-docs
+
+  deploy:
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

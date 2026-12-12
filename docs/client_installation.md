@@ -479,7 +479,7 @@ existing client APIs. Linux DLM links reject unresolved symbols at build time.
 
 # Configuring an authenticated client connection
 
-Once you have a certificate bundle, set the following environment variables to the individual SSL file locations. See the [Authentication section](/UDA/authentication) for more details about authenticated connections in uda.
+Once you have a certificate bundle, set the following environment variables to the individual SSL file locations. See the [Authentication section]({{ '/authentication' | relative_url }}) for more details about authenticated connections in uda.
 
 These variables will need to be set before every new client session when you are connecting to an SSL-authenticated uda server.
 

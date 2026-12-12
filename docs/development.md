@@ -17,16 +17,16 @@ nav_order: 7
 To begin developing, you will need to fork the uda repository from GitHub, build the project, and run a local development server for testing before making your changes.
 
 ### Creating a development build
-Follow the instructions in [server installation](/UDA/server_installation) for building an uda server from source for your platform. You can optionally change the cmake config option to generate debug symbols if required: 
+Follow the instructions in [server installation]({{ '/server_installation' | relative_url }}) for building an uda server from source for your platform. You can optionally change the cmake config option to generate debug symbols if required: 
 
 ```sh
 cmake --build build  --config Debug --target install
 ```
 
 ### Run the development server
-There is a simple way to temporarily run the uda super-server daemon under xinetd for testing or development only that doesn't require the same elevated privileges as the system-level install described in the [server installation](/UDA/server_installation) section; this method is currently only available for xinetd and is described in the next section. 
+There is a simple way to temporarily run the uda super-server daemon under xinetd for testing or development only that doesn't require the same elevated privileges as the system-level install described in the [server installation]({{ '/server_installation' | relative_url }}) section; this method is currently only available for xinetd and is described in the next section. 
 
-Note that if you need to run your server under `launchd` (for macOS) or `systemd`, you will need to follow the instructions on the [server installation](/UDA/server_installation) page to run your development server.
+Note that if you need to run your server under `launchd` (for macOS) or `systemd`, you will need to follow the instructions on the [server installation]({{ '/server_installation' | relative_url }}) page to run your development server.
 
 ### Running a development server under xinetd
 Once uda has been built there will be a script called `rc.uda` in the `etc` subdirectory of your uda install which can be used as shown below to start a xinetd process listening on the port specified in `etc/xinetd.conf`. Xinetd here is used as a super-server daemon which will launch new uda server processes for each new incoming client connection. 
@@ -39,10 +39,10 @@ The `rc.uda` script takes one of three possible arguments: `start` to start the 
 ```
 The text `server running` will be output to the console if this executes successfully. If the `start` command failed for any reason the status will output `xinetd.<hostname>.pid not found, server not running` instead. Logging from the xinetd process (including messages from successful or failed startup attempts) will be written to a file called `mylog.<hostname>`. Note that the port number specified in `xinetd.conf` must be unique for each running uda server installation, so may need to be changed from the default 56565 value if that is already in use by another server on the same host. 
 
-Note that this method of running the xinetd super-server daemon is not appropriate for running a production server and should be used for development only. See the instructions in the [server installation](/UDA/server_installation) guide instead for the recommended deployment methods. 
+Note that this method of running the xinetd super-server daemon is not appropriate for running a production server and should be used for development only. See the instructions in the [server installation]({{ '/server_installation' | relative_url }}) guide instead for the recommended deployment methods. 
 
 ### Running a development server under launchd (MacOS)
-See the launchd section of the instructions for [building and running a server](/UDA/server_installation#launchd). 
+See the launchd section of the instructions for [building and running a server]({{ '/server_installation#launchd' | relative_url }}). 
 
 ### Running a fat client (client and server in one process)
 TODO: fat client instructions

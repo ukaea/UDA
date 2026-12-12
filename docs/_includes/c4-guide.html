@@ -1,0 +1,17 @@
+{%- assign sections = include.narrative | split: '![](embed:' -%}
+{%- capture guide -%}
+{{ sections.first }}
+{%- for section in sections offset:1 -%}
+    {%- assign key = section | split: ')' | first -%}
+    {%- assign marker = key | append: ')' -%}
+    {%- assign label = key -%}
+    {%- for group in site.data.c4_views -%}
+        {%- if group.views[key] -%}
+            {%- assign label = group.views[key] -%}
+            {%- break -%}
+        {%- endif -%}
+    {%- endfor -%}
+[View diagram · {{ label }}]({{ '/architecture/model/' | relative_url }}#{{ key }}){{ section | remove_first: marker }}
+{%- endfor -%}
+{%- endcapture -%}
+{{ guide | markdownify }}

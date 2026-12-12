@@ -1,0 +1,6 @@
+{% if site.docs_preview %}
+<div class="uda-preview-banner" role="note" style="padding: .5rem 1rem; background: #fff3cd; border-bottom: 1px solid #e0c46c; color: #4a3b00; font-size: .875rem;">
+  <strong>Development version.</strong> Content may change before release.
+  <a href="{{ site.docs_release_url | default: '/' }}">See the released documentation</a>.
+</div>
+{% endif %}

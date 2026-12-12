@@ -119,7 +119,7 @@ libraries and system files. `UDA_DOWNLOADABLE_PATHS` (formerly `UDA_ALLOWED_PATH
 also `:`-separated) limits which files clients can ask plugins such as `bytes` to
 return. Without it, a client could download any file the server can read, including
 its private key. Keep it to data directories; see
-[server installation](/UDA/server_installation). The `bytes` plugin applies the list to
+[server installation]({{ '/server_installation' | relative_url }}). The `bytes` plugin applies the list to
 the file it actually opened, not the name it was given, so swapping in a symbolic link
 mid-request cannot redirect a download. Landlock is a second layer, enforced by the kernel
 on every open, including for plugins that do their own file I/O.
@@ -159,7 +159,7 @@ The same applies to authentication files kept outside the configuration director
 TLS certificate, key, CA and CRL files, and the identity-provider file named by
 `UDA_SERVER_AUTH_CONFIG`. The server reads them after the policy is enforced, and a
 file it cannot read fails closed: the TLS handshake or every bearer token is refused. See
-[authentication](/UDA/authentication).
+[authentication]({{ '/authentication' | relative_url }}).
 
 ### Writing a policy by hand
 
@@ -206,9 +206,8 @@ rather than copying a path for a different architecture.
 
 ## Scope and limitations
 
-The current policy applies to `uda_server`. The experimental `uda_server2` and
-embedded fat client do not activate it. Installing Landlock on the host alone does
-not sandbox every UDA process; the configured, enabled server must apply its policy.
+The configured `uda_server` applies the policy. An embedded application runs its
+fat client and plugins under the application's own filesystem policy.
 
 UDA activates the policy during single-threaded startup, after opening its logs and
 before initializing SSL and plugins. Restrictions cannot be removed by the confined
@@ -231,7 +230,7 @@ remaining authority, not as mutually isolated components. See the
 
 Client authentication and authorization are separate concerns: a filesystem sandbox
 limits what the process can access, not which client may request a particular dataset.
-See [authentication](/UDA/authentication).
+See [authentication]({{ '/authentication' | relative_url }}).
 
 ## Alternatives and complementary controls
 
