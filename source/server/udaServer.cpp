@@ -1,7 +1,8 @@
+#include <clientserver/socketIO.h>
+#include <fmt/format.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fmt/format.h>
 #if defined(__GNUC__)
 #include <strings.h>
 #else
@@ -22,6 +23,7 @@
 #include <authentication/auth_log.h>
 #include <authentication/claims.h>
 #include <cache/memcache.hpp>
+#include <clientserver/compressDim.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
@@ -43,6 +45,7 @@
 #include "initPluginList.h"
 #include "landlock.h"
 #include "pluginStreamRedirect.hpp"
+#include "serverAdopt.h"
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
@@ -324,18 +327,27 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
                    XDR* server_output, unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
 {
     //----------------------------------------------------------------------------
-    // Gather Server Error State
+    // Apply the client's transmission properties to the dimensions before anything is sent, so that a failure
+    // (e.g. an invalid plugin compression model) is reported through the server block rather than truncating
+    // the data record. udaGetData does not copy the client block into the data block on every return path,
+    // and the protocol layer reads it from there.
 
-    // Update Server State with Error Stack
-    concatUdaError(&server_block->idamerrorstack);
-    closeUdaError();
+    for (int i = 0; i < data_block_list->count; ++i) {
+        DATA_BLOCK* data_block = &data_block_list->data[i];
+        data_block->client_block = *client_block;
+        if (int dim_err = prepareDimsForClient(data_block)) {
+            // The block is now empty (prepareDimsForClient), so the record cannot be truncated part way through
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
+                         "Invalid compressed dimension model supplied by the data source");
+        }
+    }
+
+    //----------------------------------------------------------------------------
+    // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
+
+    udaMoveErrorsToServerBlock(server_block, trap1Err);
 
     int err = 0;
-
-    if (server_block->idamerrorstack.nerrors > 0) {
-        server_block->error = server_block->idamerrorstack.idamerror[0].code;
-        strcpy(server_block->msg, server_block->idamerrorstack.idamerror[0].msg);
-    }
 
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
@@ -359,11 +371,7 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
 
     UDA_LOG(UDA_LOG_DEBUG, "Server Block Sent to Client without error\n");
 
-    if (server_block->idamerrorstack.nerrors > 0) {
-        err = server_block->idamerrorstack.idamerror[0].code;
-    } else {
-        err = trap1Err;
-    }
+    err = server_block->error;
 
     if (err != 0) {
         UDA_LOG(UDA_LOG_DEBUG, "Error Forces Exiting of Server Error Trap #2 Loop\n");
@@ -929,8 +937,18 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          auth_payload);
 
-        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
-                    CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
+        // not check, so a truncated entry would be cached. The invalid block is reported to the client instead.
+        bool dims_valid = true;
+        for (unsigned int k = 0; k < data_block->rank; ++k) {
+            if (validateDim(&data_block->dims[k]) != 0) {
+                dims_valid = false;
+            }
+        }
+        if (dims_valid) {
+            cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
+                        CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        }
     }
 
     for (int i = 0; i < request_block->num_requests; ++i) {
@@ -1135,7 +1153,7 @@ int doServerClosedown(CLIENT_BLOCK* client_block, REQUEST_BLOCK* request_block, 
     // Server Destruct.....
 
     UDA_LOG(UDA_LOG_DEBUG, "Server Shutting Down\n");
-    if (server_tot_block_time > 1000 * server_timeout) {
+    if (server_tot_block_time > udaIdleLimitMs(server_timeout)) {
         UDA_LOG(UDA_LOG_DEBUG, "Server Timeout after %d secs\n", server_timeout);
     }
 
@@ -1444,6 +1462,11 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "New Server Instance\n");
+
+#if !defined(FATCLIENT)
+    // Once per process, before any bytes (including the TLS handshake) are written.
+    serverAdoptConnection();
+#endif
 
     //-------------------------------------------------------------------------
     // Connect to the client with SSL (X509) authentication

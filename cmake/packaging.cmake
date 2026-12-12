@@ -69,8 +69,10 @@ configure_file(
   "${CMAKE_BINARY_DIR}/packaging/copyright"
   @ONLY
 )
+# client-runtime is the base package that the others depend on, so the copyright is always installed with it
 install( FILES "${CMAKE_BINARY_DIR}/packaging/copyright"
   DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+  COMPONENT client-runtime
 )
 
 configure_file(
@@ -97,12 +99,12 @@ if( NOT CLIENT_ONLY )
     list( APPEND _UDA_CONFFILES "${UDA_INSTALL_FULL_MACHINE_CONFIGDIR}/${_NAME}" )
   endforeach()
 
-  file( GLOB _PLUGIN_CONF_FILES
-    "${CMAKE_BINARY_DIR}/source/plugins/udaPlugins.conf"
-    "${CMAKE_BINARY_DIR}/source/plugins/test_plugin.cpp"
-    "${CMAKE_BINARY_DIR}/source/plugins/*/udaPlugins_*.conf" )
-  foreach( _FILE IN LISTS _PLUGIN_CONF_FILES )
-    get_filename_component( _NAME "${_FILE}" NAME )
+  # The combined registry and the test_plugin.cpp that is installed with it, and the conf file of each plugin that uda_plugin() installs (not a NO_INSTALL test plugin's,
+  # which is written to the build tree but is not in the package). All uda_plugin() calls precede this file.
+  list( APPEND _UDA_CONFFILES "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/udaPlugins.conf"
+    "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/test_plugin.cpp" )
+  get_property( _PLUGIN_CONF_NAMES GLOBAL PROPERTY UDA_INSTALLED_PLUGIN_CONF_FILES )
+  foreach( _NAME IN LISTS _PLUGIN_CONF_NAMES )
     list( APPEND _UDA_CONFFILES "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/${_NAME}" )
   endforeach()
 

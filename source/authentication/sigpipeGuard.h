@@ -1,9 +1,10 @@
 #ifndef UDA_AUTHENTICATION_SIGPIPEGUARD_H
 #define UDA_AUTHENTICATION_SIGPIPEGUARD_H
 
-// Keeps OpenSSL socket writes from killing the process with SIGPIPE when the
-// connection has been shut down, as udaCancelAPI() does. Plain TCP writes in the
-// client already ignore SIGPIPE; OpenSSL writes to the descriptor itself.
+// Keeps socket writes from killing the process with SIGPIPE when the peer has
+// gone or the connection has been shut down, as udaCancelAPI() does: OpenSSL
+// writes to the descriptor itself, and the client's plain writes (clientWriteout,
+// uda::client::writeout) are guarded the same way.
 //
 // Where the socket can be marked SO_NOSIGPIPE (macOS, BSD; done when the
 // connection is published for cancellation) this is unnecessary. Elsewhere

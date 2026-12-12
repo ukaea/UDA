@@ -13,6 +13,9 @@
 
 #include "getPluginAddress.h"
 
+#include <common/uda_env_options.hpp>
+#include <plugins/pluginAbiCheck.h>
+
 namespace {
 constexpr std::size_t initial_plugin_capacity = 8;
 }
@@ -38,6 +41,30 @@ bool reservePluginList(PLUGINLIST* plugin_list, std::size_t required)
     plugin_list->plugin = entries;
     plugin_list->mcount = static_cast<int>(capacity);
     return true;
+}
+
+// UDA_PLUGIN_LAZY_LOAD: register external plugins at start and load each at its first use (udaEnsurePluginLoaded).
+// A true value is 1, true, yes or on; unset, empty or false (0, false, no, off) loads at start. An unrecognised value
+// loads at start and is logged. Called once, as the list is initialised.
+static bool lazy_load_enabled()
+{
+    using namespace uda::common::env_config;
+    const char* value = get_env("UDA_PLUGIN_LAZY_LOAD");
+    if (value == nullptr || value[0] == '\0') {
+        return false;
+    }
+    if (strings_match(value, truthy_values)) {
+        if (getenv("UDA_PLUGIN_FAIL_ON_LOAD") != nullptr) {
+            UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
+                                  "that cannot be loaded is reported when it is first used\n");
+        }
+        return true;
+    }
+    if (!strings_match(value, falsey_values)) {
+        UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_LAZY_LOAD=%s is not a true or false value: plugins are loaded at start\n",
+                value);
+    }
+    return false;
 }
 
 void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
@@ -159,6 +186,8 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         cachePermission and publicUse may use one of the following values: "Y|N,1|0,T|F,True|False"
         */
 
+        const bool lazy_load = lazy_load_enabled();
+
         while (fgets(buffer, STRING_LENGTH - 1, conf.get()) != nullptr) {
             convertNonPrintable2(buffer);
             LeftTrimString(TrimString(buffer));
@@ -241,7 +270,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                             }
                             break;
 
-                        case 5:    // Minimum Plugin Interface Version
+                        case 5:    // Maximum Plugin Interface Version supported by the plugin (default 1)
                             if (strlen(next) > 0) {
                                 plugin_list->plugin[plugin_list->count].interfaceVersion = (unsigned short)atoi(next);
                             }
@@ -319,6 +348,18 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
                 }
 
+                // Lazy loading (UDA_PLUGIN_LAZY_LOAD): register an external plugin as operational and open its library at
+                // its first use (udaEnsurePluginLoaded), so a server that never calls it never pays for loading it
+                {
+                    PLUGIN_DATA& entry = plugin_list->plugin[plugin_list->count];
+                    if (lazy_load && entry.external == UDA_PLUGIN_EXTERNAL && entry.plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
+                        entry.library[0] != '\0' && entry.symbol[0] != '\0') {
+                        entry.status = UDA_PLUGIN_OPERATIONAL;
+                        ++plugin_list->count;
+                        break;
+                    }
+                }
+
                 // Check this library has not already been opened: Preserve the library handle for use if already opened.
 
                 int pluginID = -1;
@@ -369,8 +410,11 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     }
                 }
 
+                // Operational, or refused for its plugin ABI (kept distinct so the client is told to rebuild it)
                 if (rc == 0) {
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
+                } else if (rc == UDA_PLUGIN_ABI_REFUSED) {
+                    plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_ABI_REFUSED;
                 }
 
                 ++plugin_list->count;

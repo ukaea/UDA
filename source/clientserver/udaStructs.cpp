@@ -50,11 +50,7 @@ void freeDataBlock(DATA_BLOCK* data_block)
     DIMS* ddims;
     unsigned int rank;
 
-    UDA_LOG(UDA_LOG_DEBUG, "Enter\n");
-
     if (data_block != nullptr) {
-
-        UDA_LOG(UDA_LOG_DEBUG, "Opaque Data\n");
 
         switch (data_block->opaque_type) {
             case UDA_OPAQUE_TYPE_XML_DOCUMENT: {
@@ -110,8 +106,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
                 break;
         }
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeing Data\n");
-
         rank = data_block->rank;
         ddims = data_block->dims;
 
@@ -123,34 +117,18 @@ void freeDataBlock(DATA_BLOCK* data_block)
         data_block->errhi = nullptr;
         data_block->errlo = nullptr;
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeing Dimensions - Rank = %d \n", rank);
-        UDA_LOG(UDA_LOG_DEBUG, "Dim Structure Location %p \n", ddims);
-
         if (ddims != nullptr) {
             for (unsigned int i = 0; i < rank; i++) {
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension[%d] \n", i);
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Data \n");
-
                 if ((cptr = (void*)ddims[i].dim) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Error Hi \n");
 
                 if ((cptr = (void*)ddims[i].errhi) != nullptr) free(cptr);
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Error Lo \n");
-
                 if ((cptr = (void*)ddims[i].errlo) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Sams \n");
 
                 if ((cptr = (void*)ddims[i].sams) != nullptr) free(cptr);
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension offs \n");
-
                 if ((cptr = (void*)ddims[i].offs) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension ints \n");
 
                 if ((cptr = (void*)ddims[i].ints) != nullptr) free(cptr);
 
@@ -161,8 +139,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
                 data_block->dims[i].offs = nullptr;
                 data_block->dims[i].ints = nullptr;
             }
-
-            UDA_LOG(UDA_LOG_DEBUG, "Dimension Array \n");
 
             free(ddims);
             data_block->dims = nullptr;
@@ -179,7 +155,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
 
     }
 
-    UDA_LOG(UDA_LOG_DEBUG, "Exit\n");
 }
 
 void freeDataBlockList(DATA_BLOCK_LIST* data_block_list)
@@ -274,11 +249,12 @@ unsigned long long countDataBlockSize64(const DATA_BLOCK* data_block, CLIENT_BLO
             } else {
                 switch (dim.method) {
                     case 0:
+                    case 4:
                         count += 2 * sizeof(double);
                         break;
                     case 1:
                         for (unsigned int i = 0; i < dim.udoms; i++) {
-                            const long sams = *((long*)dim.sams + i);
+                            const int sams = dim.sams ? dim.sams[i] : 0;
                             count += (sams > 0 ? (ull)sams : 0ull) * getSizeOf((UDA_TYPE)dim.data_type);
                         }
                         break;

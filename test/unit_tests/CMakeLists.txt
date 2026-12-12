@@ -11,6 +11,7 @@ add_subdirectory( common )
 add_subdirectory( authentication )
 add_subdirectory( clientserver )
 add_subdirectory( plugins )
+add_subdirectory( wrappers )
 
 if( UNIX )
   add_subdirectory( server )

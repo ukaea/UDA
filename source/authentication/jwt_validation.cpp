@@ -139,6 +139,29 @@ static bool has_usable_exp(const PayloadType& claims)
 }
 
 
+// jwt-cpp turns exp, nbf and iat into std::chrono time points when it verifies them, scaling seconds up to the clock's
+// tick (nanoseconds on Linux, microseconds with libc++) in a 64-bit integer. A value beyond about 290 years from the
+// epoch overflows that, which is undefined behaviour, and the claim is under the token issuer's control. Anything this
+// far out is not a real date, so refuse it before jwt-cpp sees it. 9e9 seconds is the year 2255, inside every clock.
+constexpr double MAX_DATE_CLAIM_SECONDS = 9.0e9;
+
+// Throws TokenInvalid (704) if exp, nbf or iat is a number too large, in either direction, to be converted safely.
+// Claims that are not numbers are left to jwt-cpp, which reports them.
+static void require_dates_in_range(const PayloadType& claims)
+{
+    for (const char* name : {"exp", "nbf", "iat"}) {
+        const auto it = claims.find(name);
+        if (it == claims.end() || !it->is_number()) {
+            continue;
+        }
+        const double value = it->get<double>();
+        if (!std::isfinite(value) || std::fabs(value) > MAX_DATE_CLAIM_SECONDS) {
+            throw AuthError(AuthErrorCode::TokenInvalid,
+                std::string("Token claim '") + name + "' is outside the range of dates the server supports");
+        }
+    }
+}
+
 class TokenVerifier {
 public:
     TokenVerifier(const OidcConfig& cfg, const HttpFetcher& fetcher, JwksCache& cache)
@@ -432,6 +455,9 @@ private:
         if (cfg_.verify_audience && !cfg_.audience.empty()) {
             verifier.with_audience(cfg_.audience);
         }
+
+        // Before jwt-cpp converts the dates: see require_dates_in_range.
+        require_dates_in_range(decoded.get_payload_json());
 
         // Use the error_code overload so the failure can be classified rather than
         // flattened into one opaque exception.

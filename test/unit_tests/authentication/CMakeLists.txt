@@ -227,6 +227,7 @@ target_include_directories( test_tls_integration PRIVATE
 )
 target_compile_definitions( test_tls_integration PRIVATE SSLAUTHENTICATION )
 target_link_libraries( test_tls_integration PRIVATE
+    server-static
     client-static
     nlohmann_json::nlohmann_json
     Catch2::Catch2WithMain

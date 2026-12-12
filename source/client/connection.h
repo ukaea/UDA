@@ -23,6 +23,9 @@ void setGetScopeActive(int active);
 int connectionCancelled();
 // Child of fork() only: cancelConnection() no longer acts on the inherited connection.
 void forgetConnectionAfterFork();
+// True if `socket` is an open connection in the client's socket list. A closed record does not count, but a
+// descriptor number that was reused by another open connection does.
+int isOpenSocket(int socket);
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
                           int* user_timeout);
 int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_start, int user_timeout, int client_version);

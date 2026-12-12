@@ -36,6 +36,15 @@ if( TARGET testplugin_plugin )
   endif()
 endif()
 
+# A library that writes to stdout when loaded, loaded lazily by a server run per connection with the socket as stdout
+if( TARGET ctortest_plugin AND TARGET help_plugin )
+  find_package( Python3 COMPONENTS Interpreter )
+  if( NOT WIN32 AND Python3_FOUND AND TARGET server-exe )
+    add_test( NAME LazyCtorOutput COMMAND ${CMAKE_SOURCE_DIR}/test/lazy/run_lazy_ctor_test.sh ${CMAKE_BINARY_DIR} )
+    set_tests_properties( LazyCtorOutput PROPERTIES TIMEOUT 120 )
+  endif()
+endif()
+
 #add_executable( cpp_testplugin ${EXE_FLAG} ${HELPER_FILES} test2_testplugin.cpp )
 #target_include_directories( cpp_testplugin PRIVATE
 #  ${LIBXML2_INCLUDE_DIR}

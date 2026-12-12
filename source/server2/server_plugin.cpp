@@ -4,6 +4,7 @@
 #include "server_plugin.h"
 #include "plugins.hpp"
 #include "server.hpp"
+#include <server/pluginInterface.h>
 
 #include <cstdlib>
 #include <cerrno>
@@ -334,12 +335,6 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "Creating plugin interface\n");
 
-    // Check the Interface Compliance
-
-    if (plugin->interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
-        UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
-    }
-
     USERDEFINEDTYPELIST userdefinedtypelist;
     initUserDefinedTypeList(&userdefinedtypelist);
 
@@ -347,7 +342,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
+    udaInitHostPluginInterface(&plugin_interface);
     plugin_interface.pluginVersion = 0;
     plugin_interface.data_block = &data_block;
     plugin_interface.client_block = client_block;
@@ -360,7 +355,6 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
     plugin_interface.pluginList = &plugin_list;
     plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     plugin_interface.logmalloclist = &logmalloclist;
-    plugin_interface.error_stack.nerrors = 0;
 
     // Redirect Output to temporary file if no file handles passed
 
@@ -373,7 +367,7 @@ int uda::provenancePlugin(ClientBlock* client_block, RequestData* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "entering the provenance plugin\n");
 
-    err = plugin->idamPlugin(&plugin_interface);
+    err = udaInvokePlugin(&plugin_interface, &plugin.get());
 
     UDA_LOG(UDA_LOG_DEBUG, "returned from the provenance plugin\n");
 
@@ -479,12 +473,6 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     int err, reset, rc;
     IdamPluginInterface idam_plugin_interface = {};
 
-    // Check the Interface Compliance
-
-    if (plugin.interfaceVersion > UDA_PLUGIN_INTERFACE_VERSION) {
-        UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
-    }
-
     DataBlock data_block = {};
     initDataBlock(&data_block);
     data_block.signal_rec = &metadata.signal_rec;
@@ -496,7 +484,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     initLogMallocList(&logmalloclist);
 
     auto plugin_list = plugins.as_plugin_list();
-    idam_plugin_interface.interfaceVersion = UDA_PLUGIN_INTERFACE_VERSION;
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;
@@ -509,8 +497,6 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
     idam_plugin_interface.pluginList = &plugin_list;
     idam_plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     idam_plugin_interface.logmalloclist = &logmalloclist;
-    idam_plugin_interface.error_stack.nerrors = 0;
-    //RC idam_plugin_interface.error_stack.idamerror = nullptr;
 
     // Redirect Output to temporary file if no file handles passed
 
@@ -521,7 +507,7 @@ int uda::call_metadata_plugin(const PluginData& plugin, RequestData* request_blo
 
     // Call the plugin (Error handling is managed within)
 
-    err = plugin.idamPlugin(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin);
 
     // Reset Redirected Output
 

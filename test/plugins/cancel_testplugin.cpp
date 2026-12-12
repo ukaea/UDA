@@ -11,8 +11,13 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifndef _WIN32
+#  include <arpa/inet.h>
+#  include <fcntl.h>
+#  include <netinet/in.h>
+#  include <sys/socket.h>
 #  include <signal.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -125,6 +130,54 @@ int get_while_interrupting(const char* signal, bool repeat, Clock::duration* ela
 
 #endif // !_WIN32
 
+#ifndef _WIN32
+
+// Holds one descriptor number (the closed session's), so that the next socket the client opens cannot
+// reuse it. (A reused number hides stale per-thread socket state, which is why the plain reconnect tests
+// above do not catch it.)
+struct HeldDescriptor
+{
+    int fd = -1;
+
+    explicit HeldDescriptor(int number)
+    {
+        int spare = open("/dev/null", O_RDONLY);
+        if (spare >= 0 && dup2(spare, number) == number) {
+            fd = number;
+        }
+        if (spare >= 0 && spare != number) {
+            close(spare);
+        }
+    }
+
+    ~HeldDescriptor()
+    {
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+};
+
+// After a session was closed and its descriptor number cannot be reused, every thread must still
+// be able to get data: a new thread, one that already used the old session, and the main thread.
+void require_every_thread_recovers()
+{
+    int from_new_thread = 0;
+    std::thread t2([&]() { from_new_thread = get_scalar(); });
+    t2.join();
+    REQUIRE( from_new_thread == 10 );
+
+    REQUIRE( get_scalar() == 10 );
+    REQUIRE( get_scalar() == 10 );
+
+    int from_another_thread = 0;
+    std::thread t3([&]() { from_another_thread = get_scalar(); });
+    t3.join();
+    REQUIRE( from_another_thread == 10 );
+}
+
+#endif // !_WIN32
+
 } // namespace
 
 #ifdef FATCLIENT
@@ -179,6 +232,35 @@ TEST_CASE( "Cancel a blocked request, then reconnect", "[plugins][TESTPLUGIN][ca
     // The aborted session is closed and the next request opens a new one.
     REQUIRE( get_scalar() == 10 );
 }
+
+#ifndef _WIN32
+
+TEST_CASE( "After a cancel, every thread can get when the next socket has a different number", "[plugins][TESTPLUGIN][cancel][stale]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    const int first_socket = getIdamServerSocket();
+    REQUIRE( first_socket >= 0 );
+
+    std::atomic<bool> done{false};
+    int handle = 0;
+    std::thread request([&]() {
+        handle = idamGetAPI("TESTPLUGIN::sleeptest(seconds=30)", "");
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    REQUIRE( cancel_when_connected(done) == 1 );
+    request.join();
+    REQUIRE( handle == UDA_REQUEST_CANCELLED );
+
+    HeldDescriptor held(first_socket);
+    REQUIRE( held.fd == first_socket );
+    require_every_thread_recovers();
+    REQUIRE( getIdamServerSocket() != first_socket ); // the new socket really has a different number
+}
+
+#endif // !_WIN32
 
 TEST_CASE( "Cancel a batch request", "[plugins][TESTPLUGIN][cancel]" )
 {
@@ -313,6 +395,92 @@ TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[pl
     std::thread another([&]() { other = get_scalar(); });
     another.join();
     REQUIRE( other == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
+TEST_CASE( "A thread whose first call could not connect does not break the other threads", "[plugins][TESTPLUGIN][cancel][stale]" )
+{
+#include "setup.inc"
+
+    const char* port_env = std::getenv("UDA_PORT");
+    REQUIRE( port_env != nullptr );
+    const int good_port = std::atoi(port_env);
+
+    // A port that was just free, so connecting is refused at once (run_cancel_tests.sh sets
+    // UDA_MAX_SOCKET_DELAY=0, so the client does not sleep between its attempts either).
+    int refused_port = 0;
+    {
+        int probe = socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE( probe >= 0 );
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE( bind(probe, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 );
+        socklen_t length = sizeof(address);
+        REQUIRE( getsockname(probe, reinterpret_cast<sockaddr*>(&address), &length) == 0 );
+        refused_port = ntohs(address.sin_port);
+        close(probe);
+    }
+
+    std::atomic<int> step{0};
+    int first = 0;
+    int second = 0;
+    int third = 0;
+    std::thread worker([&]() {
+        putIdamServerPort(refused_port);    // nothing listens here: this thread never connects
+        first = get_scalar();
+        step = 1;
+        while (step != 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        second = get_scalar();
+        third = get_scalar();
+    });
+    while (step != 1) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    putIdamServerPort(good_port);
+    const int main_first = get_scalar();
+    step = 2;
+    worker.join();
+
+    REQUIRE( first != 10 );
+    REQUIRE( main_first == 10 );
+    REQUIRE( second == 10 );
+    REQUIRE( third == 10 );
+    REQUIRE( get_scalar() == 10 );
+}
+
+TEST_CASE( "After a server exits mid-request, every thread can get when the next socket has a different number", "[plugins][TESTPLUGIN][cancel][children][stale]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    const int first_socket = getIdamServerSocket();
+    REQUIRE( first_socket >= 0 );
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_stale_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(pid_path.c_str());
+
+    int handle = 0;
+    std::thread request([&]() {
+        std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=3)"; // as a get
+        handle = idamGetAPI(signal.c_str(), "");
+    });
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    REQUIRE( kill(static_cast<pid_t>(server_pid), SIGURG) == 0 );
+    request.join();
+    REQUIRE( handle < 0 );
+
+    HeldDescriptor held(first_socket);
+    REQUIRE( held.fd == first_socket );
+    require_every_thread_recovers();
+    REQUIRE( getIdamServerSocket() != first_socket ); // the new socket really has a different number
 
     std::remove(path.c_str());
     std::remove(pid_path.c_str());

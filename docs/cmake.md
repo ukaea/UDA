@@ -35,16 +35,35 @@ find_package(UDA CONFIG REQUIRED COMPONENTS Client)   # UDA::client_static, UDA:
 find_package(UDACpp CONFIG REQUIRED)                  # UDA::cpp_static, UDA::cpp_shared
 ```
 
+`ClientShared` and `ClientStatic` request a single core target. `UDACpp` offers
+the corresponding `Shared` and `Static` components. Use the shared components
+when the project only links shared libraries so configuration skips the static
+client's dependencies.
+
 `UDA::client_shared` and `UDA::cpp_shared` exist only when `client-runtime` is installed.
 The C++ wrapper package requires the same UDA version as the core package.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins` (`UDA_INSTALL_PKGCONFIG`, on by default).
-They describe the archives or shared libraries that are installed, so a static consumer
-must install the development component alone to a separate prefix.
+The `-shared` variants, such as `uda-client-shared`, work without the private
+dependency metadata needed by archives. For a static consumer, stage the
+development component alone and query the original module name with
+`pkg-config --static`.
 
-`test/consumer` and `test/pkgconfig` check both kinds of consumer. `scripts/ci/smoke-installed.sh`
-runs them against an installed package.
+`test/consumer`, `test/pkgconfig` and `test/plugin_consumer` check these interfaces.
+`scripts/ci/smoke-installed.sh` runs them against an installed package.
+
+## Standalone plugins
+
+`find_package(UDA CONFIG REQUIRED COMPONENTS Plugin)` provides `UDA::plugins`
+and the `uda_plugin()` function. Install the full UDA build with its
+`development`, `client-runtime` and `plugins` components. See
+[Creating plugins](creating_plugins.md) for an example.
+
+With the SYSTEM install layout the plugin and configuration directories are absolute paths (for example
+`/etc/uda/plugins`), whereas the library directory is relative to the install prefix. A plugin project that
+installs into the UDA prefix should therefore set `CMAKE_INSTALL_PREFIX` to that prefix, or override
+`UDA_PLUGIN_INSTALL_LIBDIR`, `UDA_PLUGIN_INSTALL_CONFIGDIR` and `UDA_PLUGIN_INSTALL_FRAGMENTDIR` explicitly.
 
 ## Library names
 

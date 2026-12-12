@@ -4,6 +4,7 @@ project( uda_pkgconfig_consumer LANGUAGES CXX )
 find_package( PkgConfig REQUIRED )
 
 option( UDA_PC_STATIC "Request the static dependency closure from pkg-config (--static)" OFF )
+option( UDA_PC_SHARED_ONLY "Use the pkg-config modules for shared-only consumers" OFF )
 
 # Returns one kind of flag (--cflags or --libs) for MODULE as a CMake list.
 function( uda_pc_flags MODULE KIND OUTVAR )
@@ -24,13 +25,10 @@ function( uda_pc_flags MODULE KIND OUTVAR )
   set( ${OUTVAR} "${_OUTPUT}" PARENT_SCOPE )
 endfunction()
 
-# Builds SOURCE against MODULE using only the flags pkg-config reports for it.
-function( uda_pc_consumer MODULE SOURCE )
-  uda_pc_flags( ${MODULE} --cflags CFLAGS )
+# Splits pkg-config's --libs for MODULE into CMake link items, preserving pkg-config's archive order, which matters
+# for static consumers. CMake would treat -L entries as raw linker strings, so they are passed to link_directories().
+function( uda_pc_link_libs MODULE OUTVAR )
   uda_pc_flags( ${MODULE} --libs LIBS )
-
-  # Preserve pkg-config's archive order, which matters for static consumers. CMake would treat
-  # -L entries as raw linker strings, so they are passed to link_directories() instead.
   set( LINK_LIBS )
   foreach( _FLAG IN LISTS LIBS )
     if( _FLAG MATCHES "^-L(.+)$" )
@@ -39,6 +37,13 @@ function( uda_pc_consumer MODULE SOURCE )
       list( APPEND LINK_LIBS "${_FLAG}" )
     endif()
   endforeach()
+  set( ${OUTVAR} "${LINK_LIBS}" PARENT_SCOPE )
+endfunction()
+
+# Builds SOURCE against MODULE using only the flags pkg-config reports for it.
+function( uda_pc_consumer MODULE SOURCE )
+  uda_pc_flags( ${MODULE} --cflags CFLAGS )
+  uda_pc_link_libs( ${MODULE} LINK_LIBS )
 
   string( REPLACE "-" "_" _NAME "pc_${MODULE}" )
   add_executable( ${_NAME} ${SOURCE} )
@@ -48,6 +53,49 @@ function( uda_pc_consumer MODULE SOURCE )
   add_test( NAME ${_NAME} COMMAND ${_NAME} )
 endfunction()
 
+# Builds the plugin in SOURCE as an out-of-tree plugin would: a loadable module, compiled and linked with only the
+# flags pkg-config reports for MODULE. Every symbol must resolve at link time (macOS links modules that way by
+# default; elsewhere --no-undefined asks for it), which is what shows the plugin's UDA dependencies are all there.
+function( uda_pc_plugin MODULE NAME SOURCE )
+  uda_pc_flags( ${MODULE} --cflags CFLAGS )
+  uda_pc_link_libs( ${MODULE} LINK_LIBS )
+
+  add_library( ${NAME} MODULE ${SOURCE} )
+  target_compile_features( ${NAME} PRIVATE cxx_std_17 )
+  target_compile_options( ${NAME} PRIVATE ${CFLAGS} )
+  target_link_libraries( ${NAME} PRIVATE ${LINK_LIBS} )
+  if( NOT APPLE )
+    target_link_options( ${NAME} PRIVATE -Wl,--no-undefined )
+  endif()
+endfunction()
+
 enable_testing()
-uda_pc_consumer( uda-client ../consumer/main.cpp )
-uda_pc_consumer( uda-cpp ../consumer/main_cpp.cpp )
+set( PC_SUFFIX "" )
+if( UDA_PC_SHARED_ONLY )
+  set( PC_SUFFIX "-shared" )
+endif()
+uda_pc_consumer( uda-client${PC_SUFFIX} ../consumer/main.cpp )
+uda_pc_consumer( uda-cpp${PC_SUFFIX} ../consumer/main_cpp.cpp )
+# Client-only builds install no plugin SDK, so the plugin checks apply only when the module exists.
+execute_process( COMMAND ${PKG_CONFIG_EXECUTABLE} --exists uda-plugins${PC_SUFFIX} RESULT_VARIABLE _HAS_PLUGINS )
+if( _HAS_PLUGINS EQUAL 0 )
+# A plugin that needs only the plugin support library, built from uda-plugins alone.
+uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_plugin ../plugin_consumer/plugin.cpp )
+# ... which carries the plugin ABI stamp the server requires, in its own library (no stamp is emitted or checked on Windows)
+if( NOT WIN32 )
+  uda_pc_flags( uda-plugins${PC_SUFFIX} --cflags _ABI_CFLAGS )
+  add_executable( pc_plugin_abi ../plugin_consumer/abi_check.cpp )
+  target_compile_features( pc_plugin_abi PRIVATE cxx_std_17 )
+  target_compile_options( pc_plugin_abi PRIVATE ${_ABI_CFLAGS} )
+  target_link_libraries( pc_plugin_abi PRIVATE ${CMAKE_DL_LIBS} )
+  add_dependencies( pc_plugin_abi pc_plugin )
+  add_test( NAME pc_plugin_abi COMMAND pc_plugin_abi $<TARGET_FILE:pc_plugin> )
+endif()
+# A plugin still written against the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR, ...) must keep
+# building, unchanged, from uda-plugins alone until 3.0 (it is expected to compile with deprecation warnings), when the
+# package provides libuda_plugins_legacy.
+uda_pc_flags( uda-plugins${PC_SUFFIX} --libs _PLUGIN_LIBS )
+if( "${_PLUGIN_LIBS}" MATCHES "uda_plugins_legacy" )
+  uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_legacy_plugin ../../source/plugins/legacytest/legacytest_plugin.cpp )
+endif()
+endif()

@@ -31,6 +31,22 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plu
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME CompressDims_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compress_dims/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    # Slow builds (sanitizers, emulation) configure -DUDA_TEST_TIMEOUT_SCALE=N: the test's own waits and the CTest limit
+    # (60 s, which ctest --timeout does not override) are both multiplied by it.
+    set( UDA_TEST_TIMEOUT_SCALE 1 CACHE STRING "Integer multiplier for the timeouts of tests that start a server" )
+    math( EXPR COMPRESS_DIMS_TEST_TIMEOUT "60 * ${UDA_TEST_TIMEOUT_SCALE}" )
+    set_tests_properties( CompressDims_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
+      ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
+  endif()
+endif()
+
 # The wrapper tests (and the plugin tests, which are written against the C++ wrapper) need the wrapper library;
 # the unit tests do not.
 set( BUILD_WRAPPER_TESTS ON )
@@ -45,6 +61,38 @@ if( NO_WRAPPERS OR NO_CXX_WRAPPER )
 endif()
 
 enable_testing()
+
+# Plugin support / plugin libraries must not embed the client or server logger and error-stack state, only plugins
+# that opt in with LINK_CLIENT may depend on the client library, and none may depend on the server library
+# (see cmake/checkPluginSymbols.cmake)
+if( BUILD_SHARED_LIBS AND NOT WIN32 AND NOT MINGW AND TARGET plugins-shared )
+  if( APPLE )
+    find_program( LINK_GUARD_DEPS_TOOL otool )
+  else()
+    find_program( LINK_GUARD_DEPS_TOOL readelf )
+  endif()
+  # Every plugin built with uda_plugin() is checked: it records each plugin by whether it uses LINK_CLIENT or
+  # LEGACY_API (the deprecated API in libuda_plugins_legacy, which is checked as a library that must stand alone)
+  get_property( STATELESS_PLUGINS GLOBAL PROPERTY UDA_STATELESS_PLUGIN_TARGETS )
+  get_property( CLIENT_PLUGINS GLOBAL PROPERTY UDA_CLIENT_PLUGIN_TARGETS )
+  get_property( LEGACY_PLUGINS GLOBAL PROPERTY UDA_LEGACY_PLUGIN_TARGETS )
+  set( LINK_GUARD_STATELESS_LIBS $<TARGET_FILE:plugins-shared> )
+  foreach( GUARD_PLUGIN ${STATELESS_PLUGINS} )
+    list( APPEND LINK_GUARD_STATELESS_LIBS $<TARGET_FILE:${GUARD_PLUGIN}> )
+  endforeach()
+  set( LINK_GUARD_LIBS ${LINK_GUARD_STATELESS_LIBS} )
+  foreach( GUARD_PLUGIN ${CLIENT_PLUGINS} ${LEGACY_PLUGINS} )
+    list( APPEND LINK_GUARD_LIBS $<TARGET_FILE:${GUARD_PLUGIN}> )
+  endforeach()
+  set( LINK_GUARD_LEGACY_LIB )
+  if( TARGET plugins-legacy-shared )
+    set( LINK_GUARD_LEGACY_LIB $<TARGET_FILE:plugins-legacy-shared> )
+  endif()
+  add_test( NAME plugin_link_guard
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DDEPS_TOOL=${LINK_GUARD_DEPS_TOOL} "-DLIBS=${LINK_GUARD_LIBS}"
+      "-DSTATELESS_LIBS=${LINK_GUARD_STATELESS_LIBS}" "-DLEGACY_LIB=${LINK_GUARD_LEGACY_LIB}"
+      -P ${CMAKE_SOURCE_DIR}/cmake/checkPluginSymbols.cmake )
+endif()
 
 find_package( Boost )
 find_package( OpenSSL )
@@ -129,6 +177,10 @@ endif()
 set( LINK_STD )
 if( ( WIN32 AND MINGW ) OR NOT WIN32 )
   set( LINK_STD stdc++ )
+endif()
+# Tests use std::filesystem, which GCC before 9.1 keeps in a separate library.
+if( UDA_STDFS_LIBRARY )
+  list( APPEND LINK_STD ${UDA_STDFS_LIBRARY} )
 endif()
 
 set( LINK_M )

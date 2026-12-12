@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <fmt/format.h>
 
+#include <plugins/pluginAbiCheck.h>
+
 /**
  * Return the function address for plugin data readers located in external shared libraries
  *
@@ -56,6 +58,17 @@ int uda::get_plugin_address(void** pluginHandle, const char* library, const char
     char* errstr = dlerror();
 
     if (errstr == nullptr) {
+        const unsigned int stamp = udaPluginAbiStamp(*pluginHandle, (const void*)fptr);
+        if (stamp != UDA_PLUGIN_ABI_VERSION) {
+            UDA_LOG(UDA_LOG_ERROR, "Refusing plugin library %s: stamp %u (0 = none); this server needs ABI %d\n",
+                    full_path.c_str(), stamp, UDA_PLUGIN_ABI_VERSION);
+            if (fail_on_load != nullptr) {
+                UDA_ADD_ERROR(999, udaPluginAbiRefusalText(nullptr, library).c_str());
+            }
+            dlclose(*pluginHandle);
+            *pluginHandle = nullptr;
+            return 999;
+        }
         *pluginfunp = (PLUGINFUNP)fptr;
     } else {
         UDA_LOG(UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library, errstr);

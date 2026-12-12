@@ -270,6 +270,10 @@ else()
   add_compile_definitions( NOLIBMEMCACHED )
 endif()
 
+# UDA's own libraries, server, wrappers and tests do not carry a plugin ABI stamp (see pluginStructs.h): only plugins do.
+# uda_plugin() (cmake/plugins.cmake) defines UDA_PLUGIN_ABI_STAMP for the plugins it builds, which overrides this.
+add_compile_definitions( UDA_PLUGIN_NO_ABI_STAMP )
+
 # Old compilers' std::filesystem library (UDA_STDFS_LIBRARY, above; e.g. GCC 8 on Rocky 8).
 # Linked globally so that every target compiling a source that uses it gets it, including
 # tests that build sources such as refusal_log.cpp directly rather than linking a library.

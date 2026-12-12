@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include <logging/logging.h>
+#include <clientserver/compressDim.h>
 #include <clientserver/udaTypes.h>
 
 template <typename T>
@@ -12,7 +13,7 @@ bool reduce_dim(DIMS* ddim)
     switch (ddim->method) {
         case 1:
             for (unsigned int i = 0; i < ddim->udoms; i++) {
-                for (int j = 0; j < *((long*)ddim->sams + i); j++) {
+                for (int j = 0; j < ddim->sams[i]; j++) {
                     sf = sf + *((T*)ddim->offs + i) + (T)j * *((T*)ddim->ints + i);
                     if (sf != (T)0.0) {
                         return false;
@@ -52,7 +53,7 @@ int reduce_data(DATA_BLOCK* data_block)
     auto ddim = data_block->dims;
     if (ddim->compressed) {
         bool reduce = true;
-        if (ddim->method == 0) {
+        if (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA) {
             if (ddim->dim0 != (double)0.0 || ddim->diff == (double)0.0) {
                 reduce = false;
             }
@@ -176,7 +177,7 @@ int cast_data(DATA_BLOCK* data_block, const CLIENT_BLOCK* client_block)
         UDA_LOG(UDA_LOG_DEBUG, "Processing Dimension %d\n", k);
         DIMS* ddim = &data_block->dims[k];
         if (ddim->compressed) {
-            if (ddim->method == 0) {
+            if (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA) {
                 ddim->data_type = UDA_TYPE_DOUBLE;
             } else {
                 switch (ddim->data_type) {

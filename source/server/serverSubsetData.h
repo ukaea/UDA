@@ -6,15 +6,22 @@
 #include <clientserver/parseXML.h>
 #include <clientserver/udaStructs.h>
 #include <structures/genStructs.h>
+#include <clientserver/udaDiagnostics.h>
 #include <clientserver/export.h>
-#include "plugins/pluginStructs.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+// Apply a subset action to a data block, reporting errors and traces through `diag`
+LIBRARY_API int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, const ACTION& action,
+                                    LOGMALLOCLIST* logmalloclist);
+
+#ifndef UDA_NO_GLOBAL_DIAGNOSTICS
+// Legacy form: reports through the calling library's own error stack and logger
+UDA_PLUGIN_DEPRECATED("use udaServerSubsetData(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int serverSubsetData(DATA_BLOCK *data_block, const ACTION& action, LOGMALLOCLIST* logmalloclist);
-LIBRARY_API int serverParseServerSide(REQUEST_DATA *request_block, ACTIONS *actions_serverside, const PLUGINLIST* plugin_list);
+#endif
 
 #ifdef __cplusplus
 }

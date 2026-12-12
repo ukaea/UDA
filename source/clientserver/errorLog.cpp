@@ -1,6 +1,8 @@
 #include "errorLog.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include <logging/logging.h>
@@ -67,16 +69,6 @@ void initUdaErrorStack()
     udaerrorstack.clear();
 }
 
-void initErrorRecords(UDA_ERROR_STACK* errorstack)
-{
-    for (unsigned int i = 0; i < UDA_MAX_ERRORS; i++) {
-        errorstack->idamerror[i].type = 0;
-        errorstack->idamerror[i].code = 0;
-        errorstack->idamerror[i].location[0] = '\0';
-        errorstack->idamerror[i].msg[0] = '\0';
-    }
-}
-
 void printIdamErrorStack()
 {
     if (udaerrorstack.empty()) {
@@ -96,39 +88,10 @@ void printIdamErrorStack()
 //            1 => Code Error
 //            2 => Plugin Error
 
+
 void addIdamError(int type, const char* location, int code, const char* msg)
 {
-    UDA_ERROR error;
-
-    error.type = type;
-    error.code = code;
-    strncpy(error.location, location, STRING_LENGTH - 1);
-    error.location[STRING_LENGTH - 1] = '\0';
-    strncpy(error.msg, msg, STRING_LENGTH - 1);
-    error.msg[STRING_LENGTH - 1] = '\0';
-
-    size_t lmsg0 = strlen(error.msg);
-
-    if (type == UDA_SYSTEM_ERROR_TYPE) {
-        const char* errmsg = strerror(code);
-        size_t lmsg1 = strlen(errmsg);
-        if (lmsg0 == 0) {
-            strncpy(error.msg, errmsg, STRING_LENGTH - 1);
-            error.msg[STRING_LENGTH - 1] = '\0';
-        } else {
-            if ((lmsg0 + 2) < STRING_LENGTH) {
-                strcat(error.msg, "; ");
-                if ((lmsg0 + lmsg1 + 2) < STRING_LENGTH) {
-                    strcat(error.msg, errmsg);
-                } else {
-                    strncat(error.msg, errmsg, ((unsigned int)(STRING_LENGTH - 1 - (lmsg0 + 2))));
-                    error.msg[STRING_LENGTH - 1] = '\0';
-                }
-            }
-        }
-    }
-
-    udaerrorstack.push_back(error);
+    udaerrorstack.push_back(udaMakeError(type, location, code, msg));
 }
 
 // Concatenate Error Stack structures
@@ -164,4 +127,66 @@ void freeIdamErrorStack(UDA_ERROR_STACK* errorstack)
 void closeUdaError()
 {
     initUdaErrorStack();
+}
+
+void udaMoveErrorsFromStack(UDA_ERROR_STACK* source)
+{
+    if (source == nullptr) {
+        return;
+    }
+    auto same = [](const UDA_ERROR& a, const UDA_ERROR& b) {
+        return a.type == b.type && a.code == b.code && strcmp(a.location, b.location) == 0 && strcmp(a.msg, b.msg) == 0;
+    };
+    // Copied as they are: re-adding them with addIdamError() would append the strerror() text to system errors again
+    unsigned int count = source->nerrors < UDA_MAX_ERRORS ? source->nerrors : UDA_MAX_ERRORS;
+    for (unsigned int i = 0; i < count; ++i) {
+        const UDA_ERROR& error = source->idamerror[i];
+        if (std::none_of(udaerrorstack.begin(), udaerrorstack.end(), [&](const UDA_ERROR& e) { return same(e, error); })) {
+            udaerrorstack.push_back(error);
+        }
+    }
+    source->nerrors = 0;
+}
+
+void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err)
+{
+    concatUdaError(&server_block->idamerrorstack);
+    closeUdaError();
+
+    if (udaEnsureErrorRecorded(&server_block->idamerrorstack, request_err, __func__)) {
+        UDA_LOG(UDA_LOG_WARN, "Request failed with error %d but no error was recorded: adding fallback error\n",
+                request_err);
+    }
+
+    if (server_block->idamerrorstack.nerrors > 0) {
+        const UDA_ERROR* root_cause = &server_block->idamerrorstack.idamerror[0];
+        server_block->error = root_cause->code;
+        strcpy(server_block->msg, root_cause->msg);
+    }
+}
+
+// Diagnostics context forwarding to this library's own error stack and logger
+
+namespace {
+
+int global_error_sink(void*, int type, const char* location, int code, const char* message)
+{
+    addIdamError(type, location, code, message);
+    return 0;
+}
+
+void global_log_sink(void*, int level, const char* file, int line, const char* message)
+{
+    udaLogLine((LOG_LEVEL)level, file, line, "%s\n", message);
+}
+
+} // namespace
+
+UDA_DIAGNOSTICS udaGlobalDiagnostics()
+{
+    UDA_DIAGNOSTICS diag = {};
+    diag.error_function = global_error_sink;
+    diag.log_function = global_log_sink;
+    diag.log_level = (int)udaGetLogLevel();
+    return diag;
 }

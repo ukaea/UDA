@@ -12,6 +12,7 @@
 #include <clientserver/udaDefines.h>
 #include <clientserver/xdrlib.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -69,7 +70,7 @@ CLIENT_BLOCK make_client(int version, unsigned int flags = 0, const char* token 
     c.privateFlags = 5;
     strcpy(c.OSName, "linux");
     strcpy(c.DOI, "doi:x");
-    c.compressDim = 0; // not on the wire yet: position tests come with the compress-dims rebase. Differs from the initClientBlock default (COMPRESS_DIM)
+    c.compressDim = 0; // differs from the initClientBlock default (COMPRESS_DIM) so that a missing read is detected
     if (token != nullptr) {
         c.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
         c.authenticationBlock.payload_length = static_cast<unsigned int>(strlen(token));
@@ -125,6 +126,8 @@ TEST_CASE("client block round-trips at v10 and v11", "[protocol_layout]")
         CHECK(out.privateFlags == 5u);
         CHECK(std::string(out.OSName) == "linux");
         CHECK(std::string(out.DOI) == "doi:x");
+        // compressDim is on the wire from v11 only; below that the receiver keeps its default
+        CHECK(out.compressDim == (v >= V11 ? 0 : COMPRESS_DIM));
     }
 }
 
@@ -168,6 +171,44 @@ TEST_CASE("v11 client first message decoded by a v10-capped decoder", "[protocol
     free(first.authenticationBlock.payload);
 }
 
+TEST_CASE("v11 client block places compressDim before the authentication block on the wire", "[protocol_layout]")
+{
+    // The v11 block is the v10 block followed by compressDim, then (only with the authentication flag) the
+    // authentication block. Compare the encoded bytes so the position is pinned, not just round-trip symmetry.
+    auto encode = [](CLIENT_BLOCK& c, int version) {
+        std::vector<char> buffer(64 * 1024);
+        XDR x;
+        xdrmem_create(&x, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+        REQUIRE(xdr_client(&x, &c, version));
+        buffer.resize(xdr_getpos(&x));
+        xdr_destroy(&x);
+        return buffer;
+    };
+    auto be_int = [](const std::vector<char>& bytes, size_t offset) {
+        unsigned int v = 0;
+        for (int i = 0; i < 4; ++i) v = (v << 8) | static_cast<unsigned char>(bytes[offset + i]);
+        return static_cast<int>(v);
+    };
+
+    CLIENT_BLOCK plain10 = make_client(V11);
+    CLIENT_BLOCK plain11 = make_client(V11);
+    plain11.compressDim = 0x1234;
+    auto v10_bytes = encode(plain10, V10);
+    auto v11_bytes = encode(plain11, V11);
+    REQUIRE(v11_bytes.size() == v10_bytes.size() + 4);
+    // Only the leading version int differs (the block's own version is not capped on encode: both are 11)
+    CHECK(std::equal(v10_bytes.begin(), v10_bytes.end(), v11_bytes.begin()));
+    CHECK(be_int(v11_bytes, v10_bytes.size()) == 0x1234);
+
+    CLIENT_BLOCK auth11 = make_client(V11, CLIENTFLAG_AUTHENTICATE, "tok");
+    auth11.compressDim = 0x1234;
+    auto auth_bytes = encode(auth11, V11);
+    CHECK(auth_bytes.size() > v11_bytes.size());
+    // flags differ in the block, so compare from the field after the OS/DOI strings: compressDim sits there
+    CHECK(be_int(auth_bytes, v10_bytes.size()) == 0x1234);       // same offset as without authentication
+    free(auth11.authenticationBlock.payload);
+}
+
 TEST_CASE("v11 client with a v11 decoder reads the authentication block", "[protocol_layout]")
 {
     Pipe pipe;
@@ -187,6 +228,44 @@ TEST_CASE("v11 client with a v11 decoder reads the authentication block", "[prot
     CHECK(std::string(reinterpret_cast<char*>(out.authenticationBlock.payload), 3) == "tok");
     free(out.authenticationBlock.payload);
     free(in.authenticationBlock.payload);
+}
+
+TEST_CASE("v11 round-trip carries compressDim and the authentication token together", "[protocol_layout]")
+{
+    // compressDim (unconditional v11 field) sits before the flag-conditional authentication block, so the
+    // block's position does not depend on a flag. Cover both values of compressDim, with and without the token.
+    for (int compress_dim : {0, COMPRESS_DIM}) {
+        for (bool authenticate : {true, false}) {
+            CAPTURE(compress_dim, authenticate);
+            Pipe pipe;
+            CLIENT_BLOCK in = make_client(V11, authenticate ? CLIENTFLAG_AUTHENTICATE : 0u,
+                                          authenticate ? "header.payload.signature" : nullptr);
+            in.compressDim = compress_dim;
+            send_client(pipe, in, V11);
+
+            XDR x;
+            make_stream(&x, &pipe, XDR_DECODE);
+            CLIENT_BLOCK out;
+            initClientBlock(&out, 0, "");
+            out.compressDim = compress_dim == 0 ? COMPRESS_DIM : 0;   // proves the field is overwritten
+            REQUIRE(xdrrec_skiprecord(&x));
+            REQUIRE(xdr_client(&x, &out, V11));
+            xdr_destroy(&x);
+
+            CHECK(out.compressDim == compress_dim);
+            CHECK(std::string(out.DOI) == "doi:x");
+            if (authenticate) {
+                REQUIRE(out.authenticationBlock.payload != nullptr);
+                CHECK(out.authenticationBlock.payload_length == 24);
+                CHECK(std::string(reinterpret_cast<char*>(out.authenticationBlock.payload), 24) ==
+                      "header.payload.signature");
+            } else {
+                CHECK(out.authenticationBlock.payload == nullptr);
+            }
+            free(out.authenticationBlock.payload);
+            free(in.authenticationBlock.payload);
+        }
+    }
 }
 
 TEST_CASE("v10 client first message decoded by a v11 server", "[protocol_layout]")
@@ -319,5 +398,25 @@ TEST_CASE("server block round-trips v10 <-> v11 in both directions", "[protocol_
             CHECK(std::string(out.OSName) == "linux");
             CHECK(std::string(out.DOI) == "doi:s");
         }
+    }
+}
+
+TEST_CASE("a pre-v11 client block decoded into a zeroed server block asks for compressed dimensions", "[protocol_layout]")
+{
+    // serverMain builds its CLIENT_BLOCK as {0}, not with initClientBlock, and the field is not on the wire below
+    // v11. The decoder itself must therefore supply the default, or every old client is sent plain arrays.
+    for (int version : {V10, 9, 8, 7}) {
+        Pipe pipe;
+        CLIENT_BLOCK sent = make_client(version);
+        send_client(pipe, sent, version);
+
+        XDR x;
+        make_stream(&x, &pipe, XDR_DECODE);
+        CLIENT_BLOCK out = {0};
+        REQUIRE(xdrrec_skiprecord(&x));
+        REQUIRE(xdr_client(&x, &out, version));
+        xdr_destroy(&x);
+
+        CHECK(out.compressDim == COMPRESS_DIM);
     }
 }

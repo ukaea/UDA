@@ -340,22 +340,23 @@ including native Windows builds. The package exports the existing C client API
 through `UDA::client_static` and, when built, `UDA::client_shared`:
 
 ```cmake
-find_package(UDA CONFIG REQUIRED COMPONENTS Client)
+find_package(UDA CONFIG REQUIRED COMPONENTS ClientShared)
 add_executable(my_client main.cpp)
 target_link_libraries(my_client PRIVATE UDA::client_shared)
 ```
 
 Use `UDA::client_static` explicitly for an embedded client, including the IDL
 wrapper. Both targets provide installed include paths and dependency metadata.
+`ClientStatic` selects just the static target. The `Client` component makes both
+variants available when installed.
 Configure the consuming project with `-DCMAKE_PREFIX_PATH=/path/to/uda`, or set
 `UDA_DIR` to the directory containing `UDAConfig.cmake`. Dependencies must be
 installed for the same platform and toolchain; an export does not make binary
 libraries portable between compilers or operating systems.
 
 The installed-consumer check in `test/consumer` exercises this contract.
-The `Client` component exports the core client. The standalone C++ wrapper
-provides its own `UDACpp` package. Fat-client and plugin SDK exports are
-separate follow-up work.
+The standalone C++ wrapper provides its own `UDACpp` package. Standalone
+plugins use the [`Plugin` component](creating_plugins.md#building-against-an-installed-uda).
 
 ## Building the C++ wrapper against an installed client
 
@@ -384,6 +385,10 @@ target_link_libraries(my_client PRIVATE UDA::cpp_static)
 # Use UDA::cpp_shared if the shared wrapper was installed.
 ```
 
+Projects that use only `UDA::cpp_shared` can request the `Shared` component
+to discover only the shared core client. The `Static` component selects
+`UDA::cpp_static`.
+
 The standalone static archive contains only the C++ wrapper objects. Use the
 CMake target to link the core archive as well. The legacy `uda-cpp.pc` continues
 to describe the in-tree wrapper, whose archive includes the core objects.
@@ -392,13 +397,14 @@ to describe the in-tree wrapper, whose archive includes the core objects.
 
 Existing Unix integrations can continue to use `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins`. Only modules whose libraries
-are built are installed. They use package requirements for public libxml2/RPC
-headers and private requirements for static-link dependencies such as OpenSSL
-and fmt. Dependency `.pc` files must be available on the consuming machine.
+are built are installed. They use package requirements for public RPC headers
+and private requirements for static link dependencies such as OpenSSL and fmt.
+The `-shared` modules allow shared builds to query both compiler and linker flags
+without the private dependency `.pc` files.
 
 ```sh
 export PKG_CONFIG_PATH=/path/to/uda/lib/pkgconfig
-pkg-config --cflags --libs uda-client
+pkg-config --cflags --libs uda-client-shared
 pkg-config --static --cflags --libs uda-client
 ```
 

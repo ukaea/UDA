@@ -1,5 +1,8 @@
 #include "treenode.hpp"
 
+#include <cstring>
+#include <vector>
+
 #include <structures/struct.h>
 #include <structures/accessors.h>
 #include <client/accAPI.h>
@@ -182,11 +185,20 @@ void* uda::TreeNode::structureComponentData(const std::string& name) const
     return getNodeStructureComponentData(logmalloclist, node_, (char*)name.c_str());
 }
 
+// Structure members sit at their packed offsets in the received data, so they are not necessarily aligned
+// for their type: read them with memcpy, never by dereferencing a typed pointer.
+template <typename T>
+static T loadUnaligned(const void* src)
+{
+    T value;
+    memcpy(&value, src, sizeof(T));
+    return value;
+}
+
 template <typename T>
 static uda::Scalar getScalar(LOGMALLOCLIST* logmalloclist, NTREE* node, const char* name)
 {
-    T* val = reinterpret_cast<T*>(getNodeStructureComponentData(logmalloclist, node, (char*)name));
-    return uda::Scalar(*val);
+    return uda::Scalar(loadUnaligned<T>(getNodeStructureComponentData(logmalloclist, node, (char*)name)));
 }
 
 template <>
@@ -199,8 +211,7 @@ uda::Scalar getScalar<char*>(LOGMALLOCLIST* logmalloclist, NTREE* node, const ch
 template <>
 uda::Scalar getScalar<char**>(LOGMALLOCLIST* logmalloclist, NTREE* node, const char* name)
 {
-    char** val = reinterpret_cast<char**>(getNodeStructureComponentData(logmalloclist, node, (char*)name));
-    return uda::Scalar(val[0]);
+    return uda::Scalar(loadUnaligned<char*>(getNodeStructureComponentData(logmalloclist, node, (char*)name)));
 }
 
 uda::Scalar uda::TreeNode::atomicScalar(const std::string& target)
@@ -281,9 +292,14 @@ uda::Scalar uda::TreeNode::atomicScalar(const std::string& target)
 template <typename T>
 static uda::Vector getVector(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int count)
 {
-    T* data = reinterpret_cast<T*>(getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()));
+    // Copy to an aligned buffer first: the Vector constructor reads the elements through a typed pointer.
+    std::vector<T> aligned((size_t)count);
+    if (count > 0) {
+        memcpy(aligned.data(), getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()),
+               (size_t)count * sizeof(T));
+    }
 
-    return uda::Vector(data, (size_t)count);
+    return uda::Vector(aligned.data(), (size_t)count);
 }
 
 uda::Vector getStringVector(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int* shape)
@@ -341,8 +357,7 @@ uda::Vector uda::TreeNode::atomicVector(const std::string& target)
         if (target == anames[i]) {
             if (std::string("STRING *") == atypes[i] && ((arank[i] == 0 && apoint[i] == 1) || (arank[i] == 1 && apoint[i] == 0))) {
                 // String array in a single data structure
-                char** val = reinterpret_cast<char**>(getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()));
-                return uda::Vector(val, (size_t)ashape[i][0]);
+                return getVector<char*>(logmalloclist, node, target, ashape[i][0]);
             } else if (arank[i] == 0 && apoint[i] == 1) {
                 int count = getNodeStructureComponentDataCount(logmalloclist, node, (char*)target.c_str());
                 if (std::string("STRING *") == atypes[i]) return getVector<char*>(logmalloclist, node, target, count);

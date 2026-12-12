@@ -16,8 +16,95 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 | 2.7.0 | Some accidental breaking api changes are introduced, including some name changes from idam to uda, and the introduction of a new `client_flags` argument to some functions |
 | 2.7.6 | A legacy mapping header is introduced which reintroduces the syntax that was lost in 2.7.0, while keeping the option to use new updated names (such as udaFree instead of idamFree) |
 | 2.10.0 | Server authentication (unreleased before 2.10): bearer tokens without an `exp` claim are now refused (error 704). Deployments that issue exp-less tokens must set `UDA_SERVER_OIDC_ALLOW_NO_EXP=1` (or `allow_no_exp = true` per provider) |
+| (next release, protocol version 11) | Dimension compression becomes lossless, and a new client option, `noDimCompression` (`NO_DIM_COMPRESSION` in Python, `PROP_NO_DIM_COMPRESSION` in C++), switches it off. `udaResetProperties()` resets this option too. See [Dimension compression](client_usage.html#dimension-compression). No existing functions change |
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
+
+## Plugin interface changes (next release)
+
+These change how plugins are built and how they report errors and log. See [Creating a UDA plugin](creating_plugins.md)
+for the current rules.
+
+- **Plugin binaries built before 2.10 are refused.** The plugin ABI changed: `CLIENT_BLOCK`, and so `DATA_BLOCK`, which
+  embeds it, gained the authentication block, moving `opaque_type`, `opaque_count`, `opaque_block`,
+  `totalDataBlockSize` and `cachePermission` by 16 bytes. A plugin built for 2.9.x writes those fields at the old
+  offsets and corrupts the server's heap, so the server loads only plugins that carry the ABI stamp
+  (`udaPluginAbiVersion`, defined by including `plugins/pluginStructs.h`). A refused plugin is not called: the server
+  logs an error (with the stamp it found, 0 for none) and a client that uses it is told the plugin was not built for this
+  server's plugin ABI (it needs the 2.10 or later headers) and must be rebuilt.
+  To migrate, rebuild every plugin against the 2.10 headers (with `uda_plugin()` or pkg-config's `uda-plugins`);
+  no source change is needed unless the plugin copies a `DATA_BLOCK` or `CLIENT_BLOCK` by value or depends on their
+  size. The stamp must be in the plugin library itself (the library that defines its entry point), not in a library it
+  links; code that reads `PLUGIN_DATA.status` as a boolean must compare it with `UDA_PLUGIN_OPERATIONAL`, because a
+  refused plugin has a status that is neither operational nor `UDA_PLUGIN_NOT_OPERATIONAL`. There is no stamp, and no
+  check, on Windows. `UDA_PLUGIN_ABI_VERSION` is increased whenever the layout of a structure shared with plugins
+  changes, and the `test_plugin_abi` unit test pins those layouts.
+- **Deprecated plugin API (removed in 3.0).** Plugins report through their `IDAM_PLUGIN_INTERFACE`
+  (`UDA_PLUGIN_RAISE_ERROR`, `UDA_PLUGIN_LOG`, ...). The older API (`RAISE_PLUGIN_ERROR*`, `FIND_REQUIRED_*`,
+  `addIdamError()`, `UDA_LOG`, `makeRequestData()`, `printDataBlock()`, ...) moves to a new library,
+  `libuda_plugins_legacy`, whose errors and log messages the server collects. Plugin source that uses it builds
+  unchanged through pkg-config's `uda-plugins`. Compiler warnings on each use are opt-in: define
+  `UDA_PLUGIN_DEPRECATION_WARNINGS` (they are not on by default, so `-Werror` builds are unaffected). In the following 2.x release it
+  will need `uda-plugins-legacy`, and in 3.0 it is removed. See
+  [The deprecated plugin API](creating_plugins.md#the-deprecated-plugin-api) for the replacements.
+- **Linking.** `libuda_plugins` no longer contains the client or server, and `uda-plugins` no longer adds
+  `-luda_server` (it still requires `uda-client`, as before). With `uda_plugin()`, `LINK_CLIENT` selects the client.
+  A build that names the libraries itself rather than using pkg-config needs `-luda_plugins_legacy` if the plugin
+  uses the deprecated API (on Windows: `uda_plugins_legacy.lib`).
+- **Error records.** When the server collects a plugin's errors, a record identical (type, code, location, message) to one already queued for the client is dropped, so an error is reported once.
+- **Order of legacy error records.** On Linux and other ELF platforms, error records from a plugin using the
+  deprecated API keep the order they were raised in. Where the compatibility library is in effect (macOS, Windows),
+  records from a plugin that a legacy plugin calls come before the caller's own pending records.
+- **Name-value pairs in nested calls.** A plugin called through `udaCallPlugin()` (or `call_plugin`) with arguments,
+  such as `"PLUGIN::fn(c=3)"`, sees only its own pairs, as before; it no longer overwrites the caller's pairs (an
+  earlier release corrupted them and leaked the child's). A call with no arguments, such as `"PLUGIN::fn()"`, still
+  inherits the caller's pairs, now as a private copy that is freed when the call returns. A called plugin that keeps a
+  pair's string beyond the call, for example in the data block, must copy it.
+- **Server-only functions.** An out-of-tree plugin that called a server-only function (for example
+  `getServerEnvironment`, `makeServerRequestBlock` or `getPluginAddress`) now fails to link on macOS and Windows, or
+  with `-z defs`; use the plugin interface instead (`environment`, `request_data`, `udaCallPlugin`).
+- **Lazy plugin loading (opt-in).** With `UDA_PLUGIN_LAZY_LOAD=1` (also `true`, `yes`, `on`; unset or any false or
+  unrecognised value is the default, eager loading) the server registers external plugins at start and opens each
+  library at the plugin's first use. Each connection is its own server process, so a connection no longer loads
+  plugins it never calls; the benefit is largest with heavy libraries. Differences to expect: a library that cannot be
+  loaded is reported when the plugin is first used and not at start (run deployment checks in eager mode);
+  `HELP::services()` lists registered plugins that have not been tried yet; library constructors run in the order
+  plugins are first used. An out-of-tree plugin that tests or calls another plugin's `idamPlugin` itself must call
+  `udaEnsurePluginLoaded()` (`server/pluginLoader.h`) first, or use `udaCallPlugin()`, which does. Eager mode is
+  unchanged, and its constructor output is not captured (existing behaviour): if the server binary is started
+  directly with the connection on its stdout (inetd style), output a plugin library writes to stdout or stderr while it
+  is loaded at start reaches the client and breaks the connection (the shipped `udaserver.sh` sends stdout to
+  `server.log`, where it is harmless). Lazy loading loads under the same output capture as the plugin call, so such a
+  library works there. A nested call to a plugin that failed to load at start now reports the same "registered but could
+  not be loaded" error as a data request for it, in eager mode too. server2 always loads at start.
+- **Plugin interface structure.** The structure passed to a plugin is always the full-size host one, whatever interface
+  version was negotiated. Plugins still must not read the version 2 fields of a version 1 interface; `libuda_plugins`
+  reads the log sink from any interface it is given, so that a failed load of a nested plugin reaches the server log.
+  An interface a plugin builds itself and passes to `callPlugin` or `udaDispatchPlugin` must therefore be a copy of the
+  one it was given, or zero-initialised.
+- **Plugin binaries.** Plugins built against an earlier release that call the helper forms (`makeRequestData()`,
+  `printDataBlock()`, ...) or the error functions must be rebuilt: on macOS and Windows those symbols were bound to
+  `libuda_plugins`, which no longer has them. (As before, plugins are only supported with the server release they
+  were built for.)
+- **Shared helpers.** Helpers that can fail or log have new `uda...(const UDA_DIAGNOSTICS*, ...)` forms (for example
+  `udaMakeRequestData()`, `udaServerSubsetData()`, `udaPrintDataBlock()`); plugins pass
+  `udaPluginDiagnostics(plugin_interface)`.
+- **Interface version 2** adds the verified-claims pointer (`auth_payload`) followed by host logging (`log_function`,
+  `log_context`, `log_level`), in that fixed order; there is no version 3. The registration
+  configuration's interface-version field now matters: the server gives each plugin the lower of that version and
+  its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
+- **Downloadable files.** `check_allowed_path()` and `open_downloadable_file()` are deprecated and no longer report
+  why a path was refused; `udaCheckAllowedPath()` and `udaOpenDownloadableFile()` record the reason on the plugin
+  interface.
+- **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
+- **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
+  request with an error instead of being misread. Index ranges are checked: a zero stride or a start outside the
+  dimension fails, an end beyond the dimension is clamped, and a stride that does not divide the range keeps the
+  final partial step (`[0:10:3]` gives 4 elements, previously 3).
+- **BYTES plugin.** Some error messages and codes have changed; failures now carry the underlying system error.
+- **Log layout.** Plugin log lines use the same layout as the server's own (time, file and line), prefixed with the
+  plugin's name. Timestamps are now UTC, as their trailing `Z` always claimed (they were local time), and the
+  microseconds field is zero padded.
 
 ## The legacy api headers
 

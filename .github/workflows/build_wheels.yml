@@ -24,6 +24,9 @@ jobs:
   build_wheels:
     name: build ${{matrix.build-platform[2]}} wheels on ${{matrix.build-platform[0]}} ${{matrix.build-platform[1]}}
     runs-on: ${{matrix.build-platform[0]}}
+    env:
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
     strategy:
       fail-fast: false
       matrix:
@@ -46,22 +49,42 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
       - name: Set up QEMU
         if: runner.os == 'Linux'
         uses: docker/setup-qemu-action@v4
         with:
           platforms: all
 
+      # vcpkg's built-in "files" binary cache (the x-gha backend has been removed from vcpkg),
+      # persisted with actions/cache. Cache keys are immutable, so each run that builds something
+      # saves under a unique key (workflow hash + run id/attempt/job); restore-keys pick the newest
+      # entry for this workflow hash, else for the triplet, so a changed package list reuses most builds.
+      - name: Create vcpkg binary cache directory
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir -p "$VCPKG_CACHE_DIR"
+
+      - name: Cache vcpkg packages
+        if: runner.os == 'Windows'
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          restore-keys: |
+            vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-
+            vcpkg-files-x64-windows-static-md-
+
+      # Anything in the cache dir newer than this marker was built by this run.
+      - name: Mark vcpkg cache restore point
+        if: runner.os == 'Windows'
+        shell: bash
+        run: touch "$RUNNER_TEMP/vcpkg-cache-marker"
+
       - name: install windows deps
         if: runner.os == 'Windows'
         run: >
-          vcpkg install --triplet x64-windows-static-md --binarysource="clear;x-gha,readwrite"
+          vcpkg install --triplet x64-windows-static-md
           libxml2
           capnproto
           boost-program-options
@@ -72,6 +95,25 @@ jobs:
           dlfcn-win32
           spdlog 
           curl[openssl]
+
+      - name: Check for new vcpkg packages
+        id: vcpkg-changed
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -n "$(find "$VCPKG_CACHE_DIR" -type f -newer "$RUNNER_TEMP/vcpkg-cache-marker" | head -n 1)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Cache keys are immutable, so each run saves under a unique key (restore-keys find the
+      # newest). Save only if this run built something, and even when the job failed, so
+      # packages built before a failure (e.g. a download 504) are kept for the rerun.
+      - name: Save vcpkg packages
+        if: always() && runner.os == 'Windows' && steps.vcpkg-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
 
       - name: build uda on windows
         if: runner.os == 'Windows'
@@ -344,6 +386,10 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true
+          # a rerun after a partial upload must not fail on files that already exist
+          skip-existing: true
+          # sigstore outages should not fail test uploads
+          attestations: false
 
   upload_dummy_repo_to_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -386,3 +432,6 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true
+          skip-existing: true
+          # sigstore outages should not fail test uploads
+          attestations: false

@@ -30,6 +30,7 @@ set( SRC_FILES
   server_processing.cpp
   server_subset_data.cpp
   xdr_protocol.cpp
+  ${CMAKE_SOURCE_DIR}/source/server/pluginInterface.cpp
 )
 
 ########################################################################################################################
@@ -185,10 +186,10 @@ set_target_properties( server2-static
 
 install(
   TARGETS server2-static
+  COMPONENT development
   RUNTIME DESTINATION ${UDA_INSTALL_BINDIR}
   LIBRARY DESTINATION ${UDA_INSTALL_LIBDIR}
   ARCHIVE DESTINATION ${UDA_INSTALL_LIBDIR}
-  COMPONENT development
 )
 
 if( BUILD_SHARED_LIBS )
@@ -208,10 +209,10 @@ if( BUILD_SHARED_LIBS )
 
   install(
     TARGETS server2-shared
+    COMPONENT server
     RUNTIME DESTINATION ${UDA_INSTALL_BINDIR}
     LIBRARY DESTINATION ${UDA_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${UDA_INSTALL_LIBDIR}
-    COMPONENT server
   )
 endif()
 

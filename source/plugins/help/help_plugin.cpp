@@ -45,7 +45,7 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
     REQUEST_DATA* request;
 
     if (plugin_interface->interfaceVersion > THISPLUGIN_MAX_INTERFACE_VERSION) {
-        RAISE_PLUGIN_ERROR("Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
     }
 
     plugin_interface->pluginVersion = THISPLUGIN_VERSION;
@@ -115,12 +115,9 @@ int helpPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
     } else if (STR_IEQUALS(request->function, "servermetadata")) {
         err = do_server_metadata(plugin_interface);
     } else {
-        RAISE_PLUGIN_ERROR_AND_EXIT("Unknown function requested!", plugin_interface);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unknown function requested!");
     }
 
-    if (err != 0) {
-        concatUdaError(&plugin_interface->error_stack);
-    }
     return err;
 }
 
@@ -438,7 +435,7 @@ static int do_authorisation_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
         };
         body = request.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     } catch (const std::exception& e) {
-        UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: could not build the access request: %s\n", e.what());
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_ERROR, "HELP::authorise: could not build the access request: %s\n", e.what());
         return unauthorised("could not build the access request");
     }
 
@@ -455,7 +452,7 @@ static int do_authorisation_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
     try {
         response = uda::authentication::http_post_json(auth_url, body, opts);
     } catch (const std::exception& e) {
-        UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: authorisation service error: %s\n", e.what());
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_ERROR, "HELP::authorise: authorisation service error: %s\n", e.what());
         return unauthorised("authorisation service error");
     }
 
@@ -466,7 +463,7 @@ static int do_authorisation_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
         decision = reply.is_object() && reply.contains("decision")
                 && reply["decision"].is_boolean() && reply["decision"].get<bool>();
     } catch (const std::exception&) {
-        UDA_LOG(UDA_LOG_ERROR, "HELP::authorise: authorisation service returned a non-JSON reply\n");
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_ERROR, "HELP::authorise: authorisation service returned a non-JSON reply\n");
         return unauthorised("malformed authorisation service reply");
     }
 

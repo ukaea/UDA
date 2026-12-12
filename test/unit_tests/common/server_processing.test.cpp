@@ -1,0 +1,80 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <clientserver/compressDim.h>
+#include <clientserver/udaTypes.h>
+#include <server/serverProcessing.h>
+
+#include <cstdlib>
+
+namespace {
+
+// A rank 1 data block whose only dimension is a compressed linear model with no array.
+struct Scalarish {
+    DATA_BLOCK db{};
+    DIMS* dim;
+
+    Scalarish(int method, double dim0, double diff)
+    {
+        dim = static_cast<DIMS*>(calloc(1, sizeof(DIMS)));
+        dim->data_type = UDA_TYPE_DOUBLE;
+        dim->dim_n = 10;
+        dim->compressed = 1;
+        dim->method = method;
+        dim->dim0 = dim0;
+        dim->diff = diff;
+        db.rank = 1;
+        db.dims = dim;
+    }
+    ~Scalarish() { free(db.dims); }
+};
+
+} // namespace
+
+TEST_CASE("get_scalar reduces only dimensions that are all zero", "[serverProcessing]")
+{
+    CLIENT_BLOCK client_block = {0};
+    client_block.get_scalar = 1;
+
+    SECTION("method 0, dim0 zero") {
+        Scalarish s(UDA_DIM_METHOD_LINEAR, 0.0, 1.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 0);
+        s.db.dims = nullptr;
+        s.dim = nullptr;
+    }
+    SECTION("method 0, dim0 not zero") {
+        Scalarish s(UDA_DIM_METHOD_LINEAR, 5.0, 1.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 1);
+    }
+    SECTION("method 4 is a linear model like method 0, not an unknown one that reduces") {
+        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 5.0, 1.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 1);
+    }
+    SECTION("method 4, dim0 zero") {
+        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 0.0, 1.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 0);
+        s.db.dims = nullptr;
+        s.dim = nullptr;
+    }
+}
+
+TEST_CASE("get_dimdble casts a linear dimension, including method 4, to double", "[serverProcessing]")
+{
+    CLIENT_BLOCK client_block = {0};
+    client_block.get_dimdble = 1;
+
+    for (int method : {UDA_DIM_METHOD_LINEAR, UDA_DIM_METHOD_LINEAR_FMA}) {
+        Scalarish s(method, 5.0, 0.25);
+        s.dim->data_type = UDA_TYPE_FLOAT;
+        s.db.order = 0;
+        REQUIRE(serverProcessing(client_block, &s.db) == 0);
+        CHECK(s.dim->data_type == UDA_TYPE_DOUBLE);
+        CHECK(s.dim->compressed == 1);
+        CHECK(s.dim->method == method);
+        CHECK(s.dim->dim0 == 5.0);
+        CHECK(s.dim->diff == 0.25);
+    }
+}

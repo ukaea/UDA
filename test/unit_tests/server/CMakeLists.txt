@@ -20,3 +20,22 @@ foreach( CASE rank1_stride3 rank1_stride3_errors rank1_stride_exact rank1_negati
               range_checks empty_slice rank3_rejected value_rank1 value_rank2 value_nearest value_errors value_unsigned value_float value_compressed )
   add_test( NAME ServerSubset_${CASE} COMMAND test_server_subset "[${CASE}]" )
 endforeach()
+
+# Server socket I/O callbacks (writer.cpp): short writes, EINTR, idle accounting, wake-ups
+add_executable( test_server_socket_io socket_io.test.cpp )
+target_include_directories( test_server_socket_io PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_socket_io PRIVATE server-static client-static Catch2::Catch2WithMain Threads::Threads )
+add_test( NAME ServerSocketIO COMMAND test_server_socket_io )
+set_tests_properties( ServerSocketIO PROPERTIES TIMEOUT 120 )
+
+# copyUserDefinedType(List) with a type that has no image (count 0, null pointer)
+add_executable( test_copy_user_defined_type copy_user_defined_type.test.cpp )
+target_include_directories( test_copy_user_defined_type PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_copy_user_defined_type PRIVATE server-static client-static Catch2::Catch2WithMain )
+add_test( NAME TestCopyUserDefinedType COMMAND test_copy_user_defined_type )
+
+# serverAdoptConnection: TCP_NODELAY on the inherited connection
+add_executable( test_server_adopt server_adopt.test.cpp )
+target_include_directories( test_server_adopt PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_adopt PRIVATE server-static client-static Catch2::Catch2WithMain )
+add_test( NAME TestServerAdopt COMMAND test_server_adopt )

@@ -32,6 +32,7 @@
 #include "generateErrors.h"
 #include "getEnvironment.h"
 #include "udaClient.h"
+#include "connection.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -151,10 +152,20 @@ void udaLockThread()
     // Assign State for the current thread if previously registered
 
     if (id >= 0) {
-        putIdamServerSocket(idamState[id].socket);
+        // The socket this thread last used may be gone: closed since (a cancel, a closedown, a server that
+        // exited) while another thread opened a new one. Do not ask for it back: the environment then keeps
+        // the connection that is open, or a new one is made if none is.
+        if (isOpenSocket(idamState[id].socket)) {
+            putIdamServerSocket(idamState[id].socket);
+        }
         //putIdamClientEnvironment(&idamState[id].environment);
-        putIdamThreadClientBlock(&idamState[id].client_block);
-        putIdamThreadServerBlock(&idamState[id].server_block);
+        // The blocks hold real connection state (protocol versions) only once this thread has been through a
+        // handshake, so client_block.version > 0. A thread whose calls never connected keeps the current state,
+        // as a thread seen for the first time does; restoring its empty blocks would override the live versions.
+        if (idamState[id].client_block.version > 0) {
+            putIdamThreadClientBlock(&idamState[id].client_block);
+            putIdamThreadServerBlock(&idamState[id].server_block);
+        }
         // client_flags->flags = idamState[id].client_block.clientFlags;
         putIdamThreadLastHandle(idamState[id].lastHandle);
     } else {
@@ -485,6 +496,7 @@ void udaSetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags |= CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags |= CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags |= CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 1;
     }
 }
 
@@ -522,6 +534,7 @@ int udaGetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) return (int)(client_flags->flags & CLIENTFLAG_FILECACHE);
         if (STR_IEQUALS(property, "dbOnly")) return (int)(client_flags->flags & CLIENTFLAG_DB_ONLY);
         if (STR_IEQUALS(property, "idleTimeout")) return (int)(client_flags->flags & CLIENTFLAG_IDLE_TIMEOUT);
+        if (STR_IEQUALS(property, "noDimCompression")) return client_flags->no_dim_compression;
     }
     return 0;
 }
@@ -562,6 +575,7 @@ void udaResetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= ~CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= ~CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= ~CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 0;
     }
 }
 
@@ -593,6 +607,7 @@ void udaResetProperties()
     }
     client_flags->flags = 0;
     client_flags->alt_rank = 0;
+    client_flags->no_dim_compression = 0;
 }
 
 //! Return the client state associated with a specific data item

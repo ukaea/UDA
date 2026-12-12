@@ -5,8 +5,9 @@
 #include "tls_mode.h"
 #include "tls_policy.h"
 
+#include <cerrno>
 #include <cstdio>
-#include <fcntl.h>
+#include <cstring>
 #include <initializer_list>
 #include <ctime>
 #include <openssl/err.h>
@@ -20,7 +21,6 @@
 #  include <arpa/inet.h>
 #endif
 
-#include <client/updateSelectParms.h>
 #include <clientserver/errorLog.h>
 #include <logging/logging.h>
 #include <client/udaClientHostList.h>
@@ -166,6 +166,9 @@ static SslCtxPtr create_client_context()
     }
     SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
                                    SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+#ifdef SSL_OP_NO_RENEGOTIATION
+    SSL_CTX_set_options(ctx.get(), SSL_OP_NO_RENEGOTIATION);    // no mid-stream handshakes for the I/O callbacks
+#endif
     UDA_LOG(UDA_LOG_DEBUG, "SSL Context created (TLS 1.2 minimum)\n");
     return ctx;
 }
@@ -536,33 +539,6 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
 {
     int rc, err = 0;
 
-    fd_set wfds;
-    struct timeval tv;
-
-    udaUpdateSelectParms(g_state.ssl_socket, &wfds, &tv);
-
-    while ((rc = select(g_state.ssl_socket + 1, nullptr, &wfds, nullptr, &tv)) <= 0) {
-        if (rc < 0) {
-            if (errno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Socket is closed! Data access failed!.\n");
-            } else {
-                UDA_LOG(UDA_LOG_DEBUG, "Read error - %s\n", strerror(errno));
-            }
-            return -1;
-        }
-
-#ifndef _WIN32
-        int fopts = 0;
-        if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 || errno == EBADF) {
-            err = 999;
-            UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
-            return -1;
-        }
-#endif
-
-        udaUpdateSelectParms(g_state.ssl_socket, &wfds, &tv);
-    }
-
     {
         uda::authentication::SigpipeGuard sigpipe_guard;
         rc = SSL_write(getUdaClientSSL(), buf, count);
@@ -583,13 +559,6 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
             err = 999;
             UDA_LOG(UDA_LOG_DEBUG, "Write to socket failed!\n");
             addIdamError(UDA_CODE_ERROR_TYPE, "writeUdaClientSSL", err, "Write to socket failed!");
-#ifndef _WIN32
-            int fopts = 0;
-            if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
-                errno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
-            }
-#endif
             return -1;
     }
 
@@ -599,44 +568,10 @@ int writeUdaClientSSL(void* iohandle, char* buf, int count)
 int readUdaClientSSL(void* iohandle, char* buf, int count)
 {
     int rc, err = 0;
-    fd_set rfds;
-    struct timeval tv;
 
-    int maxloop = 0;
-
-    udaUpdateSelectParms(g_state.ssl_socket, &rfds, &tv);
-
-    while (((rc = select(g_state.ssl_socket + 1, &rfds, nullptr, nullptr, &tv)) <= 0)
-            && maxloop++ < MAXLOOP) {
-
-        if (rc < 0) {
-            int serrno = errno;
-            addIdamError(UDA_SYSTEM_ERROR_TYPE, "readUdaClientSSL", errno, "Socket is Closed!");
-            if (serrno == EBADF) {
-                UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
-            } else {
-                UDA_LOG(UDA_LOG_DEBUG, "Read error - %s\n", strerror(serrno));
-            }
-            err = 999;
-            addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err,
-                         "Socket is Closed! Data request failed. Restarting connection.");
-            UDA_LOG(UDA_LOG_DEBUG,
-                    "Socket is Closed! Data request failed. Restarting connection.\n");
-            return -1;
-        }
-#ifndef _WIN32
-        int fopts = 0;
-        if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
-            errno == EBADF) {
-            err = 999;
-            UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
-            return -1;
-        }
-#endif
-
-        udaUpdateSelectParms(g_state.ssl_socket, &rfds, &tv);
-    }
-
+    // The socket is blocking, so SSL_read() waits for the server itself, and returns plaintext OpenSSL has already
+    // decrypted without touching the socket. A WANT_READ or WANT_WRITE here (a renegotiation, which is disabled) is
+    // retried.
     int blocked;
     do {
         blocked = 0;
@@ -662,11 +597,8 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
                 break;
 
             case SSL_ERROR_WANT_WRITE:
-                reportSSLErrorCode(rc);
-                err = 999;
-                UDA_LOG(UDA_LOG_DEBUG, "A read operation failed!\n");
-                addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err, "A read operation failed!");
-                return -1;
+                blocked = 1;
+                break;
 
             case SSL_ERROR_SYSCALL:
                 reportSSLErrorCode(rc);
@@ -680,13 +612,6 @@ int readUdaClientSSL(void* iohandle, char* buf, int count)
                 err = 999;
                 UDA_LOG(UDA_LOG_DEBUG, "Read from socket failed!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, "readUdaClientSSL", err, "Read from socket failed!");
-#ifndef _WIN32
-                int fopts = 0;
-                if ((rc = fcntl(g_state.ssl_socket, F_GETFL, &fopts)) < 0 ||
-                    errno == EBADF) {
-                    UDA_LOG(UDA_LOG_DEBUG, "Socket is closed!\n");
-                }
-#endif
                 return -1;
         }
 

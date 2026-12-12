@@ -23,6 +23,7 @@ uda_plugin(
   DESCRIPTION "Generate Test Data"
   EXAMPLE "TESTPLUGIN::test1()"
   LIBNAME testplugin_plugin
+  INTERFACE_VERSION 2
   SOURCES testplugin.cpp teststructs.cpp
   EXTRA_LINK_LIBS
     LibXml2::LibXml2

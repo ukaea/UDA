@@ -15,7 +15,7 @@
 
 #include <cstdlib>
 #include <cerrno>
-#include <csignal>
+#include <authentication/sigpipeGuard.h>
 #include <vector>
 #include <string>
 #include <boost/algorithm/string.hpp>
@@ -47,12 +47,12 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/manageSockets.h>
+#include <clientserver/socketIO.h>
 #include <clientserver/sessionCancel.h>
 #include <client/udaClient.h>
 #include <client/udaClientHostList.h>
 #include <logging/logging.h>
 
-#include "updateSelectParms.h"
 #include "getEnvironment.h"
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
@@ -107,6 +107,15 @@ void forgetConnectionAfterFork()
     get_scope_active.store(false);
 }
 
+int isOpenSocket(int socket)
+{
+    if (socket < 0) {
+        return 0;
+    }
+    int id = getSocketRecordId(&client_socketlist, socket);
+    return id >= 0 && client_socketlist.sockets[id].status == 1;
+}
+
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
               int* user_timeout)
 {
@@ -148,15 +157,18 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     // Client manages connections through the Socket id and specifies which running server to connect to
 
     if (environment->server_change_socket) {
-        int newsocketId = environment->server_socket >= 0
-                          ? getSocketRecordId(&client_socketlist, environment->server_socket) : -1;
-        if (newsocketId < 0 || client_socketlist.sockets[newsocketId].status != 1) {
+        if (!isOpenSocket(environment->server_socket)) {
             err = NO_SOCKET_CONNECTION;
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "The User Specified Socket Connection does not exist");
+            // Forget the bad request, so it cannot fail every later call
+            environment->server_change_socket = 0;
+            environment->server_socket = client_socket;
             return err;
         }
 
         // replace with previous timer settings and XDR handles
+
+        int newsocketId = getSocketRecordId(&client_socketlist, environment->server_socket);
 
         *tv_server_start = client_socketlist.sockets[newsocketId].tv_server_start;
         *user_timeout = client_socketlist.sockets[newsocketId].user_timeout;
@@ -615,6 +627,10 @@ void closeConnection(ClosedownType type)
 {
     // Stop cancelConnection() using a descriptor before it can be closed and reused.
     canceller.retract();
+    // The environment must not keep naming a socket that is closed. A pending switch to another open
+    // connection (server_socket differs from the one being closed) is left alone.
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const bool forget_environment_socket = type == ClosedownType::CLOSE_ALL || environment->server_socket == client_socket;
     if (client_socket >= 0 && type != ClosedownType::CLOSE_ALL) {
         closeClientSocket(&client_socketlist, client_socket);
     } else {
@@ -622,83 +638,50 @@ void closeConnection(ClosedownType type)
     }
 
     client_socket = -1;
+    if (forget_environment_socket) {
+        environment->server_socket = -1;
+    }
     canceller.reset();
 }
 
 int clientWriteout(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 {
-#ifndef _WIN32
-    void (* OldSIGPIPEHandler)(int);
-#endif
+    // A write to a peer that has gone returns EPIPE rather than raising SIGPIPE, which would end the application with
+    // status 141. The guard keeps the signal from being delivered for this write only (see sigpipeGuard.h): the
+    // application's SIGPIPE handling is never changed, and other threads are unaffected.
     int rc = 0;
-    size_t BytesSent = 0;
+    int write_errno = 0;
+    {
+        uda::authentication::SigpipeGuard sigpipe_guard;
 
-    fd_set wfds;
-    struct timeval tv = {};
+        // Write all of it (continuing after a short write, and when interrupted as happens if called from IDL)
 
-    udaUpdateSelectParms(client_socket, &wfds, &tv);
+        errno = 0;
+        rc = udaWriteAll(client_socket, buf, count);
+        write_errno = errno;
+    }
 
-    errno = 0;
-
-    while (select(client_socket + 1, nullptr, &wfds, nullptr, &tv) <= 0) {
-
-        if (errno == ECONNRESET || errno == ENETUNREACH || errno == ECONNREFUSED) {
-            if (errno == ECONNRESET) {
+    if (rc < 0) {
+        switch (write_errno) {
+            case ECONNRESET:
+            case EPIPE:
                 UDA_LOG(UDA_LOG_DEBUG, "ECONNRESET error!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, -2,
                              "ECONNRESET: The server program has crashed or closed the socket unexpectedly");
                 return -2;
-            } else {
-                if (errno == ENETUNREACH) {
-                    UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
-                    return -3;
-                } else {
-                    UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
-                    return -4;
-                }
-            }
+            case ENETUNREACH:
+                UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
+                return -3;
+            case ECONNREFUSED:
+                UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
+                return -4;
+            default:
+                addIdamError(UDA_SYSTEM_ERROR_TYPE, __func__, write_errno, "");
+                return -1;
         }
-
-        udaUpdateSelectParms(client_socket, &wfds, &tv);
     }
-
-    /* UNIX version
-
-     Ignore the SIG_PIPE signal.  Standard behaviour terminates
-     the application with an error code of 141.  When the signal
-     is ignored, write calls (when there is no server process to
-     communicate with) will return with errno set to EPIPE
-    */
-
-#ifndef _WIN32
-    if ((OldSIGPIPEHandler = signal(SIGPIPE, SIG_IGN)) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to ignore SIG_PIPE");
-        return -1;
-    }
-#endif
-
-    // Write to socket, checking for EINTR, as happens if called from IDL
-
-    while (BytesSent < (unsigned int)count) {
-#ifndef _WIN32
-        while (((rc = (int)write(client_socket, buf, count)) == -1) && (errno == EINTR)) {}
-#else
-        while (((rc = send(client_socket, buf , count, 0)) == SOCKET_ERROR) && (errno == EINTR)) {}
-#endif
-        BytesSent += rc;
-        buf += rc;
-    }
-
-// Restore the original SIGPIPE handler set by the application
-
-#ifndef _WIN32
-    if (signal(SIGPIPE, OldSIGPIPEHandler) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to restore SIG_PIPE handler");
-        return -1;
-    }
-#endif
 
     return rc;
 }
@@ -706,20 +689,10 @@ int clientWriteout(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 int clientReadin(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 {
     int rc;
-    fd_set rfds;
-    struct timeval tv = {};
-
-    int maxloop = 0;
 
     errno = 0;
 
-    /* Wait till it is possible to read from socket */
-
-    udaUpdateSelectParms(client_socket, &rfds, &tv);
-
-    while ((select(client_socket + 1, &rfds, nullptr, nullptr, &tv) <= 0) && maxloop++ < MAXLOOP) {
-        udaUpdateSelectParms(client_socket, &rfds, &tv);        // Keep trying ...
-    }
+    // The socket is blocking: read() waits until the server answers or hangs up, with no polling
 
     // Read from it, checking for EINTR, as happens if called from IDL
 

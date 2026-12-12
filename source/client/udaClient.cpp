@@ -103,6 +103,7 @@ void updateClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags, unsi
     str->timeout = client_flags->user_timeout;
     str->clientFlags = client_flags->flags;
     str->altRank = client_flags->alt_rank;
+    str->compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     str->get_datadble = client_flags->get_datadble;
     str->get_dimdble = client_flags->get_dimdble;
     str->get_timedble = client_flags->get_timedble;
@@ -211,6 +212,7 @@ void copyClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags)
     str->timeout = client_flags->user_timeout;
     str->clientFlags = client_flags->flags;
     str->altRank = client_flags->alt_rank;
+    str->compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     str->get_datadble = client_flags->get_datadble;
     str->get_dimdble = client_flags->get_dimdble;
     str->get_timedble = client_flags->get_timedble;
@@ -1587,7 +1589,10 @@ void udaFreeAll()
 
 #ifndef FATCLIENT
     // Close the Socket, XDR Streams and All Files
-    closedown(ClosedownType::CLOSE_ALL, nullptr, *g_client_input, *g_client_output, &reopen_logs);
+    // The XDR stream pointers are only set once a request has been made: a client that never made one (or whose
+    // first connection attempt failed before it) has nothing to close
+    closedown(ClosedownType::CLOSE_ALL, nullptr, g_client_input != nullptr ? *g_client_input : nullptr,
+              g_client_output != nullptr ? *g_client_output : nullptr, &reopen_logs);
 #else
     closedown(ClosedownType::CLOSE_ALL, nullptr, nullptr, nullptr, &reopen_logs);
 #endif

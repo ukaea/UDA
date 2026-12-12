@@ -1,6 +1,8 @@
 #ifndef UDA_WRAPPERS_CPP_ARRAY_H
 #define UDA_WRAPPERS_CPP_ARRAY_H
 
+#include <cstring>
+#include <type_traits>
 #include <vector>
 #include <boost/any.hpp>
 #include "export.hpp"
@@ -59,8 +61,9 @@ public:
     template <typename T>
     std::vector<T> as() const
     {
-        T* data = boost::any_cast<T*>(data_);
-        return std::vector<T>(data, data + size());
+        std::vector<T> out;
+        copy_elements(out, boost::any_cast<T*>(data_), size(), std::is_trivially_copyable<T>());
+        return out;
     }
 
     const std::vector<std::size_t> shape() const;
@@ -81,6 +84,24 @@ public:
 
 private:
     friend class uda::Client;
+
+    // The data may come from packed structure members that are not aligned for T, so trivially copyable
+    // elements are copied as bytes rather than read through a typed pointer. Other types, such as
+    // std::string, must be copied element by element.
+    template <typename T>
+    static void copy_elements(std::vector<T>& out, const T* data, std::size_t count, std::true_type)
+    {
+        out.resize(count);
+        if (count > 0) {
+            memcpy(static_cast<void*>(out.data()), static_cast<const void*>(data), count * sizeof(T));
+        }
+    }
+
+    template <typename T>
+    static void copy_elements(std::vector<T>& out, const T* data, std::size_t count, std::false_type)
+    {
+        out.assign(data, data + count);
+    }
 
     explicit Array() noexcept
             : Data(true)

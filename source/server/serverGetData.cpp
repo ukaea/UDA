@@ -1,4 +1,5 @@
 #include "serverGetData.h"
+#include "pluginInterface.h"
 
 #include <cerrno>
 #if defined(__GNUC__)
@@ -16,10 +17,12 @@
 
 #include "applyXML.h"
 #include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
 #include "getServerEnvironment.h"
 #include "makeServerRequestBlock.h"
 #include "serverPlugin.h"
 #include "serverSubsetData.h"
+#include "serverParseServerSide.h"
 
 #ifndef FATCLIENT
 #  include "pluginStreamRedirect.hpp"
@@ -1077,6 +1080,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
+        udaInitHostPluginInterface(&idam_plugin_interface);
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;
@@ -1092,7 +1096,6 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
         idam_plugin_interface.pluginList = pluginlist;
         idam_plugin_interface.userdefinedtypelist = userdefinedtypelist;
         idam_plugin_interface.logmalloclist = logmalloclist;
-        idam_plugin_interface.error_stack.nerrors = 0;
         const AUTH_PAYLOAD auth_payload_struct{ .auth_payload = &auth_payload };
         idam_plugin_interface.auth_payload = &auth_payload_struct;
 
@@ -1123,6 +1126,23 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 #endif
             if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL) {
 
+#ifndef FATCLIENT
+                // Redirect Output to temporary file if no file handles passed
+                uda::PluginOutputCapture capture;
+                if (const int rc = capture.status(); rc != 0) {
+                    UDA_THROW_ERROR(rc, "Error Redirecting Plugin Message Output");
+                }
+#endif
+
+                // With lazy loading (UDA_PLUGIN_LAZY_LOAD) this is the plugin's first use: load it, inside the capture so
+                // that its libraries' constructors do not write to the protocol stream
+                {
+                    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+                    if (udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(pluginlist)->plugin[id], &diag, __func__) != 0) {
+                        return 999;
+                    }
+                }
+
                 // A registered plugin whose library or entry point failed to load (e.g. blocked by Landlock) must be
                 // reported: falling through would send the client an empty data block as a success.
                 if (pluginlist->plugin[id].status != UDA_PLUGIN_OPERATIONAL ||
@@ -1135,28 +1155,8 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
                 UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
 
-                const unsigned short interface_version =
-                    udaNegotiatePluginInterfaceVersion(&pluginlist->plugin[id], UDA_PLUGIN_INTERFACE_VERSION);
-                if (interface_version == 0) {
-                    UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
-                }
-
-#ifndef FATCLIENT
-                // Redirect Output to temporary file if no file handles passed
-                uda::PluginOutputCapture capture;
-                if (const int rc = capture.status(); rc != 0) {
-                    UDA_THROW_ERROR(rc, "Error Redirecting Plugin Message Output");
-                }
-#endif
-
                 // Call the plugin
-                idam_plugin_interface.interfaceVersion = interface_version;
-                int err = pluginlist->plugin[id].idamPlugin(&idam_plugin_interface);
-                for (unsigned int i = 0; i < idam_plugin_interface.error_stack.nerrors; ++i) {
-                    auto error = &idam_plugin_interface.error_stack.idamerror[i];
-                    addIdamError(error->type, error->location, error->code, error->msg);
-                }
-                freeIdamErrorStack(&idam_plugin_interface.error_stack);
+                int err = udaInvokePlugin(&idam_plugin_interface, &pluginlist->plugin[id]);
 
 #ifndef FATCLIENT
                 // Reset Redirected Output

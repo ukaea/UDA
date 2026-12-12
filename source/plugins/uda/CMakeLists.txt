@@ -18,6 +18,7 @@ endif()
 include( plugins )
 
 uda_plugin(
+  LINK_CLIENT
   NAME UDA
   INTERFACE_VERSION 2
   ENTRY_FUNC UDAPlugin

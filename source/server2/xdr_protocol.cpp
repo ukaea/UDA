@@ -3,6 +3,7 @@
 #include "clientserver/xdrlib.h"
 #include "clientserver/protocol.h"
 #include "clientserver/errorLog.h"
+#include "clientserver/socketIO.h"
 #include "clientserver/udaErrors.h"
 #include "clientserver/udaTypes.h"
 #include "structures/struct.h"
@@ -25,15 +26,28 @@
 #endif
 
 #ifndef _WIN32
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
 #  include <sys/select.h>
+#  include <sys/socket.h>
 #else
 #  include <winsock2.h>
+#  include <ws2tcpip.h>
 #endif
 
 constexpr int MinBlockTime = 1000;
 constexpr int MaxBlockTime = 10000;
 
 int serverSocket = 0;
+
+// Best effort: an fd that is not a TCP socket is left alone; errno and the error stack are untouched.
+static void set_nodelay(int fd)
+{
+    const int saved_errno = errno;
+    int on = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    errno = saved_errno;
+}
 
 // Called by the shared TLS reader (udaServerSSL.cpp); server2 does not use it.
 void serverNoteBytesReceived() {}
@@ -106,8 +120,6 @@ int server_write(void* iohandle, char* buf, int count)
     // This routine is only called when there is something to write back to the Client
 
     int rc = 0;
-    int BytesSent = 0;
-
     fd_set wfds;        // File Descriptor Set for Writing to the Socket
     timeval tv = {};
 
@@ -128,11 +140,7 @@ int server_write(void* iohandle, char* buf, int count)
 
     // Write to socket, checking for EINTR, as happens if called from IDL
 
-    while (BytesSent < count) {
-        while (((rc = (int)write(serverSocket, buf, count)) == -1) && (errno == EINTR)) {}
-        BytesSent += rc;
-        buf += rc;
-    }
+    rc = udaWriteAll(serverSocket, buf, count);    // continues after a short write
 
     return rc;
 }
@@ -157,6 +165,8 @@ void uda::XdrProtocol::create_streams()
 {
     server_output_.x_ops = nullptr;
     server_input_.x_ops = nullptr;
+    // Replies are several small writes; without NODELAY Nagle holds them for the client's delayed ACK.
+    set_nodelay(serverSocket);
 
 #if defined(SSLAUTHENTICATION)
     if (getUdaServerSSLDisabled()) {

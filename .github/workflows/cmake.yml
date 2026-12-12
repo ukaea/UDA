@@ -24,6 +24,8 @@ concurrency:
 jobs:
   build:
     strategy:
+      # one flaky job (e.g. a network failure) must not cancel the others
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         ssl: [ON, OFF]
@@ -39,6 +41,10 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    env:
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+
     defaults:
       run:
         shell: bash
@@ -48,12 +54,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-
-      - uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
       - name: Install linux dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -113,21 +113,35 @@ jobs:
           ninja
           capnp
 
+      # vcpkg's built-in "files" binary cache (the x-gha backend has been removed from vcpkg).
+      # Prebuilt packages are stored in VCPKG_CACHE_DIR, which is persisted with actions/cache.
+      # The key changes with this workflow (which holds the package list); restore-keys then
+      # restore the previous cache so that only the changed packages are rebuilt.
+      - name: Create vcpkg binary cache directory
+        if: matrix.os == 'windows-latest'
+        run: mkdir -p "$VCPKG_CACHE_DIR"
+
       - name: Cache windows packages
         if: matrix.os == 'windows-latest'
-        id: cache-vcpkg
-        uses: actions/cache@v6
-        env:
-          cache-name: cache-vcpkg-packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
-          path: C:/vcpkg
-          # The package list lives in this workflow, so a change to it refreshes the cache.
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('.github/workflows/cmake.yml') }}
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          restore-keys: |
+            vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-
+            vcpkg-files-x64-mingw-static-
+
+      # Anything in the cache dir newer than this marker was built by this run.
+      - name: Mark vcpkg cache restore point
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: touch "$RUNNER_TEMP/vcpkg-cache-marker"
 
       - name: Install windows dependencies
         if: matrix.os == 'windows-latest'
         run: >
-          vcpkg install --triplet x64-mingw-static --binarysource="clear;x-gha,readwrite"
+          vcpkg install --triplet x64-mingw-static
           libxml2
           capnproto
           boost-program-options
@@ -140,6 +154,25 @@ jobs:
           liblzma
           curl[openssl]
           zlib
+
+      - name: Check for new vcpkg packages
+        id: vcpkg-changed
+        if: always() && matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          if [ -n "$(find "$VCPKG_CACHE_DIR" -type f -newer "$RUNNER_TEMP/vcpkg-cache-marker" | head -n 1)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Cache keys are immutable, so each run saves under a unique key (restore-keys find the
+      # newest). Save only if this run built something, and even when the job failed, so
+      # packages built before a failure (e.g. a download 504) are kept for the rerun.
+      - name: Save vcpkg packages
+        if: always() && matrix.os == 'windows-latest' && steps.vcpkg-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
 
       - name: Configure CMake (linux, macos)
         if: matrix.os != 'windows-latest'
@@ -209,6 +242,10 @@ jobs:
           ctest --test-dir build/test/landlock --output-on-failure --no-tests=error
           source /opt/intel/oneapi/setvars.sh
           ctest --test-dir build-intel/test/landlock --output-on-failure --no-tests=error
+
+      - name: Test plugin link guard
+        if: matrix.os != 'windows-latest'
+        run: ctest --test-dir build/test -R plugin_link_guard --output-on-failure --no-tests=error
 
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
@@ -288,11 +325,12 @@ jobs:
           pip3 install wheel Cython "numpy<2" six &&
           pip3 install ${{github.workspace}}/python_installer
 
-      - name: Test pyuda import
+      - name: Test installed pyuda
         if: matrix.os == 'ubuntu-latest'
         run: >
           source ${{github.workspace}}/venv/bin/activate &&
-          python3 -c 'import pyuda; client=pyuda.Client()'
+          python3 -c 'import pyuda; client=pyuda.Client()' &&
+          python3 -m unittest discover -s source/wrappers/matlab/tests -p 'test_*.py'
 
       # Unit tests run on both ssl=ON and ssl=OFF. The authentication suites are only
       # configured when ENABLE_OIDC_AUTH is on, which only happens on the ssl=ON job, so
@@ -307,6 +345,11 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: ctest --test-dir build/test -R SessionCancel --output-on-failure
 
+      # plugin_test_legacytest checks that legacy (deprecated-API) plugins called by other plugins report their errors
+      # and log to the server. UDA_TEST_SERVER_LOG_DIR is the server's log directory, read from the installed config.
+      # NB: on Linux these cases do not distinguish fixed from reverted code (symbol interposition makes the legacy
+      # library's state shared); they discriminate on macOS and Windows. Here they guard against regressions that
+      # break the plugins outright.
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >
@@ -319,7 +362,35 @@ jobs:
           export UDA_HOST=localhost &&
           export UDA_PORT=56565 &&
           ./build/test/plugins/plugin_test_testplugin &&
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest &&
           uda_cli --help && uda_cli --request "help::help()"
+
+      # A library that writes to stdout while it loads, loaded at first use by a server that has the client's socket as
+      # its stdout (inetd style, via inetd_shim.py): the output must be captured. The systemd server below cannot show
+      # this, as udaserver.sh sends its stdout to a log file.
+      - name: Run lazy plugin loading constructor-output test
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest --test-dir build/test -R LazyCtorOutput --output-on-failure
+
+      # The same plugin suites with lazy plugin loading (UDA_PLUGIN_LAZY_LOAD=1): the server opens each plugin library at
+      # its first use. The server sources udaserver.cfg for every connection, so the setting applies to the next request.
+      - name: Run plugin system tests with lazy plugin loading
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
+        run: |
+          # Put the configuration back as it was when the step ends, so that the steps after it run eager
+          cp /usr/local/etc/udaserver.cfg "$RUNNER_TEMP/udaserver.cfg.orig"
+          trap 'cp "$RUNNER_TEMP/udaserver.cfg.orig" /usr/local/etc/udaserver.cfg' EXIT
+          echo "export UDA_PLUGIN_LAZY_LOAD=1" >> /usr/local/etc/udaserver.cfg
+          echo "export UDA_LOG_LEVEL=INFO" >> /usr/local/etc/udaserver.cfg
+          export UDA_HOST=localhost
+          export UDA_PORT=56565
+          LOGDIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG')
+          ./build/test/plugins/plugin_test_help
+          ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$LOGDIR ./build/test/plugins/plugin_test_legacytest
+          # The suites pass whether or not the switch is honoured, so require the server's own record of a first-use
+          # load: it is only written by a plugin that was registered at start and opened when first called
+          grep -rq "loaded at its first use" "$LOGDIR" || { echo "no first-use plugin load in the server log: UDA_PLUGIN_LAZY_LOAD was not honoured"; exit 1; }
 
       # NB: this was previously gated on ubuntu-22.04, which is not in the matrix, so the
       # step never ran. The matrix uses ubuntu-latest.
@@ -347,6 +418,7 @@ jobs:
           set -e
           export UDA_CLIENT_SSL_AUTHENTICATE=ON
           ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest
 
       # The OIDC end-to-end suite: a disposable Keycloak, real tokens, a real UDA server.
       # It is the only thing that checks UDA against an actual identity provider rather
