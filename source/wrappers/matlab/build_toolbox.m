@@ -22,12 +22,14 @@ function artifact = build_toolbox(output_dir, version)
   options.ToolboxName = "UDA MATLAB Wrapper";
   options.ToolboxVersion = version;
   options.MinimumMatlabRelease = "R2023a";
-  options.ToolboxMatlabPath = {'.'};
   files = [dir(fullfile(source, "+matpyuda", "*.m")); ...
     dir(fullfile(source, "+matpyuda", "private", "*.m"))];
   guide = fullfile(source, "doc", "GettingStarted.m");
   licence = fullfile(source, "LICENCE.txt");
   options.ToolboxFiles = [string(fullfile({files.folder}, {files.name})), guide, licence];
+  % The setter checks each path entry against ToolboxFiles, so set it after
+  % them and as an absolute path: source is the parent of +matpyuda.
+  options.ToolboxMatlabPath = string(source);
   options.ToolboxGettingStartedGuide = guide;
   artifact = fullfile(output_dir, "matpyuda-" + version + ".mltbx");
   options.OutputFile = artifact;
