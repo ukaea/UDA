@@ -15,8 +15,13 @@ import math
 from progress.bar import Bar
 from collections import namedtuple
 from collections.abc import Iterable
+import os
+import queue
 import socket
+import subprocess
 import sys
+import threading
+import time
 try:
     from enum import Enum
 except ImportError:
@@ -27,6 +32,9 @@ from warnings import warn
 # The outcome of one request of get_batch(errors="collect"): exactly one of data and error is not None.
 # The request's metadata, if the get_meta property is set, is data.meta.
 BatchItem = namedtuple("BatchItem", "data error")
+
+# Client.test_connection: the longest to wait for the helper interpreter to start and import pyuda
+_TEST_CONNECTION_START_TIMEOUT = 60
 
 
 class ClientMeta(type):
@@ -292,10 +300,73 @@ class Client(with_metaclass(ClientMeta, object)):
 
     @classmethod
     def test_connection(cls, timeout=1):
+        """Check that the configured server answers a UDA request (``help::help()``) within ``timeout`` seconds.
+
+        The request is made by a fresh Python interpreter, so this neither uses nor changes the native client of the
+        calling process and is safe before or after forking. The time it takes to start that interpreter and import
+        pyuda is not counted against ``timeout`` (starting is limited separately to 60 seconds); ``timeout`` covers
+        connecting to the server and its reply, which includes TLS and authentication if the server needs them.
+        Returns True if the server answered and False if the request failed (protocol or authentication failure, a
+        server without the HELP plugin). Raises TimeoutError if there was no reply in time. The native client keeps
+        retrying a refused connection for several seconds, so a server that is down normally shows as a TimeoutError
+        here: use test_tcp_connection() for a quick reachability check.
+        """
+        script = (
+            "import sys\n"
+            "import cpyuda, pyuda\n"
+            "pyuda.Client.server = sys.argv[1]\n"
+            "pyuda.Client.port = int(sys.argv[2])\n"
+            "print('ready', flush=True)\n"
+            "try:\n"
+            "    print('answer', bool(cpyuda.get_data('help::help()', '').is_string()), flush=True)\n"
+            "except BaseException:\n"
+            "    print('answer', False, flush=True)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", script, str(cls.server), str(cls.port)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, env=dict(os.environ))
+        lines = queue.Queue()
+
+        def pump():
+            for line in proc.stdout:
+                lines.put(line.strip())
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+
+        def wait_for(expected, limit):
+            deadline = time.monotonic() + limit
+            while True:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if line is None:
+                    return None
+                if line.startswith(expected):
+                    return line
+
+        try:
+            try:
+                if wait_for("ready", _TEST_CONNECTION_START_TIMEOUT) is None:
+                    return False        # the interpreter or pyuda import failed
+            except queue.Empty:
+                raise TimeoutError("Connection test could not start a Python interpreter in %d seconds"
+                                   % _TEST_CONNECTION_START_TIMEOUT) from None
+            try:
+                answer = wait_for("answer", timeout)
+            except queue.Empty:
+                raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+            return answer == "answer True"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    @classmethod
+    def test_tcp_connection(cls, timeout=1):
         """Check that the configured server accepts TCP connections within ``timeout`` seconds.
 
         This only tests that the server is reachable: it does not exercise the UDA protocol, TLS or
-        authentication. Returns False if the connection fails and raises TimeoutError if it times out.
+        authentication, and it does not use the native client. Returns False if the connection fails and raises
+        TimeoutError if it times out. See also test_connection().
         """
         try:
             with socket.create_connection((cls.server, cls.port), timeout=timeout):
