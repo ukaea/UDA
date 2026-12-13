@@ -1,6 +1,8 @@
 #include "client.hpp"
 
 #include <complex>
+#include <limits>
+#include <memory>
 #include <iterator>
 #include <boost/format.hpp>
 
@@ -169,21 +171,32 @@ bool uda::Client::interruptCancel()
     return udaGetInterruptCancel() == 1;
 }
 
-[[noreturn]] void generate_exception()
+static std::vector<std::string> error_backtrace()
 {
     UDA_ERROR_STACK* errorstack = getUdaServerErrorStack();
     std::vector<std::string> backtrace;
-    int code = errorstack->nerrors > 0 ? errorstack->idamerror[0].code : 0;
-    std::string msg = errorstack->nerrors > 0 ? errorstack->idamerror[0].msg : "";
-
     backtrace.reserve(errorstack->nerrors);
     for (unsigned int i = 0; i < errorstack->nerrors; ++i) {
         backtrace.push_back(std::string("[") + errorstack->idamerror[i].location + "]: " + errorstack->idamerror[i].msg);
     }
+    return backtrace;
+}
+
+static bool is_protocol_error(int code)
+{
+    return (code > 0 && code < 25) || (code > 60 && code < 66);
+}
+
+[[noreturn]] void generate_exception()
+{
+    UDA_ERROR_STACK* errorstack = getUdaServerErrorStack();
+    int code = errorstack->nerrors > 0 ? errorstack->idamerror[0].code : 0;
+    std::string msg = errorstack->nerrors > 0 ? errorstack->idamerror[0].msg : "";
+    std::vector<std::string> backtrace = error_backtrace();
 
     if (code == UDA_REQUEST_CANCELLED) {
         throw uda::CancelledException(msg, backtrace);
-    } else if ((code > 0 && code < 25) || (code > 60 && code < 66)) {
+    } else if (is_protocol_error(code)) {
         throw uda::ProtocolException(msg, backtrace);
     } else {
         throw uda::ServerException(msg, backtrace);
@@ -241,6 +254,90 @@ uda::ResultList uda::Client::get_batch(const std::vector<std::pair<std::string, 
     }
 
     return ResultList(indices, *this);
+}
+
+std::vector<uda::BatchItem> uda::Client::get_batch(const std::vector<std::string>& signals, const std::string& source,
+                                                   BatchErrorPolicy policy)
+{
+    std::vector<std::pair<std::string, std::string>> requests;
+    requests.reserve(signals.size());
+    for (const auto& signal : signals) {
+        requests.emplace_back(signal, source);
+    }
+    return get_batch(requests, policy);
+}
+
+std::vector<uda::BatchItem> uda::Client::get_batch(const std::vector<std::pair<std::string, std::string>>& requests,
+                                                   BatchErrorPolicy policy)
+{
+    if (requests.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw InvalidUseException("Too many batch requests");
+    }
+    if (policy != BatchErrorPolicy::Raise && policy != BatchErrorPolicy::Collect) {
+        throw InvalidUseException("Invalid batch error policy");
+    }
+
+    std::vector<const char*> signals;
+    std::vector<const char*> sources;
+    signals.reserve(requests.size());
+    sources.reserve(requests.size());
+    for (const auto& request : requests) {
+        signals.push_back(request.first.c_str());
+        sources.push_back(request.second.c_str());
+    }
+
+    // Frees what the call returned unless it is handed over to the client
+    struct Items {
+        std::vector<UDA_BATCH_ITEM> items;
+        ~Items()
+        {
+            for (const auto& item : items) {
+                if (item.handle >= 0) {
+                    udaFree(item.handle);
+                }
+            }
+        }
+    } batch{std::vector<UDA_BATCH_ITEM>(requests.size())};
+
+    const auto make_error = [&requests](const UDA_BATCH_ERROR& error) {
+        const auto index = static_cast<size_t>(error.index);
+        return BatchError{index, requests[index].first, requests[index].second, error.code, error.message};
+    };
+
+    UDA_BATCH_ERROR failure{};
+    const int rc = idamGetBatchAPIEx(signals.data(), sources.data(), static_cast<int>(requests.size()),
+                                     policy == BatchErrorPolicy::Collect ? UDA_BATCH_COLLECT : UDA_BATCH_RAISE,
+                                     batch.items.data(), &failure);
+    if (rc != 0) {
+        if (failure.index >= 0 && failure.code != UDA_REQUEST_CANCELLED) {
+            // Thrown as the type get() would have thrown for this error, with the request added
+            if (is_protocol_error(failure.code)) {
+                throw BatchProtocolException(make_error(failure), error_backtrace());
+            }
+            throw BatchServerException(make_error(failure), error_backtrace());
+        }
+        generate_exception();
+    }
+
+    std::vector<BatchItem> outcomes;
+    std::vector<std::unique_ptr<Result>> received;
+    outcomes.reserve(requests.size());
+    received.reserve(requests.size());
+    results_.reserve(results_.size() + requests.size());
+    for (auto& item : batch.items) {
+        if (item.handle < 0) {
+            outcomes.push_back({nullptr, make_error(item.error)});
+            continue;
+        }
+        std::unique_ptr<Result> result(new Result(item.handle));
+        item.handle = -1;
+        outcomes.push_back({result.get(), std::nullopt});
+        received.push_back(std::move(result));
+    }
+    for (auto& result : received) {
+        results_.push_back(result.release());
+    }
+    return outcomes;
 }
 
 uda::ResultList::ResultList(std::unordered_map<int, size_t> indices, Client& client)

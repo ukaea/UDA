@@ -24,6 +24,7 @@
 #include "protocol.h"
 
 #include <cstdlib>
+#include <utility>
 
 #include <logging/logging.h>
 #include <clientserver/udaTypes.h>
@@ -45,6 +46,52 @@
 
 static int handle_request_block(XDR* xdrs, int direction, const void* str, int protocolVersion);
 static int handle_data_block(XDR* xdrs, int direction, const void* str, int protocolVersion);
+int sendBatchFailureIndex(XDR* xdrs, int index)
+{
+    return xdr_int(xdrs, &index) ? 0 : UDA_PROTOCOL_ERROR_7;
+}
+
+int sendBatchMetadataSlot(XDR* xdrs, bool present, const MetadataBlock* metadata, LOGMALLOCLIST* logmalloclist,
+                          USERDEFINEDTYPELIST* userdefinedtypelist, int protocol_version,
+                          LOGSTRUCTLIST* log_struct_list, int malloc_source)
+{
+    bool_t flag = present ? TRUE : FALSE;
+    if (!xdr_bool(xdrs, &flag)) {
+        UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_8, "Error sending metadata presence");
+    }
+    if (!present) {
+        return 0;
+    }
+    // The XDR encoders take mutable pointers for both directions
+    const std::pair<int, const void*> records[] = {
+        {UDA_PROTOCOL_DATA_SYSTEM, &metadata->data_system},   {UDA_PROTOCOL_SYSTEM_CONFIG, &metadata->system_config},
+        {UDA_PROTOCOL_DATA_SOURCE, &metadata->data_source},   {UDA_PROTOCOL_SIGNAL, &metadata->signal_rec},
+        {UDA_PROTOCOL_SIGNAL_DESC, &metadata->signal_desc},
+    };
+    for (const auto& [protocol_id, record] : records) {
+        int err = protocol2(xdrs, protocol_id, XDR_SEND, nullptr, logmalloclist, userdefinedtypelist,
+                            const_cast<void*>(record), protocol_version, log_struct_list, 0, malloc_source);
+        if (err != 0) {
+            UDA_THROW_ERROR(err, "Error sending the metadata of a batch result");
+        }
+    }
+    return 0;
+}
+
+int sendBatchMetadata(XDR* xdrs, const DataBlockList* blocks, const MetadataBlock* metadata,
+                      LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist, int protocol_version,
+                      LOGSTRUCTLIST* log_struct_list, int malloc_source)
+{
+    for (int i = 0; i < blocks->count; ++i) {
+        int err = sendBatchMetadataSlot(xdrs, blocks->data[i].errcode == 0, &metadata[i], logmalloclist,
+                                        userdefinedtypelist, protocol_version, log_struct_list, malloc_source);
+        if (err != 0) {
+            return err;
+        }
+    }
+    return 0;
+}
+
 static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int protocolVersion);
 static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMALLOCLIST* logmalloclist,
                                      USERDEFINEDTYPELIST* userdefinedtypelist, const void* str, int protocolVersion,
@@ -914,6 +961,36 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
     }
 
     return err;
+}
+
+// Receive a data block list whose length the client already knows (the batch reply layout): unlike the generic
+// receive it rejects a count other than the one expected, and releases what it allocated on failure.
+int receiveDataBlockList(XDR* xdrs, DATA_BLOCK_LIST* blocks, int protocol_version, int expected_count)
+{
+    initDataBlockList(blocks);
+    DATA_BLOCK_LIST header{};
+    if (!xdr_data_block_list(xdrs, &header, protocol_version) || header.count < 0 ||
+        (expected_count >= 0 && header.count != expected_count)) {
+        return UDA_PROTOCOL_ERROR_1;
+    }
+    const int count = header.count;
+    if (count == 0) {
+        return 0;
+    }
+    blocks->data = static_cast<DATA_BLOCK*>(calloc(count, sizeof(DATA_BLOCK)));
+    if (blocks->data == nullptr) {
+        return ERROR_ALLOCATING_HEAP;
+    }
+    for (int i = 0; i < count; ++i) {
+        DATA_BLOCK* block = &blocks->data[i];
+        initDataBlock(block);
+        ++blocks->count;
+        if (handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version) != 0) {
+            freeDataBlockList(blocks);
+            return UDA_PROTOCOL_ERROR_2;
+        }
+    }
+    return 0;
 }
 
 static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int protocolVersion)

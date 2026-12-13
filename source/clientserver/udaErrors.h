@@ -9,6 +9,8 @@
 #define ARCHIVE_NAME_TOO_LONG       18002
 #define DEVICE_NAME_TOO_LONG        18003
 #define NO_SERVER_SPECIFIED         18004
+#define UDA_BATCH_UNSUPPORTED       18006
+#define UDA_INVALID_BATCH_ARGUMENT  18007
 
 //-------------------------------------------------------
 // Fatal Server Errors

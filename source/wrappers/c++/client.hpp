@@ -6,6 +6,7 @@
 #include <exception>
 #include <unordered_map>
 #include <cstdint>
+#include <optional>
 
 #include "export.hpp"
 
@@ -103,6 +104,47 @@ public:
     {}
 };
 
+// A request of a batch: what failed and why. `index` is the position of the request in the batch.
+struct BatchError {
+    size_t index;
+    std::string signal;
+    std::string source;
+    int code;
+    std::string message;
+};
+
+// Mixed into the exception that get_batch throws for a failed request of the batch, so that a handler written for
+// ServerException or ProtocolException still catches it and one that wants the request can ask for it.
+class UDA_CXX_API BatchErrorInfo {
+public:
+    explicit BatchErrorInfo(BatchError error) : error_(std::move(error)) {}
+    virtual ~BatchErrorInfo() = default;
+    const BatchError& error() const { return error_; }
+
+private:
+    BatchError error_;
+};
+
+class UDA_CXX_API BatchServerException : public ServerException, public BatchErrorInfo {
+public:
+    BatchServerException(BatchError error, std::vector<std::string> backtrace)
+        : ServerException(error.message, std::move(backtrace)), BatchErrorInfo(error)
+    {}
+};
+
+class UDA_CXX_API BatchProtocolException : public ProtocolException, public BatchErrorInfo {
+public:
+    BatchProtocolException(BatchError error, std::vector<std::string> backtrace)
+        : ProtocolException(error.message, std::move(backtrace)), BatchErrorInfo(error)
+    {}
+};
+
+// What a batch does when a request of it fails. The policy applies to the one call.
+enum class BatchErrorPolicy {
+    Raise,   // The call throws for the first failed request, as get_batch without a policy does, but says which
+    Collect  // The call returns an outcome for every request. Needs protocol version 11 or later.
+};
+
 enum Property
 {
     PROP_DATADBLE,
@@ -135,6 +177,12 @@ enum ErrorCodes
 class Result;
 class Signal;
 class Client;
+
+// The outcome of one request of a batch with a policy: a result, owned by the client like one from get(), or an error
+struct BatchItem {
+    const Result* result = nullptr;
+    std::optional<BatchError> error;
+};
 
 class UDA_CXX_API ResultList {
 public:
@@ -179,6 +227,15 @@ public:
 
     uda::ResultList get_batch(const std::vector<std::string>& signals, const std::string& source);
     uda::ResultList get_batch(const std::vector<std::pair<std::string, std::string>>& requests);
+
+    // Outcomes in request order. With Collect a failed request has its error and no result; the call throws only for
+    // a failure of the call as a whole (a cancelled request, a lost connection, or UDA_BATCH_UNSUPPORTED from a
+    // peer older than protocol version 11). With Raise the call throws BatchServerException or
+    // BatchProtocolException, derived from the exceptions get() throws, for a failed request.
+    std::vector<BatchItem> get_batch(const std::vector<std::string>& signals, const std::string& source,
+                                     BatchErrorPolicy policy);
+    std::vector<BatchItem> get_batch(const std::vector<std::pair<std::string, std::string>>& requests,
+                                     BatchErrorPolicy policy);
 
     int getFileID(int handle);
 

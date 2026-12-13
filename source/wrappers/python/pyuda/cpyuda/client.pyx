@@ -233,7 +233,7 @@ def get_data(signal, source, cancellable=False):
     return Result(Handle(handle))
 
 
-def get_data_batch(signals, sources, cancellable=False):
+def _get_data_batch_legacy(signals, sources, cancellable=False):
     """
     :param cancellable: see get_data(); cancel() aborts the whole batch.
     """
@@ -272,6 +272,86 @@ def get_data_batch(signals, sources, cancellable=False):
         free(signals_array)
         free(sources_array)
         free(handles)
+
+
+def get_data_batch(signals, sources, collect=None, cancellable=False):
+    """
+    Get several signals in one request.
+
+    :param collect: None (default): the original all-or-nothing batch, with the original reply layout and exceptions,
+        which works with any server. False (raise): all or nothing; a failed request raises BatchServerError or BatchClientError,
+        derived from ServerException and ClientException. True (collect): the list holds, for each request, a Result
+        or, for a failed one, the exception that raise would have raised (not raised). Collecting needs protocol
+        version 11 or later on both sides. The choice applies to this call only.
+    :param cancellable: see get_data(); cancel() aborts the whole batch, whichever the policy.
+    :return: a list with an item per request, in order
+    """
+    if collect is None:
+        return _get_data_batch_legacy(signals, sources, cancellable)
+    check_client_pid()
+    assert len(signals) == len(sources)
+    cdef int count = len(signals)
+    cdef int rc
+    cdef int i
+    if count == 0:
+        return []
+    cdef uda.UDA_BATCH_ERROR_POLICY policy = uda.UDA_BATCH_COLLECT if collect else uda.UDA_BATCH_RAISE
+    cdef uda.UDA_BATCH_ERROR failure
+    cdef const char** signals_array = <const char**>malloc(count * sizeof(char*))
+    cdef const char** sources_array = <const char**>malloc(count * sizeof(char*))
+    cdef uda.UDA_BATCH_ITEM* items = <uda.UDA_BATCH_ITEM*>malloc(count * sizeof(uda.UDA_BATCH_ITEM))
+    cdef bint have_handles = False
+    signal_bytes = []
+    source_bytes = []
+    try:
+        if signals_array == NULL or sources_array == NULL or items == NULL:
+            raise MemoryError()
+        for i, signal in enumerate(signals):
+            bytes = signal.encode()
+            signal_bytes.append(bytes)
+            signals_array[i] = bytes
+        for i, source in enumerate(sources):
+            bytes = source.encode()
+            source_bytes.append(bytes)
+            sources_array[i] = bytes
+        uda.udaSetThreadInterruptCancel(_interrupt_setting())
+        if cancellable:
+            with nogil:
+                rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+        else:
+            rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+        uda.udaSetThreadInterruptCancel(-1)
+        if rc != 0:
+            if failure.index >= 0 and failure.code != uda.UDA_REQUEST_CANCELLED:
+                raise _batch_error(failure.index, signals[failure.index], sources[failure.index], failure.code,
+                                   failure.message)
+            # A failure of the whole call is described as for any other request
+            _raise_request_error(rc)
+        have_handles = True
+        results = []
+        for i in range(count):
+            if items[i].handle >= 0:
+                handle = Handle(items[i].handle)
+                items[i].handle = -1  # now owned by the Handle
+                results.append(Result(handle))
+            else:
+                results.append(_batch_error(i, signals[i], sources[i], items[i].error.code, items[i].error.message))
+        return results
+    finally:
+        if have_handles:
+            for i in range(count):
+                if items[i].handle >= 0:
+                    uda.udaFree(items[i].handle)  # an exception above left it unclaimed
+        free(signals_array)
+        free(sources_array)
+        free(items)
+
+
+cdef _batch_error(int index, signal, source, int code, const char* message):
+    text = message.decode(errors="replace")
+    if code < 0:
+        return BatchClientError(index, signal, source, code, text)
+    return BatchServerError(index, signal, source, code, text)
 
 
 cdef put_nothing(const char* instruction):

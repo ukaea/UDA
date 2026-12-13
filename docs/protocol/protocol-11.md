@@ -61,11 +61,47 @@ Bits 0-9 (values 1-512): see `udaDefines.h`. Bits 13-31 are free.
 | Bit | Value | Name |
 |-----|-------|------|
 | 10 | 1024 | `CLIENTFLAG_AUTHENTICATE` (v11; gates the auth block) |
-| 11 | 2048 | `CLIENTFLAG_BATCH_REPLY` (v11, reserved for get-batch) |
-| 12 | 4096 | `CLIENTFLAG_BATCH_COLLECT` (v11, reserved for get-batch) |
+| 11 | 2048 | `CLIENTFLAG_BATCH_REPLY` (v11; extended get-batch reply layout) |
+| 12 | 4096 | `CLIENTFLAG_BATCH_COLLECT` (v11; with BATCH_REPLY, per-request errors instead of fail-fast) |
 
 `CLIENTFLAG_FULLRESET` (-1) is a local reset mask, never a wire value. Overlap is rejected at
 compile time (`static_assert` in `xdrlib.cpp`). Private flags are unchanged in v11.
+
+## Get-batch reply layout
+
+A batch is one request block with `num_requests` = N, one server block, and a data block list.
+`environment->protocol_version` is the lower of the two peers' versions.
+
+**Legacy layout** (negotiated version < 11, or the client did not set `CLIENTFLAG_BATCH_REPLY`; `idamGetBatchAPI` and the wrappers' calls without a policy never do): unchanged
+from 2.9. Any error on the server fails the whole reply with the first error of the stack. With
+`get_meta` one set of metadata follows the server block (the client replicates the last request's
+for every handle). Nothing about a legacy exchange differs between 2.9 and 2.10.
+
+**Extended layout** (both peers at 11 or later and `CLIENTFLAG_BATCH_REPLY` set; the server's
+reply layout is decided by the flags in the client block it received):
+
+| Reply | Contents |
+|-------|----------|
+| Error | server block (error stack as usual), `int failed_index`, end of record |
+| Success | server block, data block list, if `get_meta` then per block a `bool_t` present flag and, when present, the 5 metadata records, end of record, then the hierarchical data of the blocks with `errcode == 0` |
+
+* The data block list has exactly one block per request, in request order. In fail-fast mode (no
+  `CLIENTFLAG_BATCH_COLLECT`) every block has `errcode == 0`: the first failing request fails the
+  reply and `failed_index` is its index, or -1 if the error cannot be attributed to a request.
+* With `CLIENTFLAG_BATCH_COLLECT` a failing request does not stop the batch. Its block has
+  `errcode != 0`, `error_msg`, `data_n == 0` and `opaque_type == UDA_OPAQUE_TYPE_UNKNOWN`; the reply
+  is a success reply even if every block failed. `failed_index` is always -1 in an error reply.
+  An invalid compressed-dimension model on one item fails only that item, with error 44 (`UNCOMPRESS_INVALID_MODEL`) or 45 (`UNCOMPRESS_UNKNOWN_METHOD`); a memory-allocation failure while expanding dimensions remains a connection-level error.
+* The metadata present flag is `errcode == 0` for the block, so each request carries its own
+  metadata, not the last request's.
+* The receiver validates the block count against `num_requests` before allocating.
+
+**Older peers.** A client that must not send the flags to an old server never sets them: both flags
+are cleared from the client block unless the negotiated version is 11 or later. A collect request, or
+metadata for more than one request, against an older server cannot be expressed in the legacy layout,
+so the client does not send it and fails with `UDA_BATCH_UNSUPPORTED` (18006), leaving the
+connection usable. An older client never sets the flags, and a v11 server then replies in the legacy
+layout. A cancel (`UDA_REQUEST_CANCELLED`) is a whole-call failure in every layout.
 
 ## Dimension compression models (`DIMS::method`)
 

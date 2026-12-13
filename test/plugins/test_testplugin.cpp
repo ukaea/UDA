@@ -1,11 +1,294 @@
 #define CATCH_CONFIG_MAIN
 #include "catch.hpp"
 
+#include <cstdlib>
+
 #include <c++/UDA.hpp>
-#include <serialisation/capnp_serialisation.h>
 #include <client/accAPI.h>
 #include <client/udaGetAPI.h>
 #include <clientserver/udaErrors.h>
+#include <serialisation/capnp_serialisation.h>
+
+namespace {
+// A compressed dimension whose model is inconsistent (testplugin): the server cannot send it
+const char* const BADDIM = "TESTPLUGIN::baddimtest()";            // UNCOMPRESS_INVALID_MODEL (44)
+const char* const BADDIM_METHOD = "TESTPLUGIN::baddimmethodtest()"; // UNCOMPRESS_UNKNOWN_METHOD (45)
+
+struct ResetDimProcessing {
+    ~ResetDimProcessing()
+    {
+        uda::Client::setProperty(uda::PROP_DIMDBLE, false);
+        uda::Client::setProperty(uda::PROP_TIMEDBLE, false);
+        uda::Client::setProperty(uda::PROP_SCALAR, false);
+    }
+};
+} // namespace
+
+#ifndef FATCLIENT
+// Batch requests with an error policy (needs the network client and a server of protocol version 11 or later)
+
+namespace {
+
+const char* const GOOD = "TESTPLUGIN::test0()";
+const char* const BAD = "HELP::nosuch()";
+// Fails with a bare error code and no message on the server's error stack
+const char* const BARE = "TESTPLUGIN::unknown_batch_function()";
+
+struct ResetMetadata {
+    explicit ResetMetadata(bool on) { uda::Client::setProperty(uda::PROP_META, on); }
+    ~ResetMetadata() { uda::Client::setProperty(uda::PROP_META, false); }
+};
+
+} // namespace
+
+TEST_CASE( "Collected batch: successes and failures in input order, with each request's own metadata", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    ResetMetadata metadata(true);
+
+    const std::vector<std::pair<std::string, std::string>> requests{
+        {GOOD, "1001"}, {BAD, ""}, {"TESTPLUGIN::test12()", ""}, {GOOD, "1001"}, {GOOD, "1002"}, {"TESTPLUGIN::emptytest()", ""},
+    };
+    const auto expected_first = client.get(requests[0].first, requests[0].second).meta();
+    const auto expected_third = client.get(requests[2].first, requests[2].second).meta();
+    REQUIRE( expected_first.at("signal_name") != expected_third.at("signal_name") );
+
+    const auto batch = client.get_batch(requests, uda::BatchErrorPolicy::Collect);
+    REQUIRE( batch.size() == requests.size() );
+    REQUIRE( batch[0].result != nullptr );
+    CHECK( batch[0].result->meta() == expected_first );
+    REQUIRE( batch[1].error );
+    CHECK( batch[1].result == nullptr );
+    CHECK( batch[1].error->index == 1 );
+    CHECK( batch[1].error->signal == requests[1].first );
+    CHECK( batch[1].error->source == requests[1].second );
+    CHECK( batch[1].error->code != 0 );
+    CHECK( !batch[1].error->message.empty() );
+    REQUIRE( batch[2].result != nullptr );
+    CHECK( batch[2].result->isTree() );
+    CHECK( batch[2].result->meta() == expected_third );
+    REQUIRE( batch[3].result != nullptr );
+    CHECK( batch[3].result != batch[0].result );
+    CHECK( batch[3].result->meta() == expected_first );
+    REQUIRE( batch[4].result != nullptr );
+    CHECK( batch[4].result->meta().at("exp_number") == "1002" );
+    REQUIRE( batch[5].result != nullptr );
+    CHECK( batch[5].result->size() == 0 );
+
+    // Raise mode gives each result its own metadata too
+    const auto strict = client.get_batch({requests[0], requests[2]}, uda::BatchErrorPolicy::Raise);
+    REQUIRE( strict.size() == 2 );
+    CHECK( strict[0].result->meta() == expected_first );
+    CHECK( strict[1].result->meta() == expected_third );
+}
+
+TEST_CASE( "Batch without a policy keeps the original reply: the metadata of the last request for every result", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    ResetMetadata metadata(true);
+
+    const auto first = client.get("TESTPLUGIN::test12()", "").meta();
+    const auto last = client.get(GOOD, "").meta();
+    REQUIRE( first.at("signal_name") != last.at("signal_name") );
+
+    // The original layout sends one set of metadata, which the client gives to every result; the extended layout,
+    // which only the policy overloads ask for, gives each its own. Both being right means the default asks for neither.
+    const auto results = client.get_batch({"TESTPLUGIN::test12()", GOOD}, "");
+    REQUIRE( results.handles().size() == 2 );
+    for (int handle : results.handles()) {
+        CHECK( results.at(handle).meta() == last );
+    }
+
+    const auto each = client.get_batch({"TESTPLUGIN::test12()", GOOD}, "", uda::BatchErrorPolicy::Raise);
+    CHECK( each[0].result->meta() == first );
+    CHECK( each[1].result->meta() == last );
+}
+
+TEST_CASE( "Collected batch: every request failing is a complete reply, and the policy is per call", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    const auto all_failed = client.get_batch({BAD, BAD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( all_failed.size() == 2 );
+    for (size_t i = 0; i < all_failed.size(); ++i) {
+        REQUIRE( all_failed[i].error );
+        CHECK( all_failed[i].error->index == i );
+        CHECK( all_failed[i].result == nullptr );
+    }
+
+    // Collect left nothing behind: the next batch, with no policy, fails as a whole as it always has
+    CHECK_THROWS_AS( client.get_batch({GOOD, BAD}, ""), uda::ServerException );
+    CHECK( client.get_batch({GOOD, GOOD}, "").handles().size() == 2 );
+
+    // A plugin that fails without saying why is still reported, as that request
+    const auto bare = client.get_batch({GOOD, BARE, GOOD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( bare.size() == 3 );
+    CHECK( bare[0].result != nullptr );
+    REQUIRE( bare[1].error );
+    CHECK( !bare[1].error->message.empty() );
+    CHECK( bare[2].result != nullptr );
+
+    // A request that cannot even be built fails that request only
+    const auto mixed = client.get_batch({GOOD, std::string(11000, 'x'), GOOD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( mixed.size() == 3 );
+    REQUIRE( mixed[0].result != nullptr );
+    REQUIRE( mixed[1].error );
+    CHECK( mixed[1].error->index == 1 );
+    REQUIRE( mixed[2].result != nullptr );
+    CHECK( client.get(GOOD, "").errorCode() == 0 );
+}
+
+TEST_CASE( "Collected batch: a request whose dimension model is invalid fails alone", "[plugins][TESTPLUGIN][batch][dims]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    const auto batch = client.get_batch({GOOD, BADDIM, "TESTPLUGIN::array1dtest()", BADDIM_METHOD, GOOD}, "",
+                                        uda::BatchErrorPolicy::Collect);
+    REQUIRE( batch.size() == 5 );
+    CHECK( batch[0].result != nullptr );
+    REQUIRE( batch[1].error );
+    CHECK( batch[1].result == nullptr );
+    CHECK( batch[1].error->index == 1 );
+    CHECK( batch[1].error->code == 44 );
+    CHECK( !batch[1].error->message.empty() );
+    REQUIRE( batch[2].result != nullptr ); // a valid compressed dimension in the same reply is unaffected
+    CHECK( batch[2].result->errorCode() == 0 );
+    const auto dim = batch[2].result->dim(0, uda::Result::DataType::DATA);
+    REQUIRE( dim.size() == 100 );
+    CHECK( dim.at<int>(0) == 0 );
+    CHECK( dim.at<int>(99) == 99 );
+    REQUIRE( batch[3].error );
+    CHECK( batch[3].error->code == 45 );
+    REQUIRE( batch[4].result != nullptr );
+
+    // Nothing was left on the connection's error state, and a request repeated (not served from the cache) fails again
+    CHECK( client.get(GOOD, "").errorCode() == 0 );
+    const auto again = client.get_batch({BADDIM, GOOD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( again.size() == 2 );
+    REQUIRE( again[0].error );
+    CHECK( again[0].error->code == 44 );
+    CHECK( again[1].result != nullptr );
+}
+
+TEST_CASE( "Collected batch: invalid dimension models around a valid request, with metadata", "[plugins][TESTPLUGIN][batch][dims]" )
+{
+#include "setup.inc"
+
+    ResetMetadata meta( true );
+    uda::Client client;
+    const auto batch = client.get_batch({BADDIM, GOOD, BADDIM}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( batch.size() == 3 );
+    REQUIRE( batch[0].error );
+    REQUIRE( batch[1].result != nullptr );
+    CHECK( !batch[1].result->meta().empty() );
+    REQUIRE( batch[2].error );
+    CHECK( batch[2].error->index == 2 );
+}
+
+TEST_CASE( "Collected batch: an invalid dimension model with server-side dimension casting", "[plugins][TESTPLUGIN][batch][dims]" )
+{
+#include "setup.inc"
+
+    ResetDimProcessing reset;
+    uda::Client client;
+    for (auto property : {uda::PROP_DIMDBLE, uda::PROP_TIMEDBLE}) {
+        uda::Client::setProperty(uda::PROP_DIMDBLE, false);
+        uda::Client::setProperty(uda::PROP_TIMEDBLE, false);
+        uda::Client::setProperty(property, true);
+
+        const auto batch = client.get_batch({"TESTPLUGIN::array1dtest()", BADDIM, GOOD}, "", uda::BatchErrorPolicy::Collect);
+        REQUIRE( batch.size() == 3 );
+        REQUIRE( batch[0].result != nullptr );
+        const auto dim = batch[0].result->dim(0, uda::Result::DataType::DATA);
+        REQUIRE( dim.size() == 100 );
+        const bool as_double = dim.type() == typeid(double); // the element type depends on the cast
+        CHECK( (as_double ? dim.at<double>(0) : dim.at<int>(0)) == Approx(0.0) );
+        CHECK( (as_double ? dim.at<double>(99) : dim.at<int>(99)) == Approx(99.0) );
+        REQUIRE( batch[1].error );
+        CHECK( batch[1].error->code == 44 );
+        CHECK( batch[2].result != nullptr );
+        CHECK( client.get(GOOD, "").errorCode() == 0 ); // and the connection is still usable
+    }
+}
+
+TEST_CASE( "Strict batch and single requests with an invalid dimension model", "[plugins][TESTPLUGIN][batch][dims]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    try {
+        client.get_batch({GOOD, BADDIM, GOOD}, "", uda::BatchErrorPolicy::Raise);
+        FAIL( "The strict batch should have thrown" );
+    } catch (const uda::BatchServerException& error) {
+        CHECK( error.error().index == 1 );
+        CHECK( error.error().code == 44 );
+    }
+    CHECK_THROWS_AS( client.get_batch({GOOD, BADDIM}, ""), uda::UDAException ); // no policy: all or nothing
+    CHECK_THROWS_AS( client.get(BADDIM, ""), uda::ServerException );          // unchanged for a single request
+    CHECK( client.get(GOOD, "").errorCode() == 0 );
+}
+
+TEST_CASE( "Strict batch: the failed request is identified, as the exception type get() would throw, and the connection is usable",
+           "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+    for (size_t index = 0; index < 3; ++index) {
+        std::vector<std::string> signals(3, GOOD);
+        signals[index] = BAD;
+        SECTION( "failed request " + std::to_string(index) ) {
+            try {
+                client.get_batch(signals, "", uda::BatchErrorPolicy::Raise);
+                FAIL("The strict batch should have thrown");
+            } catch (const uda::BatchServerException& error) {
+                CHECK( error.error().index == index );
+                CHECK( error.error().signal == BAD );
+                CHECK( error.error().code != 0 );
+                // Still what a handler written before batch policies catches
+                const uda::ServerException& as_server = error;
+                CHECK( std::string(as_server.what()).size() > 0 );
+            }
+            // The strict error leaves the connection usable: no reconnect is needed for the next request
+            CHECK( client.get(GOOD, "").errorCode() == 0 );
+            CHECK( client.get_batch({GOOD, GOOD}, "", uda::BatchErrorPolicy::Collect).size() == 2 );
+        }
+    }
+    // Without a policy the batch is as it always was, and fails as a whole
+    CHECK_THROWS_AS( client.get_batch({GOOD, BAD, GOOD}, ""), uda::UDAException );
+    CHECK( client.get(GOOD, "").errorCode() == 0 );
+}
+#endif
+
+#ifdef FATCLIENT
+// The fat client has no server to ask for the extended batch reply: the policy functions say so, and the original
+// all-or-nothing batch still works.
+TEST_CASE( "Fat client: batch error policies are unsupported, the original batch works", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    const char* signals[] = {"TESTPLUGIN::test0()", "TESTPLUGIN::test0()"};
+    const char* sources[] = {"", ""};
+    for (auto policy : {UDA_BATCH_RAISE, UDA_BATCH_COLLECT}) {
+        UDA_BATCH_ITEM items[2];
+        UDA_BATCH_ERROR failure;
+        CHECK( idamGetBatchAPIEx(signals, sources, 2, policy, items, &failure) == -UDA_BATCH_UNSUPPORTED );
+        CHECK( std::abs(failure.code) == UDA_BATCH_UNSUPPORTED );
+        CHECK( items[0].handle == -1 );
+        CHECK( items[1].handle == -1 );
+    }
+    int handles[2] = {-1, -1};
+    REQUIRE( idamGetBatchAPI(signals, sources, 2, handles) == 0 );
+    udaFree(handles[0]);
+    udaFree(handles[1]);
+}
+#endif
 
 TEST_CASE( "Test help function", "[plugins][TESTPLUGIN]" )
 {
@@ -1707,19 +1990,6 @@ TEST_CASE( "Run scalartest - return a simple scalar value", "[plugins][TESTPLUGI
 }
 
 namespace {
-// A compressed dimension whose model is inconsistent (testplugin): the server cannot send it
-const char* const BADDIM = "TESTPLUGIN::baddimtest()";            // UNCOMPRESS_INVALID_MODEL (44)
-const char* const BADDIM_METHOD = "TESTPLUGIN::baddimmethodtest()"; // UNCOMPRESS_UNKNOWN_METHOD (45)
-
-struct ResetDimProcessing {
-    ~ResetDimProcessing()
-    {
-        uda::Client::setProperty(uda::PROP_DIMDBLE, false);
-        uda::Client::setProperty(uda::PROP_TIMEDBLE, false);
-        uda::Client::setProperty(uda::PROP_SCALAR, false);
-    }
-};
-
 // The error code the server gave the request (idamGetAPI returns it negated as the handle)
 int error_code_of(const char* request)
 {

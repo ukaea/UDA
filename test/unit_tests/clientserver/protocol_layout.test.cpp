@@ -99,6 +99,37 @@ TEST_CASE("client flag bit map is fixed for protocol 11", "[protocol_layout]")
     CHECK(CLIENTFLAG_BATCH_COLLECT == 4096u);
 }
 
+TEST_CASE("get-batch flags: distinct single bits clear of every other client flag, and carried by the client block", "[protocol_layout]")
+{
+    const unsigned all[] = {CLIENTFLAG_ALTDATA, CLIENTFLAG_XDRFILE, CLIENTFLAG_CACHE, CLIENTFLAG_CLOSEDOWN,
+                            CLIENTFLAG_REUSELASTHANDLE, CLIENTFLAG_FREEREUSELASTHANDLE, CLIENTFLAG_FILECACHE,
+                            CLIENTFLAG_DB_ONLY, CLIENTFLAG_IDLE_TIMEOUT, CLIENTFLAG_AUTHENTICATE,
+                            CLIENTFLAG_BATCH_REPLY, CLIENTFLAG_BATCH_COLLECT};
+    unsigned seen = 0;
+    for (unsigned flag : all) {
+        CAPTURE(flag);
+        CHECK((flag & (flag - 1)) == 0);
+        CHECK((seen & flag) == 0);
+        seen |= flag;
+    }
+
+    // Both flags survive the wire together and alone, at the protocol version that defines them
+    for (unsigned flags : {CLIENTFLAG_BATCH_REPLY, CLIENTFLAG_BATCH_REPLY | CLIENTFLAG_BATCH_COLLECT}) {
+        CAPTURE(flags);
+        Pipe pipe;
+        CLIENT_BLOCK in = make_client(V11, flags);
+        send_client(pipe, in, V11);
+        XDR x;
+        make_stream(&x, &pipe, XDR_DECODE);
+        CLIENT_BLOCK out;
+        initClientBlock(&out, V11, "");
+        REQUIRE(xdrrec_skiprecord(&x));
+        REQUIRE(xdr_client(&x, &out, V11));
+        CHECK(out.clientFlags == flags);
+        xdr_destroy(&x);
+    }
+}
+
 TEST_CASE("client block round-trips at v10 and v11", "[protocol_layout]")
 {
     for (int v : {V10, V11}) {

@@ -2,6 +2,7 @@
 #define UDA_CLIENT_UDAGETAPI_H
 
 #include <clientserver/export.h>
+#include <clientserver/udaDefines.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,6 +13,8 @@ extern "C" {
 #  define idamGetBatchAPI idamGetBatchAPIFat
 #  define idamGetAPIWithHost idamGetAPIWithHostFat
 #  define idamGetBatchAPIWithHost idamGetBatchAPIWithHostFat
+#  define idamGetBatchAPIEx idamGetBatchAPIExFat
+#  define idamGetBatchAPIExWithHost idamGetBatchAPIExWithHostFat
 #endif
 
 /**
@@ -68,6 +71,50 @@ LIBRARY_API int idamGetAPI(const char *data_object, const char *data_source);
 LIBRARY_API int idamGetBatchAPI(const char** uda_signals, const char** sources, int count, int* handles);
 LIBRARY_API int idamGetAPIWithHost(const char *data_object, const char *data_source, const char *host, int port);
 LIBRARY_API int idamGetBatchAPIWithHost(const char** uda_signals, const char** sources, int count, int* handles, const char* host, int port);
+
+/**
+ * Batch requests with an error policy.
+ *
+ * idamGetBatchAPI keeps its original behaviour. The functions below add what it cannot report: which request failed
+ * and why, and, with UDA_BATCH_COLLECT, the results of the requests that succeeded when others failed.
+ *
+ * `items` must have `count` elements; on return they are in input order. An item has a handle (free it with udaFree)
+ * or, if UDA_BATCH_COLLECT and the request failed, handle -1 and its error. The policy is per call; it is not a client
+ * property and nothing is left set afterwards.
+ *
+ * Returns 0 for a complete reply (with UDA_BATCH_COLLECT, even if every request failed). Otherwise a negative error
+ * code, every item has handle -1 and `failure` (optional) describes the error: `failure->index` is the request it is
+ * attributed to, or -1 if it belongs to the whole call (a cancelled request, a lost connection, or a server that cannot
+ * say). With UDA_BATCH_RAISE any failed request fails the call, as for idamGetBatchAPI, now with its index.
+ *
+ * Both a cancelled call (UDA_REQUEST_CANCELLED) and the other whole-call failures are reported identically for both
+ * policies and are never turned into per-item errors.
+ *
+ * UDA_BATCH_COLLECT, and metadata (the get_meta property) for more than one request, need both client and server to
+ * use protocol version 11 or later; otherwise the call fails with -UDA_BATCH_UNSUPPORTED and nothing is sent.
+ * Where the peers are older, UDA_BATCH_RAISE behaves as idamGetBatchAPI.
+ */
+typedef enum UdaBatchErrorPolicy {
+    UDA_BATCH_RAISE = 0,
+    UDA_BATCH_COLLECT = 1
+} UDA_BATCH_ERROR_POLICY;
+
+typedef struct UdaBatchError {
+    int index;                 // Input index of the request; -1 for an error of the whole call
+    int code;
+    char message[STRING_LENGTH];
+} UDA_BATCH_ERROR;
+
+typedef struct UdaBatchItem {
+    int handle;                // -1 for a failed request
+    UDA_BATCH_ERROR error;     // Meaningful when handle is -1
+} UDA_BATCH_ITEM;
+
+LIBRARY_API int idamGetBatchAPIEx(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
+                                  UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure);
+LIBRARY_API int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int count,
+                                          UDA_BATCH_ERROR_POLICY policy, UDA_BATCH_ITEM* items,
+                                          UDA_BATCH_ERROR* failure, const char* host, int port);
 
 #ifdef __cplusplus
 }

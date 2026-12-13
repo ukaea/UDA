@@ -76,6 +76,9 @@ public:
     const std::map<std::string, std::string>& meta()
     { return meta_; }
 
+    const std::map<std::string, std::string>& meta() const
+    { return meta_; }
+
     const std::vector<size_t> shape() const;
 
     Dim dim(dim_type ndim, DataType data_type) const;

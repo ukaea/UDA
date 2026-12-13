@@ -141,6 +141,15 @@ typedef struct SignalDesc {
     int signal_map_id;
 } SIGNAL_DESC;
 
+// The database metadata of one request, as sent to the client (once for a request, once per request for a batch)
+typedef struct MetadataBlock {
+    DATA_SOURCE data_source;
+    SIGNAL signal_rec;
+    SIGNAL_DESC signal_desc;
+    SYSTEM_CONFIG system_config;
+    DATA_SYSTEM data_system;
+} METADATA_BLOCK;
+
 typedef struct Dims {
     int data_type;                  // Type of data
     int error_type;                 // Type of error data

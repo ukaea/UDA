@@ -16,6 +16,7 @@ This page aims to detail specific changes to the UDA client API, as well as desc
 | 2.7.0 | Some accidental breaking api changes are introduced, including some name changes from idam to uda, and the introduction of a new `client_flags` argument to some functions |
 | 2.7.6 | A legacy mapping header is introduced which reintroduces the syntax that was lost in 2.7.0, while keeping the option to use new updated names (such as udaFree instead of idamFree) |
 | 2.10.0 | Server authentication (unreleased before 2.10): bearer tokens without an `exp` claim are now refused (error 704). Deployments that issue exp-less tokens must set `UDA_SERVER_OIDC_ALLOW_NO_EXP=1` (or `allow_no_exp = true` per provider) |
+| 2.10.0 | Batch error policies: `idamGetBatchAPIEx` (C), `uda::Client::get_batch(..., BatchErrorPolicy)` (C++) and `Client.get_batch(..., errors=)` (Python) report which request of a batch failed and, with the opt-in collect policy, return the results of the requests that succeeded. `idamGetBatchAPI` and the policy-less `get_batch` are unchanged apart from the notes below |
 | (next release, protocol version 11) | Dimension compression becomes lossless, and a new client option, `noDimCompression` (`NO_DIM_COMPRESSION` in Python, `PROP_NO_DIM_COMPRESSION` in C++), switches it off. `udaResetProperties()` resets this option too. See [Dimension compression](client_usage.html#dimension-compression). No existing functions change |
 | (planned) 3.0.0 | Removal of all references to legacy "idam" name in all api functions. Imposing consistent naming convention in all API functions. Legacy API mapping header to be updated to permit continued use of old names for a more forgiving deprecation of old syntax |
 
@@ -166,3 +167,41 @@ LIBRARY_API inline void freeIdamThread()
     udaFreeThread();
 }
 ```
+
+
+## Batch requests and error policies (2.10)
+
+Nothing changes unless you ask. `idamGetBatchAPI`, `uda::Client::get_batch(signals, sources)` and
+`pyuda.Client.get_batch(signals, sources)` fail as a whole when any request fails, with the same exception
+type as before (a client-side failure is a `ClientException`, a server-side one a `ServerException`).
+
+The default is the original batch in every language: the original reply layout and exceptions, with any server. What is new is opt-in and per call (there is no sticky client property):
+
+| API | Raise (opt-in, all or nothing, says which request failed) | Collect (opt-in) |
+|-----|--------------------------------|------------------|
+| C | `idamGetBatchAPIEx(..., UDA_BATCH_RAISE, items, &failure)` | `UDA_BATCH_COLLECT` |
+| C++ | `get_batch(..., BatchErrorPolicy::Raise)` throws `BatchServerException` / `BatchProtocolException` | `BatchErrorPolicy::Collect` returns a `BatchItem` per request (`result` or `error`) |
+| Python | `get_batch(..., errors="raise")` raises `BatchServerError` / `BatchClientError` | `errors="collect"` returns `BatchItem(data, error)` per request; the request's metadata is `data.meta` |
+
+The batch exceptions derive from the exception `get()` would have thrown for that failure, so existing
+handlers still catch them, and add `index`, `signal`, `source` and `code`. A cancel (`udaCancelAPI`,
+`Client.cancel()`) fails the whole call with `UDA_REQUEST_CANCELLED` / `CancelledException` under either
+policy and is never reported as the error of a request. The new C++ overloads take the policy as the last
+argument; the existing overloads are untouched.
+
+Collect, and metadata (`get_meta`) for more than one request with a policy, need protocol version 11 on both
+client and server. Against an older server they fail with `UDA_BATCH_UNSUPPORTED` (18006) without sending the
+request and leave the connection usable; the raise policy without `get_meta` keeps working in the legacy layout, and
+a call without a policy (which is the original batch) keeps working with `get_meta` too. `UDA_INVALID_BATCH_ARGUMENT`
+(18007) reports a bad argument.
+
+Differences from the legacy behaviour that remain. `idamGetBatchAPI` and the policy-less wrappers keep the
+legacy wire layout and results; the only change to them is the first bullet.
+
+* They now reject a null `handles` array or a negative count instead of leaving the result undefined.
+* Only the calls that take a policy (including raise) use the extended reply layout when both peers are at protocol 11:
+  with `get_meta` each request's handle carries that request's own metadata, where the legacy layout gave every
+  handle the metadata of the last request, and a failed request is reported with its index. Against an older peer
+  they use the legacy layout, with the metadata behaviour of old.
+* The fat client has no server to ask: the policy calls (`idamGetBatchAPIEx`) return `UDA_BATCH_UNSUPPORTED` for both
+  policies; use `idamGetBatchAPI`.

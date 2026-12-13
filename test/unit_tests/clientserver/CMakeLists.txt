@@ -25,6 +25,16 @@ target_include_directories( test_client_properties PRIVATE ${CMAKE_SOURCE_DIR}/s
 target_link_libraries( test_client_properties PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestClientProperties COMMAND test_client_properties )
 
+add_executable( test_batch_reply batch_reply.test.cpp )
+target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_batch_reply PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestBatchReply COMMAND test_batch_reply )
+
+# The installed client headers must stay includable from C (the java and idl wrappers are C): compile-only check
+add_library( test_c_headers OBJECT c_headers.c )
+target_include_directories( test_c_headers PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver ${CMAKE_BINARY_DIR}/source )
+target_link_libraries( test_c_headers PRIVATE client-static )
+
 # A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling
 add_executable( test_sigpipe_write sigpipe_write.test.cpp )
 target_include_directories( test_sigpipe_write PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

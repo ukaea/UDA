@@ -1,4 +1,7 @@
 #include "udaClient.h"
+#ifndef FATCLIENT
+#  include "detail/batchReply.h"
+#endif
 
 #include <cstdlib>
 #include <string>
@@ -272,6 +275,22 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
 }
 #endif
 
+#ifndef FATCLIENT
+static void freeMeta(DATA_BLOCK& block)
+{
+    free(block.data_system);
+    free(block.system_config);
+    free(block.data_source);
+    free(block.signal_rec);
+    free(block.signal_desc);
+    block.data_system = nullptr;
+    block.system_config = nullptr;
+    block.data_source = nullptr;
+    block.signal_rec = nullptr;
+    block.signal_desc = nullptr;
+}
+#endif
+
 static int allocMeta(DATA_SYSTEM** data_system, SYSTEM_CONFIG** system_config, DATA_SOURCE** data_source,
                      SIGNAL** signal_rec, SIGNAL_DESC** signal_desc)
 {
@@ -341,6 +360,124 @@ fetchMeta(XDR* client_input, DATA_SYSTEM* data_system, SYSTEM_CONFIG* system_con
     return err;
 }
 
+#ifndef FATCLIENT
+// The metadata slot of one result of a batch reply: whether there is any (a failed request has none), then the records
+static int fetchBatchMetadata(XDR* input, DATA_BLOCK& block, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
+                              int malloc_source, int version)
+{
+    bool_t present = FALSE;
+    if (!xdr_bool(input, &present) || (present != (block.errcode == 0))) {
+        UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_8, "Invalid batch metadata slot");
+    }
+    if (!present) {
+        return 0;
+    }
+
+    int err = allocMeta(&block.data_system, &block.system_config, &block.data_source, &block.signal_rec,
+                        &block.signal_desc);
+    if (err != 0) {
+        return err;
+    }
+    return fetchMeta(input, block.data_system, block.system_config, block.data_source, block.signal_rec,
+                     block.signal_desc, log_struct_list, private_flags, malloc_source, version);
+}
+
+// The request an error reply of a batch is attributed to, or -1. An index that is unreadable or invalid is a
+// protocol violation by the server: it is logged and the server's own error stands, unattributed. If the index is
+// num_requests the stream is out of step (the data block count was read in its place), so *desynchronised is set and
+// the caller must not keep the connection.
+int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desynchronised)
+{
+    if (desynchronised != nullptr) {
+        *desynchronised = false;
+    }
+    int index = -1;
+    if (!xdr_int(input, &index)) {
+        UDA_LOG(UDA_LOG_WARN, "Protocol violation: batch error reply without a failure index\n");
+        if (desynchronised != nullptr) {
+            *desynchronised = true;
+        }
+        return -1;
+    }
+    if (index < -1 || index >= num_requests || (collect && index != -1)) {
+        UDA_LOG(UDA_LOG_WARN, "Protocol violation: invalid batch failure index %d (%d requests, %s)\n", index,
+                num_requests, collect ? "collect, which never attributes a failure" : "raise");
+        if (desynchronised != nullptr) {
+            *desynchronised = index == num_requests;
+        }
+        return -1;
+    }
+    return index;
+}
+
+// Reads the reply to a request sent with CLIENTFLAG_BATCH_REPLY (docs/protocol/protocol-11.md): the data block
+// list, one block per request in request order, then, if metadata was requested, one slot per block, then the
+// hierarchical data of the blocks that succeeded. A block with errcode != 0 is a failed request and carries no data;
+// only a collecting reply may contain one, and its handle holds the error code and message. On success `handles` holds
+// one handle per request. On failure every handle issued here has been released.
+int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool collect, bool get_meta,
+                               CLIENT_FLAGS* client_flags, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
+                               int malloc_source, int version, std::vector<int>& handles)
+{
+    DATA_BLOCK_LIST received{};
+    int err = receiveDataBlockList(input, &received, version, request_block->num_requests);
+    if (err != 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error (Failure Receiving Data Block)");
+        return err;
+    }
+
+    for (int i = 0; i < received.count && err == 0; ++i) {
+        DATA_BLOCK& block = received.data[i];
+        if (block.errcode != 0 && (!collect || block.data_n != 0 || block.opaque_type != UDA_OPAQUE_TYPE_UNKNOWN)) {
+            err = UDA_PROTOCOL_ERROR_2;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid batch error block");
+        } else if (get_meta) {
+            err = fetchBatchMetadata(input, block, log_struct_list, private_flags, malloc_source, version);
+        }
+    }
+
+    for (int i = 0; i < received.count && err == 0; ++i) {
+        DATA_BLOCK& block = received.data[i];
+        int handle;
+        try {
+            handle = udaGetNewDataHandleWithoutReuse(); // A batch must not recycle the handles of its own items
+        } catch (const std::bad_alloc&) {
+            handle = ERROR_ALLOCATING_DATA_BOCK_HEAP;
+        }
+        if (handle < 0) {
+            err = handle;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Unable to allocate result handle");
+            break;
+        }
+        handles[i] = handle;
+        DATA_BLOCK* data_block = getIdamDataBlock(handle);
+        copyDataBlock(data_block, &block);
+        data_block->handle = handle;
+        initDataBlock(&block); // Ownership, including that of the metadata, now belongs to the handle
+        copyClientBlock(&data_block->client_block, client_flags);
+        data_block->client_block.get_meta = data_block->data_source != nullptr;
+        if (data_block->errcode == 0) { // A failed request has no hierarchical data
+            err = fetchHierarchicalData(input, data_block, log_struct_list, private_flags, malloc_source, version);
+        }
+    }
+
+    for (int i = 0; i < received.count; ++i) {
+        freeMeta(received.data[i]);
+    }
+    freeDataBlockList(&received);
+
+    if (err != 0) {
+        for (int& handle : handles) {
+            if (handle >= 0) {
+                udaFree(handle);
+                handle = -1;
+            }
+        }
+    }
+    return err;
+}
+#endif
+
 CLIENT_FLAGS* udaClientFlags()
 {
     static thread_local CLIENT_FLAGS client_flags = {};
@@ -354,7 +491,13 @@ unsigned int* udaPrivateFlags()
 }
 
 
-int idamClient(REQUEST_BLOCK* request_block, int* indices)
+// How a batch call (idamClientBatch) differs from a plain request. Absent for idamClient.
+struct BatchCall {
+    bool collect = false;   // Failed requests are reported per request rather than failing the call
+    int failed_index = -1;  // Out: the request a failed call is attributed to; -1 when unknown or not attributable
+};
+
+static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* batch)
 {
     // Efficient reduced (filled) tcp packet protocol for efficiency over large RTT fat pipes
     // This client version will only be able to communicate with a version 7+ server
@@ -365,6 +508,10 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 
 #ifndef FATCLIENT
     bool allocMetaHeap = false;
+    bool extended_batch = false; // The server was asked for, and will send, the BATCH_REPLY layout
+    if (batch != nullptr) {
+        batch->failed_index = -1;
+    }
 #  ifndef SECURITYENABLED
     static int startupStates;
 #  endif // !SECURITYENABLED
@@ -910,6 +1057,31 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         //-------------------------------------------------------------------------
         // Send the Client Block
 
+#ifndef FATCLIENT
+        // The batch bits are per call: never inherited from the client's properties (or UDA_FLAGS) and not left
+        // behind for the next request.
+        client_block.clientFlags &= ~(CLIENTFLAG_BATCH_REPLY | CLIENTFLAG_BATCH_COLLECT);
+        if (batch != nullptr) {
+            // Peers older than protocol 11 do not understand the flags and reply in the legacy layout, which
+            // has no room for per-request errors or per-request metadata.
+            extended_batch = environment->protocol_version >= 11;
+            if (extended_batch) {
+                client_block.clientFlags |= CLIENTFLAG_BATCH_REPLY;
+                if (batch->collect) {
+                    client_block.clientFlags |= CLIENTFLAG_BATCH_COLLECT;
+                }
+            } else if (batch->collect || (request_block->num_requests > 1 && client_block.get_meta)) {
+                err = UDA_BATCH_UNSUPPORTED;
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
+                             batch->collect ? "Collecting batch errors requires UDA protocol version 11 or newer"
+                                            : "Metadata for each request of a batch requires UDA protocol version 11 "
+                                              "or newer");
+                serverside = 1; // Nothing has been sent: the connection is still ready for a request
+                break;
+            }
+        }
+#endif
+
         int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK;      // Send Client Block
 
         if ((err = protocol2(client_output, protocol_id, XDR_SEND, nullptr, g_log_malloc_list, g_user_defined_type_list,
@@ -996,6 +1168,20 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
             err = server_block.idamerrorstack.idamerror[0].code;      // Problem on the Server Side!
             UDA_LOG(UDA_LOG_DEBUG, "Server Block passed Server Error State %d\n", err);
             serverside = 1;        // Most Server Side errors are benign so don't close the server
+            if (extended_batch) {
+                // The BATCH_REPLY error reply carries the request the error is attributed to
+                bool desynchronised = false;
+                batch->failed_index = readBatchFailureIndex(client_input, request_block->num_requests, batch->collect,
+                                                           &desynchronised);
+                if (desynchronised) {
+                    // The stream cannot be trusted: close the connection rather than keep it. The exit path closes only
+                    // for err != 0 && !serverside, and the server's error is a code the server sent, so make sure of it.
+                    serverside = 0;
+                    if (err == 0) {
+                        err = UDA_PROTOCOL_ERROR_2;
+                    }
+                }
+            }
             break;
         }
 
@@ -1008,7 +1194,11 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         allocMetaHeap = false;
 #endif // <===== End of Client Server Only Code
 
+#ifndef FATCLIENT
+        if (client_block.get_meta && !extended_batch) { // BATCH_REPLY carries the metadata with each result
+#else
         if (client_block.get_meta) {
+#endif
             if ((err = allocMeta(&data_system, &system_config, &data_source, &signal_rec, &signal_desc)) != 0) {
                 break;
             }
@@ -1025,6 +1215,43 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 
         //------------------------------------------------------------------------------
         // Fetch the data Block
+
+        if (extended_batch) {
+            if ((err = receiveBatchResults(client_input, request_block, batch->collect, client_block.get_meta,
+                                           client_flags, &log_struct_list, *private_flags, malloc_source,
+                                           environment->protocol_version, data_block_indices)) != 0) {
+                break;
+            }
+
+            for (int i = 0; i < request_block->num_requests; ++i) {
+                DATA_BLOCK* data_block = getIdamDataBlock(data_block_indices[i]);
+                if (data_block->errcode == 0 && getIdamDataStatus(data_block_indices[i]) == MIN_STATUS &&
+                    !client_flags->get_bad) {
+                    // As for any request: unusable data is an error of that request, not of the call
+                    data_block->errcode = DATA_STATUS_BAD;
+                    strcpy(data_block->error_msg, "Data Status is BAD ... Data are Not Usable!");
+                }
+                if (data_block->errcode != 0) {
+                    continue;
+                }
+
+                if (client_flags->flags & CLIENTFLAG_FILECACHE) {
+                    REQUEST_BLOCK item_request{1, &request_block->requests[i]};
+                    udaFileCacheWrite(data_block, &item_request, g_log_malloc_list, g_user_defined_type_list,
+                                      environment->protocol_version, &log_struct_list, *private_flags, malloc_source);
+                }
+#  ifndef NOLIBMEMCACHED
+                if (cache != nullptr && (client_flags->flags & CLIENTFLAG_CACHE)) {
+                    cache_write(cache, &request_block->requests[i], data_block, g_log_malloc_list,
+                                g_user_defined_type_list, *environment, environment->protocol_version,
+                                client_flags->flags, &log_struct_list, *private_flags, malloc_source);
+                }
+#  endif // !NOLIBMEMCACHED
+            }
+
+            data_received = true;
+            break; // Nothing follows the results of a batch reply
+        }
 
         DATA_BLOCK_LIST recv_data_block_list;
 
@@ -1191,7 +1418,9 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
         }
 
         for (auto data_block_idx : data_block_indices) {
-            if (err == 0 && (getIdamDataStatus(data_block_idx)) == MIN_STATUS && !client_flags->get_bad) {
+            // A batch reply has marked unusable data on each request already
+            if (!extended_batch && err == 0 && (getIdamDataStatus(data_block_idx)) == MIN_STATUS &&
+                !client_flags->get_bad) {
                 // If Data are not usable, flag the client
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, DATA_STATUS_BAD, "Data Status is BAD ... Data are Not Usable!");
 
@@ -1348,6 +1577,23 @@ int idamClient(REQUEST_BLOCK* request_block, int* indices)
 }
 
 #endif      // <========================== End of FatClient Code Only
+
+int idamClient(REQUEST_BLOCK* request_block, int* indices)
+{
+    return idamClient(request_block, indices, nullptr);
+}
+
+#ifndef FATCLIENT
+int idamClientBatch(REQUEST_BLOCK* request_block, int* handles, bool collect, int* failed_index)
+{
+    BatchCall batch;
+    batch.collect = collect;
+    const int rc = idamClient(request_block, handles, &batch);
+    // A cancel belongs to the whole call, whatever had been read of the reply when it came
+    *failed_index = rc == UDA_REQUEST_CANCELLED ? -1 : batch.failed_index;
+    return rc;
+}
+#endif
 
 void udaFree(int handle)
 {

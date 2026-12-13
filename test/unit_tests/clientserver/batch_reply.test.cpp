@@ -1,0 +1,318 @@
+// The extended get-batch reply (docs/protocol/protocol-11.md), written with the server's own writers (protocol.h:
+// the data block list, sendBatchMetadataSlot) and decoded by the client, over an in-memory record stream: no server.
+// test/plugins (TESTPLUGIN [batch]) checks the real pair end to end.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <client/accAPI.h>
+#include <client/udaClient.h>
+#include <client/detail/batchReply.h>
+#include <clientserver/initStructs.h>
+#include <clientserver/protocol.h>
+#include <clientserver/udaErrors.h>
+#include <clientserver/udaTypes.h>
+#include <clientserver/xdrlib.h>
+#include <logging/logging.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int V11 = 11;
+
+struct Pipe {
+    std::vector<char> bytes;
+    size_t rd = 0;
+};
+
+int pipe_write(void* h, void* buf, int n)
+{
+    auto* p = static_cast<Pipe*>(h);
+    p->bytes.insert(p->bytes.end(), static_cast<char*>(buf), static_cast<char*>(buf) + n);
+    return n;
+}
+
+int pipe_read(void* h, void* buf, int n)
+{
+    auto* p = static_cast<Pipe*>(h);
+    size_t avail = p->bytes.size() - p->rd;
+    size_t k = avail < static_cast<size_t>(n) ? avail : static_cast<size_t>(n);
+    if (k == 0) return -1;
+    memcpy(buf, p->bytes.data() + p->rd, k);
+    p->rd += k;
+    return static_cast<int>(k);
+}
+
+void make_stream(XDR* x, Pipe* p, enum xdr_op op)
+{
+#if defined(__APPLE__) || defined(__TIRPC__)
+    xdrrec_create(x, 4096, 4096, reinterpret_cast<char*>(p), reinterpret_cast<int (*)(void*, void*, int)>(pipe_read),
+                  reinterpret_cast<int (*)(void*, void*, int)>(pipe_write));
+#else
+    xdrrec_create(x, 4096, 4096, reinterpret_cast<char*>(p), reinterpret_cast<int (*)(char*, char*, int)>(pipe_read),
+                  reinterpret_cast<int (*)(char*, char*, int)>(pipe_write));
+#endif
+    x->x_op = op;
+}
+
+struct Item {
+    int errcode = 0;      // != 0: a failed request
+    int value = 0;        // the data of a successful one
+    bool data_on_error = false; // malformed: a failed block that still carries data
+    int present = -1;     // metadata slot: -1 follows errcode == 0; 0 or 1 forces it
+};
+
+// What reportToClient writes after the server block of a successful batch reply
+void encode_reply(Pipe& pipe, std::vector<Item> items, bool get_meta, int list_count = -1)
+{
+    std::vector<int> values(items.size());
+    std::vector<DATA_BLOCK> blocks(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        initDataBlock(&blocks[i]);
+        blocks[i].errcode = items[i].errcode;
+        if (items[i].errcode != 0) {
+            snprintf(blocks[i].error_msg, sizeof(blocks[i].error_msg), "request %zu failed", i);
+        }
+        if (items[i].errcode == 0 || items[i].data_on_error) {
+            values[i] = items[i].value;
+            blocks[i].data_type = UDA_TYPE_INT;
+            blocks[i].data_n = 1;
+            blocks[i].rank = 0;
+            blocks[i].data = reinterpret_cast<char*>(&values[i]);
+        }
+    }
+    DATA_BLOCK_LIST list{};
+    list.count = list_count >= 0 ? list_count : static_cast<int>(blocks.size());
+    list.data = blocks.data();
+
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, nullptr, nullptr, &list, V11, nullptr, 0, 0) == 0);
+    if (get_meta) {
+        // The server's own writer, slot by slot so that a malformed slot can be made
+        for (size_t i = 0; i < items.size(); ++i) {
+            const bool present = items[i].present >= 0 ? items[i].present != 0 : items[i].errcode == 0;
+            METADATA_BLOCK meta{};
+            meta.data_source.source_id = 100 + static_cast<int>(i);
+            REQUIRE(sendBatchMetadataSlot(&x, present, &meta, nullptr, nullptr, V11, nullptr, 0) == 0);
+        }
+    }
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    xdr_destroy(&x);
+}
+
+struct Decoded {
+    int rc;
+    std::vector<int> handles;
+};
+
+Decoded decode_reply(Pipe& pipe, int num_requests, bool collect, bool get_meta)
+{
+    XDR x;
+    make_stream(&x, &pipe, XDR_DECODE);
+    REQUIRE(xdrrec_skiprecord(&x));
+    REQUEST_BLOCK request_block{};
+    request_block.num_requests = num_requests;
+    LOGSTRUCTLIST log_struct_list{};
+    Decoded out;
+    out.handles.assign(num_requests, -1);
+    out.rc = receiveBatchResults(&x, &request_block, collect, get_meta, udaClientFlags(), &log_struct_list, 0, 0, V11,
+                                 out.handles);
+    xdr_destroy(&x);
+    return out;
+}
+
+void release(Decoded& d)
+{
+    for (int h : d.handles) {
+        if (h >= 0) udaFree(h);
+    }
+}
+
+} // namespace
+
+TEST_CASE("batch reply: collect with a failed request, per-request metadata", "[batch_reply]")
+{
+    Pipe pipe;
+    encode_reply(pipe, {{0, 11}, {7, 0}, {0, 33}}, true);
+    auto d = decode_reply(pipe, 3, true, true);
+    REQUIRE(d.rc == 0);
+    for (int h : d.handles) REQUIRE(h >= 0);
+
+    CHECK(getIdamErrorCode(d.handles[0]) == 0);
+    CHECK(getIdamErrorCode(d.handles[1]) == 7);
+    CHECK(std::string(getIdamErrorMsg(d.handles[1])) == "request 1 failed");
+    CHECK(getIdamErrorCode(d.handles[2]) == 0);
+    CHECK(getIdamDataNum(d.handles[1]) == 0);
+    CHECK(*reinterpret_cast<int*>(getIdamData(d.handles[0])) == 11);
+    CHECK(*reinterpret_cast<int*>(getIdamData(d.handles[2])) == 33);
+    // each request has its own metadata; the failed one has none
+    REQUIRE(getIdamDataBlock(d.handles[0])->data_source != nullptr);
+    CHECK(getIdamDataBlock(d.handles[0])->data_source->source_id == 100);
+    REQUIRE(getIdamDataBlock(d.handles[2])->data_source != nullptr);
+    CHECK(getIdamDataBlock(d.handles[2])->data_source->source_id == 102);
+    CHECK(getIdamDataBlock(d.handles[1])->data_source == nullptr);
+    release(d);
+}
+
+TEST_CASE("batch reply: without get_meta no metadata slots follow", "[batch_reply]")
+{
+    Pipe pipe;
+    encode_reply(pipe, {{0, 1}, {0, 2}}, false);
+    auto d = decode_reply(pipe, 2, false, false);
+    REQUIRE(d.rc == 0);
+    CHECK(*reinterpret_cast<int*>(getIdamData(d.handles[1])) == 2);
+    release(d);
+}
+
+TEST_CASE("batch reply: malformed replies are refused and leave no handle", "[batch_reply]")
+{
+    SECTION("fewer blocks than requests") {
+        Pipe pipe;
+        encode_reply(pipe, {{0, 1}, {0, 2}}, false);
+        auto d = decode_reply(pipe, 3, false, false);
+        CHECK(d.rc != 0);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("more blocks than requests") {
+        Pipe pipe;
+        encode_reply(pipe, {{0, 1}, {0, 2}, {0, 3}}, false);
+        auto d = decode_reply(pipe, 2, false, false);
+        CHECK(d.rc != 0);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("a failed block in a raise reply, which has none") {
+        Pipe pipe;
+        encode_reply(pipe, {{0, 1}, {7, 0}}, false);
+        auto d = decode_reply(pipe, 2, false, false);
+        CHECK(d.rc == UDA_PROTOCOL_ERROR_2);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("a failed block that carries data, even when collecting") {
+        Pipe pipe;
+        Item bad{7, 5, true};
+        encode_reply(pipe, {{0, 1}, bad}, false);
+        auto d = decode_reply(pipe, 2, true, false);
+        CHECK(d.rc == UDA_PROTOCOL_ERROR_2);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("a metadata slot present for a failed request") {
+        Pipe pipe;
+        Item bad{7, 0, false, 1};
+        encode_reply(pipe, {{0, 1}, bad}, true);
+        auto d = decode_reply(pipe, 2, true, true);
+        CHECK(d.rc != 0);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("a metadata slot absent for a successful request") {
+        Pipe pipe;
+        Item bad{0, 3, false, 0};
+        encode_reply(pipe, {{0, 1}, bad}, true);
+        auto d = decode_reply(pipe, 2, true, true);
+        CHECK(d.rc != 0);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+    SECTION("a reply that stops short") {
+        Pipe pipe;
+        encode_reply(pipe, {{0, 1}, {0, 2}}, true);
+        pipe.bytes.resize(pipe.bytes.size() / 2);
+        auto d = decode_reply(pipe, 2, false, true);
+        CHECK(d.rc != 0);
+        for (int h : d.handles) CHECK(h == -1);
+    }
+}
+
+namespace {
+
+struct IndexRead {
+    int index;
+    bool desynchronised;
+    std::string log; // what the client logged at warning level
+};
+
+IndexRead read_index(const std::vector<int>& sent, int num_requests, bool collect)
+{
+    Pipe pipe;
+    XDR out;
+    make_stream(&out, &pipe, XDR_ENCODE);
+    for (int value : sent) {
+        REQUIRE(sendBatchFailureIndex(&out, value) == 0); // the server's writer
+    }
+    REQUIRE(xdrrec_endofrecord(&out, 1));
+    xdr_destroy(&out);
+
+    FILE* file = tmpfile();
+    REQUIRE(file != nullptr);
+    const LOG_LEVEL level = udaGetLogLevel();
+    udaSetLogLevel(UDA_LOG_WARN);
+    udaSetLogFile(UDA_LOG_WARN, file);
+
+    XDR in;
+    make_stream(&in, &pipe, XDR_DECODE);
+    REQUIRE(xdrrec_skiprecord(&in));
+    IndexRead r{};
+    r.index = readBatchFailureIndex(&in, num_requests, collect, &r.desynchronised);
+    xdr_destroy(&in);
+
+    udaSetLogLevel(level);
+    udaSetLogFile(UDA_LOG_WARN, nullptr);
+    fflush(file);
+    rewind(file);
+    char buf[512];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0) r.log.append(buf, n);
+    fclose(file);
+    return r;
+}
+
+} // namespace
+
+TEST_CASE("batch error reply: the failure index is validated", "[batch_reply]")
+{
+    // Valid: attributed, nothing logged, the stream is in step
+    for (auto [sent, n] : {std::pair{2, 3}, {0, 1}, {-1, 3}}) {
+        auto r = read_index({sent}, n, false);
+        CHECK(r.index == sent);
+        CHECK(!r.desynchronised);
+        CHECK(r.log.empty());
+    }
+    {
+        auto r = read_index({-1}, 3, true);
+        CHECK(r.index == -1);
+        CHECK(r.log.empty());
+    }
+
+    SECTION("an index out of range is logged as a protocol violation, and the error stands unattributed") {
+        for (int sent : {-2, 4, 100}) {
+            CAPTURE(sent);
+            auto r = read_index({sent}, 3, false);
+            CHECK(r.index == -1);
+            CHECK(!r.desynchronised); // out of step by an unknown amount is not proven by this alone
+            CHECK(r.log.find("Protocol violation") != std::string::npos);
+            CHECK(r.log.find("failure index") != std::string::npos);
+        }
+    }
+    SECTION("collect never attributes a failure to a request") {
+        auto r = read_index({1}, 3, true);
+        CHECK(r.index == -1);
+        CHECK(!r.desynchronised);
+        CHECK(r.log.find("Protocol violation") != std::string::npos);
+    }
+    SECTION("an index equal to the request count is the data block count: the stream is out of step") {
+        for (bool collect : {false, true}) {
+            auto r = read_index({3}, 3, collect);
+            CHECK(r.index == -1);
+            CHECK(r.desynchronised);
+            CHECK(r.log.find("Protocol violation") != std::string::npos);
+        }
+    }
+    SECTION("an unreadable index is a violation and the stream cannot be trusted") {
+        auto r = read_index({}, 3, false);
+        CHECK(r.index == -1);
+        CHECK(r.desynchronised);
+        CHECK(r.log.find("Protocol violation") != std::string::npos);
+    }
+}

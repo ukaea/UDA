@@ -285,6 +285,78 @@ TEST_CASE( "Cancel a batch request", "[plugins][TESTPLUGIN][cancel]" )
     REQUIRE( get_scalar() == 10 );
 }
 
+// A cancel during a batch with an error policy fails the whole call, with either policy: it is never turned into the
+// error of a request, however the requests before it fared. The next request opens a new connection.
+TEST_CASE( "Cancel a batch request with an error policy", "[plugins][TESTPLUGIN][cancel][batch]" )
+{
+#include "setup.inc"
+
+    // Collect: a request that failed before the cancel is reported as such, but the cancel is not a request's error.
+    // Raise would have stopped at that failure, so there the failing request is after the one that blocks.
+    const char* collect_signals[] = { "TESTPLUGIN::scalartest()", "NOSUCHPLUGIN::foo()", "TESTPLUGIN::sleeptest(seconds=30)" };
+    const char* raise_signals[] = { "TESTPLUGIN::scalartest()", "TESTPLUGIN::sleeptest(seconds=30)", "NOSUCHPLUGIN::foo()" };
+    const char* sources[] = { "", "", "" };
+
+    for (auto policy : { UDA_BATCH_RAISE, UDA_BATCH_COLLECT }) {
+        const char** signals = policy == UDA_BATCH_RAISE ? raise_signals : collect_signals;
+        SECTION( policy == UDA_BATCH_RAISE ? "raise" : "collect" ) {
+            UDA_BATCH_ITEM items[3];
+            UDA_BATCH_ERROR failure;
+            std::atomic<bool> done{false};
+            int rc = 0;
+            auto start = Clock::now();
+
+            // The request runs on this thread and the cancel comes from another: a thread's saved socket
+            // is restored when its id is reused, and the cancel has closed the session that socket named.
+            int cancelled = 0;
+            std::thread canceller([&]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                cancelled = cancel_when_connected(done);
+            });
+            rc = idamGetBatchAPIEx(signals, sources, 3, policy, items, &failure);
+            done = true;
+            canceller.join();
+            CAPTURE( rc, failure.code, failure.index, failure.message );
+            REQUIRE( cancelled == 1 );
+
+            REQUIRE( rc == UDA_REQUEST_CANCELLED );
+            CHECK( failure.code == UDA_REQUEST_CANCELLED );
+            CHECK( failure.index == -1 );
+            for (const auto& item : items) {
+                CHECK( item.handle == -1 );
+            }
+            CHECK( Clock::now() - start < std::chrono::seconds(10) );
+            REQUIRE( get_scalar() == 10 );
+        }
+    }
+}
+
+TEST_CASE( "C++ wrapper: cancel() makes a batch with a policy throw CancelledException", "[plugins][TESTPLUGIN][cancel][batch]" )
+{
+#include "setup.inc"
+
+    for (auto policy : { uda::BatchErrorPolicy::Raise, uda::BatchErrorPolicy::Collect }) {
+        uda::Client client;
+        std::atomic<bool> done{false};
+        bool threw = false;
+        int cancel_rc = 0;
+        std::thread canceller([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            cancel_rc = cancel_when_connected(done);
+        });
+        try {
+            client.get_batch({ "TESTPLUGIN::scalartest()", "TESTPLUGIN::sleeptest(seconds=30)" }, "", policy);
+        } catch (const uda::CancelledException&) {
+            threw = true;
+        }
+        done = true;
+        canceller.join();
+        REQUIRE( cancel_rc == 1 );
+        CHECK( threw );
+        REQUIRE( get_scalar() == 10 );
+    }
+}
+
 #ifndef _WIN32
 
 namespace {

@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 #include <unistd.h>
 
 #include <authentication/auth_error.h>
@@ -196,19 +197,20 @@ ENVIRONMENT environment;      // Holds local environment variable values
 
 static SOCKETLIST socket_list;
 
-typedef struct MetadataBlock {
-    DATA_SOURCE data_source;
-    SIGNAL signal_rec;
-    SIGNAL_DESC signal_desc;
-    SYSTEM_CONFIG system_config;
-    DATA_SYSTEM data_system;
-} METADATA_BLOCK;
+// The reply to a request that asked for the batch layout (CLIENTFLAG_BATCH_REPLY, protocol version 11 and later;
+// docs/protocol/protocol-11.md). An ordinary request leaves it as it is and gets the layout it always had.
+struct BatchReply {
+    bool extended = false;                 // Reply in the batch layout
+    bool collect = false;                  // Report a failed request in its data block instead of failing the call
+    int failed_index = -1;                 // The request a failed reply is attributed to; -1 if none
+    std::vector<METADATA_BLOCK> metadata;  // Metadata of each request, when the client asked for it
+};
 
 static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
 
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
-                         METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
+                         METADATA_BLOCK* metadata_block, BatchReply& reply, ACTIONS* actions_desc, ACTIONS* actions_sig,
                          DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown,
                          uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
                          const unsigned int* total_datablock_size, int* server_timeout,
@@ -225,7 +227,8 @@ static int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_bloc
                         const uda::authentication::AuthSession& auth_session);
 
 static int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
-                          int trap1Err, METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list,
+                          int trap1Err, METADATA_BLOCK* metadata_block, const BatchReply& reply,
+                          LOGSTRUCTLIST* log_struct_list,
                           XDR* server_input, XDR* server_output, unsigned int* total_datablock_size,
                           USERDEFINEDTYPELIST* user_defined_type_list);
 
@@ -323,7 +326,8 @@ int udaServer(CLIENT_BLOCK client_block)
 }
 
 int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
-                   int trap1Err, METADATA_BLOCK* metadata_block, LOGSTRUCTLIST* log_struct_list, XDR* server_input,
+                   int trap1Err, METADATA_BLOCK* metadata_block, const BatchReply& reply,
+                   LOGSTRUCTLIST* log_struct_list, XDR* server_input,
                    XDR* server_output, unsigned int* total_datablock_size, USERDEFINEDTYPELIST* user_defined_type_list)
 {
     //----------------------------------------------------------------------------
@@ -335,15 +339,18 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
     for (int i = 0; i < data_block_list->count; ++i) {
         DATA_BLOCK* data_block = &data_block_list->data[i];
         data_block->client_block = *client_block;
-        if (int dim_err = prepareDimsForClient(data_block)) {
-            // The block is now empty (prepareDimsForClient), so the record cannot be truncated part way through
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
-                         "Invalid compressed dimension model supplied by the data source");
-        }
+        // The block is made empty if its model is invalid, so the record cannot be truncated part way through
+        checkDimsBeforeProcessing(data_block);
     }
 
     //----------------------------------------------------------------------------
     // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
+
+    // A batch client reads the failure index only from a reply that says it failed: make sure this one does.
+    // This must precede udaMoveErrorsToServerBlock so that the error it adds is moved into the server block.
+    if (reply.extended && trap1Err != 0 && udaNumErrors() == 0 && server_block->idamerrorstack.nerrors == 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, trap1Err, "Unable to complete data request");
+    }
 
     udaMoveErrorsToServerBlock(server_block, trap1Err);
 
@@ -376,6 +383,13 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
     if (err != 0) {
         UDA_LOG(UDA_LOG_DEBUG, "Error Forces Exiting of Server Error Trap #2 Loop\n");
 
+        if (reply.extended) {
+            // The request the error is attributed to, or -1
+            if ((err = sendBatchFailureIndex(server_output, reply.failed_index)) != 0) {
+                return err;
+            }
+        }
+
         // Send the Server Block and bypass sending data (there are none!)
 
         if (!xdrrec_endofrecord(server_output, 1)) {
@@ -388,7 +402,7 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
         return err;
     }
 
-    if (client_block->get_meta) {
+    if (client_block->get_meta && !reply.extended) { // A batch reply sends the metadata with each result, below
         // Meta data sizes are already included by countDataBlockListSize2
 
         //----------------------------------------------------------------------------
@@ -471,6 +485,14 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
         return err;
     }
 
+    if (reply.extended && client_block->get_meta) {
+        // One slot per data block: whether the request has metadata (a failed one has none), then the records
+        if ((err = sendBatchMetadata(server_output, data_block_list, reply.metadata.data(), log_malloc_list,
+                                     user_defined_type_list, protocol_version, log_struct_list, malloc_source)) != 0) {
+            return err;
+        }
+    }
+
     UDA_LOG(UDA_LOG_DEBUG, "Data Block Sent to Client\n");
 
     //----------------------------------------------------------------------------
@@ -490,7 +512,8 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
     for (int i = 0; i < data_block_list->count; ++i) {
         DATA_BLOCK* data_block = &data_block_list->data[i];
 
-        if (data_block->data_type == UDA_TYPE_COMPOUND && data_block->opaque_type != UDA_OPAQUE_TYPE_UNKNOWN) {
+        if (!(reply.collect && data_block->errcode != 0) && data_block->data_type == UDA_TYPE_COMPOUND &&
+            data_block->opaque_type != UDA_OPAQUE_TYPE_UNKNOWN) { // (a failed request of a collecting reply has no data)
             if (data_block->opaque_type == UDA_OPAQUE_TYPE_XML_DOCUMENT) {
                 protocol_id = UDA_PROTOCOL_META;
             } else {
@@ -517,8 +540,130 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
     return err;
 }
 
+// Resolve and read one request of a batch reply, with the checks the legacy path applies to all requests together once
+// every one has been read. Returns 0, or the error of the request, which is then also on the error stack.
+static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADATA_BLOCK* metadata,
+                          const CLIENT_BLOCK& client_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
+                          uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
+                          USERDEFINEDTYPELIST* user_defined_type_list,
+                          const uda::authentication::PayloadType& auth_payload)
+{
+    initDataSource(&metadata->data_source);
+    initSignal(&metadata->signal_rec);
+    initSignalDesc(&metadata->signal_desc);
+
+    int err = udaServerPlugin(request, &metadata->data_source, &metadata->signal_desc, &pluginList,
+                              getServerEnvironment());
+    if (err != 0) {
+        return err;
+    }
+
+    // A cached copy has no metadata to send with it
+    bool cache_hit = false;
+    if (!client_block.get_meta) {
+        auto* cached = cache_read(cache, request, log_malloc_list, user_defined_type_list, environment, 8,
+                                  CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+        if (cached != nullptr) {
+            *data_block = *cached;
+            free(cached);
+            cache_hit = true;
+        }
+    }
+
+    if (!cache_hit) {
+        int depth = 0;
+        err = udaGetData(&depth, request, client_block, data_block, &metadata->data_source, &metadata->signal_rec,
+                         &metadata->signal_desc, actions_desc, actions_sig, &pluginList, log_malloc_list,
+                         user_defined_type_list, &socket_list, protocol_version, auth_payload);
+    }
+
+    // A block whose dimensions cannot be sent is this request's failure, not the reply's: find out here, before the
+    // block is cached and before server-side processing reads the models.
+    if (err == 0) {
+        err = checkDimsBeforeProcessing(data_block);
+    }
+
+    if (err == 0 && !cache_hit) {
+        cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
+                    CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
+    }
+
+    // The legacy reply fails as a whole on any error recorded for any request, and so does this one for this request
+    if (err == 0 && data_block->errcode != 0) {
+        err = data_block->errcode;
+        if (udaNumErrors() == 0) {
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, data_block->error_msg);
+        }
+    }
+    if (err == 0 && udaNumErrors() != 0) {
+        UDA_ERROR_STACK errors;
+        errors.nerrors = 0;
+        concatUdaError(&errors);
+        err = errors.idamerror[0].code != 0 ? errors.idamerror[0].code : 999;
+    }
+    if (err != 0) {
+        if (udaNumErrors() == 0) {
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Unable to fetch the requested data");
+        }
+        return err;
+    }
+
+    if ((client_block.get_dimdble || client_block.get_timedble || client_block.get_scalar) &&
+        serverProcessing(client_block, data_block) != 0) {
+        UDA_THROW_ERROR(779, "Server-Side Processing Error");
+    }
+    // (Every type can be passed to a client of protocol version 11 or later: no type check, as in the legacy path.)
+    return 0;
+}
+
+// Read the requests of a batch reply in turn. A request that fails fails the call (the failure is attributed to it),
+// or, if the client asked to collect, is recorded in its own data block and the rest go on.
+static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, METADATA_BLOCK* scratch,
+                      BatchReply& reply, DATA_BLOCK_LIST* data_block_list, ACTIONS* actions_desc,
+                      ACTIONS* actions_sig, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
+                      unsigned int private_flags, USERDEFINEDTYPELIST* user_defined_type_list,
+                      const uda::authentication::PayloadType& auth_payload)
+{
+    for (int i = 0; i < request_block->num_requests; ++i) {
+        REQUEST_DATA* request = &request_block->requests[i];
+        DATA_BLOCK* data_block = &data_block_list->data[i];
+        METADATA_BLOCK* metadata = client_block->get_meta ? &reply.metadata[i] : scratch;
+
+        int err = fetchBatchItem(request, data_block, metadata, *client_block, actions_desc, actions_sig, cache,
+                                 log_struct_list, private_flags, user_defined_type_list, auth_payload);
+        if (err == 0) {
+            continue;
+        }
+        if (!reply.collect) {
+            reply.failed_index = i;
+            return err; // The error stays on the stack for the reply
+        }
+
+        UDA_ERROR_STACK errors;
+        errors.nerrors = 0;
+        concatUdaError(&errors);
+        REQUEST_BLOCK failed{1, request};
+        udaErrorLog(*client_block, failed, &errors);
+        closeUdaError(); // The error belongs to this request, not to the reply
+
+        freeDataBlock(data_block);
+        initDataBlock(data_block);
+        data_block->errcode = errors.nerrors > 0 ? errors.idamerror[0].code : err;
+        snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s",
+                 errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
+        if (client_block->get_meta) {
+            reply.metadata[i] = {};
+        }
+    }
+
+    for (int i = 0; i < request_block->num_requests; ++i) {
+        request_block->requests[i].function[0] = '\0';
+    }
+    return 0;
+}
+
 int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
-                  METADATA_BLOCK* metadata_block, ACTIONS* actions_desc, ACTIONS* actions_sig,
+                  METADATA_BLOCK* metadata_block, BatchReply& reply, ACTIONS* actions_desc, ACTIONS* actions_sig,
                   DATA_BLOCK_LIST* data_block_list, int* fatal, int* server_closedown, uda::cache::UdaCache* cache,
                   LOGSTRUCTLIST* log_struct_list, XDR* server_input, const unsigned int* total_datablock_size,
                   int* server_timeout, USERDEFINEDTYPELIST* user_defined_type_list,
@@ -569,6 +714,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         *fatal = 1;
         return err;
     }
+
+    // From here on any reply, an error reply included, is in the layout the client asked for. The client sets the
+    // batch flags only if the peers use protocol version 11 or later, and a server cannot be older than its client.
+    reply.extended = client_block->version >= 11 &&
+                     (client_block->clientFlags & CLIENTFLAG_BATCH_REPLY) != 0;
+    reply.collect = reply.extended && (client_block->clientFlags & CLIENTFLAG_BATCH_COLLECT) != 0;
 
     // The session is bounded by the token as well as by the connection: it lasts for the
     // lifetime of the connection or the lifetime of the token, whichever is shorter.
@@ -896,6 +1047,16 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
     }
 
+    if (reply.extended) {
+        if (client_block->get_meta) {
+            reply.metadata.assign(request_block->num_requests, METADATA_BLOCK{});
+        }
+        err = fetchBatch(request_block, client_block, metadata_block, reply, data_block_list, actions_desc, actions_sig,
+                         cache, log_struct_list, private_flags, user_defined_type_list, auth_payload);
+        UDA_LOG(UDA_LOG_DEBUG, "Batch of %d requests read: error %d\n", request_block->num_requests, err);
+        return err;
+    }
+
     //----------------------------------------------------------------------------------------------
     // Decode the API Arguments: determine appropriate data plug-in to use
     // Decide on Authentication procedure
@@ -1066,7 +1227,8 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         SessionAbortDeferral abort_deferral;
 
         int server_closedown = 0;
-        err = handleRequest(request_block, client_block, server_block, metadata_block, actions_desc, actions_sig,
+        BatchReply reply;
+        err = handleRequest(request_block, client_block, server_block, metadata_block, reply, actions_desc, actions_sig,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
                             total_datablock_size, server_timeout, request_types.get(), auth_payload,
                             auth_session, abort_deferral);
@@ -1080,7 +1242,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
             // before closing, or the client sees only a dropped socket and reports
             // "No Data waiting at Socket", which explains nothing.
             if (err != 0) {
-                reportToClient(server_block, data_block_list, client_block, err, metadata_block, log_struct_list,
+                reportToClient(server_block, data_block_list, client_block, err, metadata_block, reply, log_struct_list,
                                server_input, server_output, total_datablock_size, request_types.get());
             }
             break;
@@ -1088,7 +1250,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
 
         UDA_LOG(UDA_LOG_DEBUG, "Handle Request Error: %d [%d]\n", err, *fatal);
 
-        err = reportToClient(server_block, data_block_list, client_block, err, metadata_block, log_struct_list,
+        err = reportToClient(server_block, data_block_list, client_block, err, metadata_block, reply, log_struct_list,
                              server_input, server_output, total_datablock_size, request_types.get());
 
         abort_deferral.release(); // the reply is sent: a pending abort takes effect now

@@ -16,6 +16,18 @@ cdef extern from "client/udaClient.h":
 cdef extern from "client/udaGetAPI.h":
     int idamGetAPI(const char* data_object, const char* data_source) nogil;
     int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles) nogil;
+    ctypedef enum UDA_BATCH_ERROR_POLICY:
+        UDA_BATCH_RAISE
+        UDA_BATCH_COLLECT
+    ctypedef struct UDA_BATCH_ERROR:
+        int index
+        int code
+        char message[1024]
+    ctypedef struct UDA_BATCH_ITEM:
+        int handle
+        UDA_BATCH_ERROR error
+    int idamGetBatchAPIEx(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
+                          UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure) nogil;
     int udaCancelAPI() nogil;
     int udaSetInterruptCancel(int enable);
     int udaGetInterruptCancel();

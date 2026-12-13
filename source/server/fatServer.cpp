@@ -49,14 +49,6 @@ static int protocol_version = 11;
 
 SOCKETLIST socket_list;
 
-typedef struct MetadataBlock {
-    DATA_SOURCE data_source;
-    SIGNAL signal_rec;
-    SIGNAL_DESC signal_desc;
-    SYSTEM_CONFIG system_config;
-    DATA_SYSTEM data_system;
-} METADATA_BLOCK;
-
 #ifdef FATCLIENT
 extern "C" {
 

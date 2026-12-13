@@ -4,7 +4,7 @@ from logging import DEBUG, WARNING, INFO, ERROR
 
 import cpyuda
 
-from ._client import Client
+from ._client import BatchItem, Client
 from ._signal import Signal
 from ._video import Video
 from ._dim import Dim
@@ -15,6 +15,9 @@ from ._version import __version__, __version_info__
 
 UDAException = cpyuda.UDAException
 ClientException = cpyuda.ClientException
+BatchError = cpyuda.BatchError
+BatchServerError = cpyuda.BatchServerError
+BatchClientError = cpyuda.BatchClientError
 ProtocolException = cpyuda.ProtocolException
 ServerException = cpyuda.ServerException
 InvalidUseException = cpyuda.InvalidUseException
@@ -23,5 +26,5 @@ Properties = cpyuda.Properties
 
 
 __all__ = ("UDAException", "ClientException", "ProtocolException", "ServerException", "InvalidUseException",
-           "CancelledException",
+           "CancelledException", "BatchError", "BatchServerError", "BatchClientError", "BatchItem",
            "Client", "Signal", "Video", "Dim", "Properties", "DEBUG", "WARNING", "INFO", "ERROR")

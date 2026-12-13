@@ -13,6 +13,7 @@ from six import with_metaclass
 import logging
 import math
 from progress.bar import Bar
+from collections import namedtuple
 from collections.abc import Iterable
 import socket
 import sys
@@ -21,6 +22,11 @@ try:
 except ImportError:
     Enum = object
 from warnings import warn
+
+
+# The outcome of one request of get_batch(errors="collect"): exactly one of data and error is not None.
+# The request's metadata, if the get_meta property is set, is data.meta.
+BatchItem = namedtuple("BatchItem", "data error")
 
 
 class ClientMeta(type):
@@ -186,7 +192,28 @@ class Client(with_metaclass(ClientMeta, object)):
 
         return signal
 
-    def get_batch(self, signals, sources, time_first=False, time_last=False, cancellable=False, **kwargs):
+    def get_batch(self, signals, sources, time_first=False, time_last=False, cancellable=False, errors=None,
+                  **kwargs):
+        """
+        Get several signals in a single request to the server.
+
+        :param errors: what to do when a request fails; applies to this call only
+            None (default): the original all-or-nothing batch, unchanged: the same reply layout, results and exceptions
+            as before, with any server. With get_meta, every result has the metadata of the last request.
+            "raise": all or nothing, as None, but a failed request raises a BatchServerError or BatchClientError, a
+            ServerException or ClientException (as get() would raise for it) that also says which request failed: its
+            index, signal and source; and with get_meta each result has its own request's metadata. Without get_meta
+            it works with older servers, as None does; with get_meta and more than one request it needs protocol
+            version 11 on client and server, and otherwise raises ServerException with code UDA_BATCH_UNSUPPORTED
+            (18006).
+            "collect": returns a BatchItem(data, error) for every request, in order; a failed request has the
+            exception it would have raised, not raised, in error. Needs protocol version 11 or later on client and
+            server, and otherwise raises ServerException with code UDA_BATCH_UNSUPPORTED (18006).
+        :param cancellable: see get(); cancel() aborts the whole batch, whichever the policy
+        :raises CancelledException: if the batch was aborted with Client.cancel()
+        """
+        if errors not in (None, "raise", "collect"):
+            raise ValueError("errors must be None, 'raise' or 'collect'")
         if not isinstance(signals, Iterable) or isinstance(signals, str):
             raise ValueError("first argument must be a non-string iterable collection")
         if isinstance(sources, str):
@@ -198,11 +225,18 @@ class Client(with_metaclass(ClientMeta, object)):
                 sources = [str(sources)] * len(signals)
         if len(signals) != len(sources):
             raise ValueError("arguments must have the same number of elements")
-        results = cpyuda.get_data_batch(signals, sources, cancellable=cancellable)
-        signals = []
+        results = cpyuda.get_data_batch(signals, sources, collect=None if errors is None else errors == "collect",
+                                         cancellable=cancellable)
+        if errors != "collect":
+            return [self._unpack(result, time_first, time_last) for result in results]
+        batch = []
         for result in results:
-            signals.append(self._unpack(result, time_first, time_last))
-        return signals
+            if isinstance(result, cpyuda.BatchError):
+                batch.append(BatchItem(None, result))
+            else:
+                data = self._unpack(result, time_first, time_last)
+                batch.append(BatchItem(data, None))
+        return batch
 
     def get(self, signal, source="", time_first=False, time_last=False, cancellable=False, **kwargs):
         """
