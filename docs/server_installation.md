@@ -361,12 +361,12 @@ Any configuration options for specific plugins will be stored in different files
 Refer to any plugin-specific documentation for more information on configuration options for a particular plugin.
 
 ## Configuring a server to accept authenticated connections only
-UDA currently only supports X509 based SSL certificate authentication, see the [authentication]({{ '/authentication' | relative_url }}) section for more details.
+UDA supports two kinds of authenticated connection: mutual TLS, where each client presents an X.509 certificate, and OIDC bearer tokens, usually over server-only TLS. See [Authentication]({{ '/authentication' | relative_url }}) for both, and [Deploying UDA with TLS and OIDC authentication]({{ '/authentication-deployment' | relative_url }}) for a staged rollout. For mutual TLS:
 
 ```sh
-export UDA_SERVER_SSL_AUTHENTICATE=1
-export UDA_SERVER_SSL_CERT="${UDA_ROOT}/etc/.uda/certs/<server_address>.pem"
-export UDA_SERVER_SSL_KEY="${UDA_ROOT}/etc/.uda/keys/<server_address>.key.pem"
-export UDA_SERVER_CA_SSL_CERT="${UDA_ROOT}/etc/.uda/certs/uda-ca.cert.pem"
-export UDA_SERVER_CA_SSL_CRL="${UDA_ROOT}/etc/.uda/crl/uda-ca.crl.pem"
+export UDA_SERVER_TLS_MODE=mutual
+export UDA_SERVER_TLS_CERT="${UDA_ROOT}/etc/.uda/certs/<server_address>.pem"
+export UDA_SERVER_TLS_KEY="${UDA_ROOT}/etc/.uda/keys/<server_address>.key.pem"
+export UDA_SERVER_TLS_CA_CERT="${UDA_ROOT}/etc/.uda/certs/uda-ca.cert.pem"
+export UDA_SERVER_TLS_CA_CRL="${UDA_ROOT}/etc/.uda/crl/uda-ca.crl.pem"
 ```

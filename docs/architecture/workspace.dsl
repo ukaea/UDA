@@ -1,4 +1,4 @@
-workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: develop at ece4e325, plus 2.10 branches still awaiting merge (marked Pending, Pending under repair, or Later in the 2.10 status property)." {
+workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10.0 release. The 2.10 status property names what is new in 2.10." {
     model {
         user = person "Scientist or Application Developer" "Retrieves scientific data through a language API or the CLI."
         operator = person "Site Operator" "Deploys the server and configures certificates, data access, plugins, and runtime policy."
@@ -22,7 +22,7 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
                 clientApi = component "Client API" "Accepts GET, batch GET, and PUT calls and returns data handles or errors. udaCancelAPI(), or Ctrl-C when enabled, aborts the session of a GET in progress." "C/C++" {
                     properties {
                         "Source" "source/client/udaGetAPI.cpp, source/client/udaPutAPI.cpp, source/client/interruptCancel.cpp"
-                        "2.10 status" "Cancellation in develop (off by default in C and C++; pyuda Ctrl-C mode opt-in). Later: batch error policies (raise with index, collect), feature/get-batch-policy-2.10, uda-8xg.21 and .48"
+                        "2.10 status" "New in 2.10: cancellation (off by default in C and C++; pyuda Ctrl-C mode opt-in); batch error policies (raise with index, collect)"
                     }
                 }
                 clientRequests = component "Request Builder" "Creates request entries from signal and source strings or PUT instructions and payload blocks." "C/C++" {
@@ -43,7 +43,7 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
                 clientProtocol = component "Client Protocol" "Negotiates the peer version (protocol 11 in 2.10, lower of the two peers) and exchanges request, status, and result records." "XDR records over TCP or TLS" {
                     properties {
                         "Source" "source/client/udaClient.cpp, source/clientserver/protocol2.cpp, docs/protocol/protocol-11.md"
-                        "2.10 status" "Pending, under repair: lossless dimension compression (CLIENT_BLOCK compressDim at v11), bugfix/compress-dims-2.10, uda-8xg.17"
+                        "2.10 status" "New in 2.10: lossless dimension compression (CLIENT_BLOCK compressDim at v11); batch reply flags 2048/4096"
                     }
                 }
                 clientCache = component "Client Cache" "Implements client-side file caching and optional Memcached integration, gated by build and request settings." "Files / Memcached" "Optional" {
@@ -87,13 +87,13 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
                 startup = component "Server Startup" "Opens logs, applies configured filesystem policy, initializes transport and plugins, arms session abort on the connection (SIGURG), then enters the request loop." "C/C++" "Security" {
                     properties {
                         "Source" "source/server/udaServer.cpp"
-                        "2.10 status" "Pending: TCP_NODELAY on the inherited connection socket, bugfix/server-nodelay-2.10"
+                        "2.10 status" "New in 2.10: TCP_NODELAY on the inherited connection socket"
                     }
                 }
                 serverEndpoint = component "Server Protocol and Request Loop" "Negotiates versions, decodes XDR requests, and encodes status, metadata, and results. Holds a session abort while a request is read and, for a PUT, until its reply is sent." "TCP / XDR" "Security" {
                     properties {
                         "Source" "source/server/udaServer.cpp, source/server/writer.cpp"
-                        "2.10 status" "Pending, under repair: bugfix/compress-dims-2.10 (uda-8xg.17) is intended to validate dimension models before sending and report an invalid model as a request error. Later: batch reply layout and per-request failures, feature/get-batch-policy-2.10 (uda-8xg.21, .48)"
+                        "2.10 status" "New in 2.10: dimension models validated before processing and sending, an invalid model reported as a request error (44/45); extended batch reply layout with per-request failures in collect mode"
                     }
                 }
                 serverAuthentication = component "Server TLS and Token Validation" "Applies the TLS mode with the server credentials, CA and optional CRL. With OIDC enabled, verifies the client's bearer token (signature against the issuer's JWKS, issuer, audience, lifetime, claim policy) and keeps the verified claims for plugins. Refusals are written to an audit log." "OpenSSL / X.509 / JWT" "Security,Optional" {
@@ -136,7 +136,7 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
                 pluginLoader = component "Dynamic Library Loader" "Opens selected shared libraries and resolves configured entry-point symbols." "dlopen / dlsym or platform equivalent" "Security" {
                     properties {
                         "Source" "source/server/getPluginAddress.cpp"
-                        "2.10 status" "Pending: lazy loading at first use, opt-in with UDA_PLUGIN_LAZY_LOAD=1 (feature/lazy-plugin-loading-2.10, uda-8xg.26); refusal of libraries without this release's plugin ABI stamp, not on Windows (feature/plugin-abi-stamp-2.10)"
+                        "2.10 status" "New in 2.10: lazy loading at first use, opt-in with UDA_PLUGIN_LAZY_LOAD=1; refusal of libraries without this release's plugin ABI stamp (not on Windows)"
                     }
                 }
                 pluginDispatcher = component "Plugin Invocation" "Checks plugin visibility and availability, negotiates the interface version (the lower of the registered version and the host's), calls the entry point, and collects its result, errors, and log output." "C ABI / function pointers" "Security" {
@@ -259,7 +259,7 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
                     }
                 }
                 launcher = infrastructureNode "Server Launcher" "Loads core, machine, and plugin configuration before starting the server for the accepted connection." "udaserver.sh"
-                deploymentNode "Connection-scoped Server Process" "Serves one accepted connection until shutdown, timeout, or a client abort. It leads its own process group so that an abort also stops child processes its plugins started." "OS process" {
+                deploymentNode "Connection-scoped Server Process" "Serves one accepted connection until shutdown, timeout, or a client abort. It leads its own process group so that an abort also stops child processes its plugins started. The Linux rpm/deb packages (the SYSTEM install layout) run it as the unprivileged uda service user by default, created through sysusers.d; a build with UDA_SERVICE_USER uses an existing account instead." "OS process" {
                     instances "0..N"
                     thinServerInstance = containerInstance server
                     containerInstance plugins
@@ -469,8 +469,8 @@ workspace "Universal Data Access (UDA)" "Architecture of the UDA 2.10 release: d
         dynamic server "PluginInitialisation" "Discovery and dynamic library initialization during server startup." {
             startup -> pluginRegistry "Initializes the process-local registry"
             pluginRegistry -> runtimeConfiguration "Reads the selected catalogue and environment"
-            pluginRegistry -> pluginLoader "Requests configured shared libraries and entry points (pending: deferred to first use with UDA_PLUGIN_LAZY_LOAD=1)"
-            pluginLoader -> plugins "Opens libraries and resolves configured symbols (pending: refuses a library without this release's ABI stamp)"
+            pluginRegistry -> pluginLoader "Requests configured shared libraries and entry points (deferred to first use with UDA_PLUGIN_LAZY_LOAD=1)"
+            pluginLoader -> plugins "Opens libraries and resolves configured symbols (refuses a library without this release's ABI stamp)"
             autoLayout lr
         }
 

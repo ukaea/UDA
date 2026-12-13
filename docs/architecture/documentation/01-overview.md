@@ -2,16 +2,11 @@
 
 Universal Data Access (UDA) lets scientific applications retrieve heterogeneous data
 through a uniform native API. Plugins supply the site- or format-specific behavior.
-The model describes the UDA 2.10 release: `develop` at `ece4e325`, plus the 2.10
-branches that are verified but not yet merged. Elements and steps that depend on
-unmerged work say **pending** (or **pending, under repair**, or **later** for work that follows the pending set) and name the branch. These markers will be rewritten against the release commit.
+The model describes the UDA 2.10.0 release. The table below lists what is new in 2.10.
 
-| 2.10 status | Contents |
+| Release | Contents |
 | --- | --- |
-| In `develop` | TLS modes and OIDC bearer-token authentication; protocol 11; plugin interface version 2 (verified claims and host logging), plugin diagnostics and the legacy plugin API shim; installed plugin SDK (`uda_plugin()`, `UDA::plugins`); session cancellation (#148); SIGPIPE guard and poll-based socket waits; MATLAB toolbox over pyuda; Cap'n Proto legacy fallback fix; memory and alignment fixes |
-| Pending, under repair (uda-8xg.17) | Lossless dimension compression and dimension-model validation before send (`bugfix/compress-dims-2.10`). The branch is being fixed before it can merge. |
-| Pending (verified, awaiting CI) | `TCP_NODELAY` on the server's inherited socket (`bugfix/server-nodelay-2.10`); lazy plugin loading (`feature/lazy-plugin-loading-2.10`); plugin ABI stamp (`feature/plugin-abi-stamp-2.10`); Debian `dpkg-shlibdeps` packaging fix (`bugfix/deb-shlibdeps-2.10`, no architectural change) |
-| Later in 2.10 | Batch GET error policies, intended to include per-request dimension failures in collect mode (`feature/get-batch-policy-2.10`) |
+| New in 2.10 | TLS modes and OIDC bearer-token authentication; protocol 11; plugin interface version 2 (verified claims and host logging), plugin diagnostics and the legacy plugin API shim; installed plugin SDK (`uda_plugin()`, `UDA::plugins`); session cancellation (#148); lossless dimension compression and dimension-model validation; batch GET error policies (raise with index, collect, per-request dimension failures); `TCP_NODELAY` on the server's inherited socket; lazy plugin loading (opt-in); plugin ABI stamp; SIGPIPE guard and poll-based socket waits; MATLAB toolbox over pyuda; Cap'n Proto legacy fallback fix; memory and alignment fixes; rpm/deb packages with a dedicated `uda` service user |
 | Not in 2.10 | server2 metadata status (deferred); server2 remains experimental and is not modelled |
 
 ![](embed:SystemContext)
@@ -88,13 +83,16 @@ initializes TLS when enabled, creates XDR streams, and initializes the plugin re
 It then arms session abort on the connection (see the request paths). The client and
 server exchange initial XDR state, negotiate the protocol version (11 in 2.10; the lower
 of the two peers is used), and, with OIDC enabled, validate the bearer token before
-entering the request loop. Pending: with `UDA_PLUGIN_LAZY_LOAD=1`
-(`feature/lazy-plugin-loading-2.10`) the registry is filled at startup but each
-library is opened at its plugin's first use.
+entering the request loop. With `UDA_PLUGIN_LAZY_LOAD=1` the registry is filled at
+startup but each library is opened at its plugin's first use.
 Linux builds with `ENABLE_LANDLOCK` can restrict subsequent filesystem access by that
 server process and its loaded plugins. The policy applies after launcher work and log
 opening. It is distinct from the downloadable-path policy enforced by the bytes
 plugin. This Landlock policy is applied by `uda_server` in the remote deployment.
+
+The Linux rpm/deb packages (the `SYSTEM` install layout) run the socket-activated server as
+the unprivileged `uda` service user by default, created through `sysusers.d`. A build with
+`UDA_SERVICE_USER` uses an existing account instead and creates nothing.
 
 ![](embed:ServerStartup)
 

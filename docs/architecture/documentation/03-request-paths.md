@@ -3,12 +3,11 @@
 ## Remote GET and batch GET
 
 A GET builds one `REQUEST_DATA` entry from a signal and source. A batch groups
-entries in a `REQUEST_BLOCK` and uses the same connection and exchange. Until
-`feature/get-batch-policy-2.10` is merged, any error fails the whole batch, as before.
-That branch adds opt-in policies: raise with the index of the failed request, or collect
-a per-request error. In collect mode it is intended that a request whose dimension model
-fails validation is reported for that request while the rest of the batch continues
-(uda-8xg.48, which depends on uda-8xg.17). Both policies need protocol 11 and the client
+entries in a `REQUEST_BLOCK` and uses the same connection and exchange. By default
+any error fails the whole batch. Opt-in policies instead raise with the index of the failed
+request, or collect a per-request error. In collect mode a request whose dimension model
+fails validation is reported for that request while the rest of the batch continues.
+Both policies need protocol 11 and the client
 flags `CLIENTFLAG_BATCH_REPLY` and `CLIENTFLAG_BATCH_COLLECT`. On a new
 connection, the client and server exchange initial client/server state and select a
 protocol version. Requests on an open connection send client properties followed by
@@ -62,7 +61,7 @@ wait exceeds the configured timeout. The server waits for the client with `poll(
 rather than repeated timed reads, and writes complete records even when the socket
 accepts only part of a write. Client and TLS writes block `SIGPIPE` for the calling
 thread only, so a closed peer is reported as an error rather than ending the process.
-Pending (`bugfix/server-nodelay-2.10`): the server sets `TCP_NODELAY` on the socket it
+The server sets `TCP_NODELAY` on the socket it
 inherits, so small replies are not delayed.
 
 ## Cancelling a request
@@ -90,11 +89,11 @@ for protocol 11.
 
 | Direction | Record | What it carries |
 | --- | --- | --- |
-| Client to server | `CLIENT_BLOCK` | Per-request options, protocol version, and flags. From protocol 11: `compressDim` (pending, under repair: `bugfix/compress-dims-2.10`) and, when `CLIENTFLAG_AUTHENTICATE` is set, the `AUTHENTICATION_BLOCK`. |
+| Client to server | `CLIENT_BLOCK` | Per-request options, protocol version, and flags. From protocol 11: `compressDim` and, when `CLIENTFLAG_AUTHENTICATE` is set, the `AUTHENTICATION_BLOCK`. The get-batch error policies use the client flags `CLIENTFLAG_BATCH_REPLY` and `CLIENTFLAG_BATCH_COLLECT` and add no fields. |
 | Client to server | `REQUEST_BLOCK` | The signal and source entries. For a PUT, the client follows the request with its `PUTDATA_BLOCK_LIST`. |
 | Server to client | `SERVER_BLOCK` | Status and the error stack. A request failure can end the response here. |
 | Server to client | Optional metadata | Data system, system configuration, data source, signal, and signal description when requested. |
-| Server to client | `DATA_BLOCK_LIST` | Typed results, dimensions, and per-result data errors. Regular dimensions can be sent as compressed models. Pending, under repair (`bugfix/compress-dims-2.10`, uda-8xg.17): the branch is intended to add lossless encodings for protocol 11 peers, to expand models that an older peer would decode differently, and to validate dimension models before sending so that an invalid model is reported as a request error rather than sent as a truncated record. |
+| Server to client | `DATA_BLOCK_LIST` | Typed results, dimensions, and per-result data errors. Regular dimensions can be sent as compressed models, only when the receiver rebuilds every value exactly. A peer below protocol 11 gets a model only where its own decoder reproduces the values bit for bit, and never method 4 or a `CHAR` model. The server validates dimension models, including those a plugin supplies, before processing or sending them, so an invalid model is a request error (44 or 45), and in a collect-mode batch it fails only that item. |
 | Server to client | Optional follow-on records | Additional data such as XML or XDR structures for applicable legacy compound results. |
 
 ![](embed:WireExchange)
@@ -104,7 +103,7 @@ for protocol 11.
 | Cache | Conditions and effect |
 | --- | --- |
 | Client files | `CLIENTFLAG_FILECACHE` enables file writes. GET lookup is compiled under the Memcached-enabled guard and also depends on the file-cache flag. |
-| Client Memcached | A build with libmemcached and `CLIENTFLAG_CACHE` enables GET lookup and response caching on the thin-client path. The file and Memcached lookups can mark an entry `REQUEST_CACHED`. As of `ece4e325` the client still exchanges records and consumes the server's result list, so a lookup is not a local-only response. |
+| Client Memcached | A build with libmemcached and `CLIENTFLAG_CACHE` enables GET lookup and response caching on the thin-client path. The file and Memcached lookups can mark an entry `REQUEST_CACHED`. In 2.10 the client still exchanges records and consumes the server's result list, so a lookup is not a local-only response. |
 | Server Memcached | With libmemcached available, the server looks up routed requests before retrieval. A hit skips the retrieval path, including any metadata lookup and plugin read. Requested output conversions follow the lookup or retrieval. |
 
 The file cache uses `UDA_CACHE_DIR` and `UDA_CACHE_TABLE`. Both Memcached users
@@ -161,9 +160,8 @@ combines configured entries with built-ins, and resolves their libraries and sym
 The process-local registry stores the descriptor and the operational entry point.
 A library or symbol that fails to load leaves no usable entry point for that plugin,
 and a request for it reports that the plugin could not be loaded.
-Two pending 2.10 changes affect this step. With `UDA_PLUGIN_LAZY_LOAD=1`
-(`feature/lazy-plugin-loading-2.10`) the library is opened at the plugin's first use,
-not at startup. The plugin ABI stamp (`feature/plugin-abi-stamp-2.10`) refuses a library
+Two 2.10 changes affect this step. With `UDA_PLUGIN_LAZY_LOAD=1` the library is opened
+at the plugin's first use, not at startup. The plugin ABI stamp refuses a library
 that was not built against this release's plugin headers, because the shared structures
 changed layout in 2.10. A refused plugin must be rebuilt.
 
