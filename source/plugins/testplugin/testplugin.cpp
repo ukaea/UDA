@@ -30,6 +30,7 @@
 #include <thread>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <signal.h>
@@ -4007,10 +4008,12 @@ static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface)
 }
 
 #ifndef _WIN32
-// Open <path> for writing (truncating it) for puttest, only if it lies directly or indirectly under the directory named by
-// the server's UDA_PUT_DIR: the plugin would otherwise let any client truncate any file the server user can write. The
-// parent directory is resolved (realpath) before the comparison, so ".." and a symlinked directory cannot lead out of it,
-// and the file itself is opened with O_NOFOLLOW, so a symlink in its place is refused. Returns nullptr with a reason.
+// Open <path> for writing for puttest, only if it is a file directly in the directory named by the server's UDA_PUT_DIR:
+// the plugin would otherwise let any client truncate any file the server user can write. The directory part of the path,
+// resolved with realpath (so ".." and symlinked directories lead nowhere), must be that directory itself; the name is
+// opened relative to the directory opened once (O_DIRECTORY | O_NOFOLLOW) without O_TRUNC, and refused unless it is a
+// regular file with a single link (a hard link could be a file elsewhere); only then is it truncated.
+// Returns nullptr with a reason.
 static FILE* puttest_open(const std::string& path, const char** reason)
 {
     const char* put_dir = std::getenv("UDA_PUT_DIR");
@@ -4026,25 +4029,30 @@ static FILE* puttest_open(const std::string& path, const char** reason)
     const auto slash = path.rfind('/');
     const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
     const std::string parent = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
-    if (name.empty() || name == "." || name == "..") {
+    if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos) {
         *reason = "puttest: the path does not name a file";
         return nullptr;
     }
     char resolved[PATH_MAX];
-    if (realpath(parent.c_str(), resolved) == nullptr) {
-        *reason = "puttest: the directory of the path cannot be resolved";
+    if (realpath(parent.c_str(), resolved) == nullptr || std::string(resolved) != std::string(root)) {
+        *reason = "puttest: the path is not directly in UDA_PUT_DIR";
         return nullptr;
     }
-    const std::string root_dir = root;
-    const std::string dir = resolved;
-    if (dir != root_dir && dir.compare(0, root_dir.size() + 1, root_dir + "/") != 0) {
-        *reason = "puttest: the path is not under UDA_PUT_DIR";
+    const int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) {
+        *reason = "puttest: unable to open UDA_PUT_DIR";
         return nullptr;
     }
-    const std::string target = dir + "/" + name;
-    const int fd = open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    const int fd = openat(root_fd, name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    close(root_fd);
     if (fd < 0) {
         *reason = "puttest: unable to open the output file";
+        return nullptr;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1 || ftruncate(fd, 0) != 0) {
+        close(fd);
+        *reason = "puttest: the output file is not a plain file with a single link";
         return nullptr;
     }
     return fdopen(fd, "w");

@@ -564,6 +564,22 @@ TEST_CASE( "puttest refuses a path outside UDA_PUT_DIR", "[plugins][TESTPLUGIN][
     struct stat st;
     CHECK( stat(outside.c_str(), &st) != 0 );                  // nothing was created
 
+    // Only direct children: not a file in a subdirectory, and not a file with a second hard link
+    const std::string sub_dir = put_dir + "/uda_putdir_sub_" + std::to_string(getpid());
+    REQUIRE( mkdir(sub_dir.c_str(), 0700) == 0 );
+    const std::string in_sub = sub_dir + "/file";
+    CHECK( refused(in_sub) );
+    CHECK( stat(in_sub.c_str(), &st) != 0 );
+    const std::string hard_a = put_dir + "/uda_putdir_hard_a_" + std::to_string(getpid());
+    const std::string hard_b = put_dir + "/uda_putdir_hard_b_" + std::to_string(getpid());
+    { std::ofstream keep(hard_a); keep << "keep me\n"; }
+    REQUIRE( link(hard_a.c_str(), hard_b.c_str()) == 0 );
+    CHECK( refused(hard_b) );
+    { std::ifstream f(hard_a); std::stringstream c; c << f.rdbuf(); CHECK( c.str() == "keep me\n" ); }   // not truncated
+    std::remove(hard_a.c_str());
+    std::remove(hard_b.c_str());
+    rmdir(sub_dir.c_str());
+
     // and a path under it still works
     const std::string inside = put_dir + "/uda_putdir_inside_" + std::to_string(getpid());
     const std::string signal = "TESTPLUGIN::puttest(path=" + inside + ", seconds=0)";
