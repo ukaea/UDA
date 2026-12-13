@@ -14,11 +14,11 @@ struct Scalarish {
     DATA_BLOCK db{};
     DIMS* dim;
 
-    Scalarish(int method, double dim0, double diff)
+    Scalarish(int method, double dim0, double diff, int dim_n = 10)
     {
         dim = static_cast<DIMS*>(calloc(1, sizeof(DIMS)));
         dim->data_type = UDA_TYPE_DOUBLE;
-        dim->dim_n = 10;
+        dim->dim_n = dim_n;
         dim->compressed = 1;
         dim->method = method;
         dim->dim0 = dim0;
@@ -54,6 +54,18 @@ TEST_CASE("get_scalar reduces only dimensions that are all zero", "[serverProces
     }
     SECTION("non-zero origin, no step: constant but not zero, kept") {
         Scalarish s(method, 5.0, 0.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 1);
+    }
+    SECTION("one element, zero origin, any step: its only value is zero, reduced") {
+        Scalarish s(method, 0.0, 1.0, 1);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 0);
+        s.db.dims = nullptr;
+        s.dim = nullptr;
+    }
+    SECTION("one element, non-zero origin, kept") {
+        Scalarish s(method, 5.0, 0.0, 1);
         serverProcessing(client_block, &s.db);
         CHECK(s.db.rank == 1);
     }
