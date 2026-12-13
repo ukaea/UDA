@@ -101,7 +101,7 @@ class TextResult(Result):
         return True
 
 
-def fake_get_data_batch(signals, sources, cancellable=False):
+def fake_get_data_batch(signals, sources, collect=None, cancellable=False):
     """Stand-in for the native batch call; pyuda's own get_batch does the rest."""
     return [
         Result(np.int64(10)) if signal == "scalar" else TextResult(f"{signal}|{source}")
