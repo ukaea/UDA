@@ -31,6 +31,8 @@ cp "$BUILD/source/plugins/testplugin/udaPlugins_TESTPLUGIN.conf" "$WORK/plugins.
 mkdir -p "$WORK/log"
 export UDA_PLUGIN_CONFIG="$WORK/plugins.conf" UDA_SARRAY_CONFIG="$SRC/source/etc/udagenstruct.conf" \
        UDA_LOG="$WORK/log" UDA_LOG_LEVEL=${CANCEL_TEST_LOG_LEVEL:-ERROR} UDA_LANDLOCK=OFF UDA_PLUGIN_DEBUG_SINGLEFILE=1
+# TESTPLUGIN's puttest writes only under this directory (set in the server's environment, which is what restricts it)
+export UDA_PUT_DIR="$WORK"
 [ $NOABORT = 1 ] && export UDA_SERVER_SESSION_ABORT=0
 # No random sleep between connect attempts, so a connect to a refused port fails at once.
 export UDA_MAX_SOCKET_DELAY=0

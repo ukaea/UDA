@@ -21,6 +21,7 @@
 
 #include <chrono>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include <string>
 #include <thread>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <signal.h>
@@ -4004,6 +4006,51 @@ static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface)
     return do_scalartest(plugin_interface);
 }
 
+#ifndef _WIN32
+// Open <path> for writing (truncating it) for puttest, only if it lies directly or indirectly under the directory named by
+// the server's UDA_PUT_DIR: the plugin would otherwise let any client truncate any file the server user can write. The
+// parent directory is resolved (realpath) before the comparison, so ".." and a symlinked directory cannot lead out of it,
+// and the file itself is opened with O_NOFOLLOW, so a symlink in its place is refused. Returns nullptr with a reason.
+static FILE* puttest_open(const std::string& path, const char** reason)
+{
+    const char* put_dir = std::getenv("UDA_PUT_DIR");
+    if (put_dir == nullptr || *put_dir == '\0') {
+        *reason = "puttest is disabled: UDA_PUT_DIR is not set on the server";
+        return nullptr;
+    }
+    char root[PATH_MAX];
+    if (realpath(put_dir, root) == nullptr) {
+        *reason = "puttest: UDA_PUT_DIR is not a directory that can be resolved";
+        return nullptr;
+    }
+    const auto slash = path.rfind('/');
+    const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const std::string parent = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+    if (name.empty() || name == "." || name == "..") {
+        *reason = "puttest: the path does not name a file";
+        return nullptr;
+    }
+    char resolved[PATH_MAX];
+    if (realpath(parent.c_str(), resolved) == nullptr) {
+        *reason = "puttest: the directory of the path cannot be resolved";
+        return nullptr;
+    }
+    const std::string root_dir = root;
+    const std::string dir = resolved;
+    if (dir != root_dir && dir.compare(0, root_dir.size() + 1, root_dir + "/") != 0) {
+        *reason = "puttest: the path is not under UDA_PUT_DIR";
+        return nullptr;
+    }
+    const std::string target = dir + "/" + name;
+    const int fd = open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        *reason = "puttest: unable to open the output file";
+        return nullptr;
+    }
+    return fdopen(fd, "w");
+}
+#endif
+
 // puttest(path=<file>, seconds=N): a put that takes N seconds to write <file> in two halves,
 // and records its process id in <file>.pid first, for the session-abort tests (an abort that
 // arrives during the put must leave <file> complete). With killworker, the thread started by
@@ -4017,18 +4064,20 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, path, String);
     FIND_INT_VALUE(request->nameValueList, seconds);
 
-#ifndef _WIN32
-    const std::string pid_path = std::string(path) + ".pid";
-    if (FILE* pid_file = fopen(pid_path.c_str(), "w")) {
+    FILE* file = nullptr;
+#ifdef _WIN32
+    UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest is not available on Windows");
+#else
+    const char* reason = nullptr;
+    file = puttest_open(path, &reason);
+    if (file == nullptr) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, reason != nullptr ? reason : "puttest: unable to open the output file");
+    }
+    if (FILE* pid_file = puttest_open(std::string(path) + ".pid", &reason)) {
         fprintf(pid_file, "%d\n", static_cast<int>(getpid()));
         fclose(pid_file);
     }
 #endif
-
-    FILE* file = fopen(path, "w");
-    if (file == nullptr) {
-        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest: unable to open the output file");
-    }
     fputs("first half\n", file);
     fflush(file);
 #ifndef _WIN32

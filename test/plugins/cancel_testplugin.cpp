@@ -20,6 +20,7 @@
 #  include <sys/socket.h>
 #  include <signal.h>
 #  include <sys/wait.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -525,6 +526,55 @@ TEST_CASE( "A stray abort is ignored when session abort is off", "[plugins][TEST
 
     std::remove(path.c_str());
     std::remove(pid_path.c_str());
+}
+
+// puttest writes only under the server's UDA_PUT_DIR: a path outside it (directly, through "..", through a symlinked
+// directory, or as a symlink in place of the file) is refused and nothing is written.
+TEST_CASE( "puttest refuses a path outside UDA_PUT_DIR", "[plugins][TESTPLUGIN][cancel][putdir]" )
+{
+#include "setup.inc"
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    if (dir == nullptr) {
+        SUCCEED("needs UDA_PUT_DIR (set by run_cancel_tests.sh, for the client and the server)");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+
+    const std::string put_dir = dir;
+    const std::string outside = "/tmp/uda_putdir_outside_" + std::to_string(getpid());
+    const std::string link_dir = put_dir + "/uda_putdir_link_" + std::to_string(getpid());
+    const std::string link_file = put_dir + "/uda_putdir_file_" + std::to_string(getpid());
+    std::remove(outside.c_str());
+    std::remove(link_dir.c_str());
+    std::remove(link_file.c_str());
+    REQUIRE( symlink("/tmp", link_dir.c_str()) == 0 );
+    REQUIRE( symlink(outside.c_str(), link_file.c_str()) == 0 );
+    const std::string base = outside.substr(outside.rfind('/') + 1);
+
+    const auto refused = [&](const std::string& path) {
+        const std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=0)";
+        return idamGetAPI(signal.c_str(), "") < 0;
+    };
+    CHECK( refused(outside) );                                 // plainly elsewhere
+    CHECK( refused(put_dir + "/../" + base) );                 // ".." out of the directory
+    CHECK( refused(link_dir + "/" + base) );                   // a symlinked directory leading out
+    CHECK( refused(link_file) );                               // a symlink in place of the file
+    CHECK( refused("/etc/uda_putdir_must_not_exist") );
+    struct stat st;
+    CHECK( stat(outside.c_str(), &st) != 0 );                  // nothing was created
+
+    // and a path under it still works
+    const std::string inside = put_dir + "/uda_putdir_inside_" + std::to_string(getpid());
+    const std::string signal = "TESTPLUGIN::puttest(path=" + inside + ", seconds=0)";
+    CHECK( idamGetAPI(signal.c_str(), "") >= 0 );
+    CHECK( stat(inside.c_str(), &st) == 0 );
+
+    std::remove(link_dir.c_str());
+    std::remove(link_file.c_str());
+    std::remove(inside.c_str());
+    std::remove((inside + ".pid").c_str());
+    std::remove(outside.c_str());
 }
 
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
