@@ -1,4 +1,5 @@
 #include <clientserver/socketIO.h>
+#include <common/uda_env_options.hpp>
 #include <fmt/format.h>
 #include <cstdio>
 #include <cstdlib>
@@ -320,7 +321,12 @@ int udaServer(CLIENT_BLOCK client_block)
     // Only a client that can abort its session (protocol 11, UDA 2.10) sends the urgent byte, and only once the
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
     if (!err && !server_closedown && client_block.version >= 11) {
-        enable_session_abort();
+        // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
+        if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
+            enable_session_abort();
+        } else {
+            UDA_LOG(UDA_LOG_INFO, "Session abort disabled by UDA_SERVER_SESSION_ABORT\n");
+        }
     }
 
     DATA_BLOCK_LIST data_block_list;

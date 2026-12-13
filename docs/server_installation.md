@@ -288,6 +288,10 @@ started by plugins. Buffered log output of that request may be lost.
 - A plugin's own threads are not a way round the server's deferral: if one of them takes the abort
   signal, the server passes it to its own thread, which acts on it only after the request has been
   read or a put has been answered.
+- `UDA_SERVER_SESSION_ABORT=0` (default `1`) turns session abort off: the server then ignores the
+  urgent byte. A client's cancel still returns at once, but the server carries on with the request
+  until the plugin returns or it finds the connection closed. Set it in `udaserver.cfg`
+  (`export UDA_SERVER_SESSION_ABORT=0`) or the service's environment.
 - A server also blocks the abort signal while it receives a request and, for a put, until it has
   sent the reply, so a put is never cut short and is reported as successful.
 - Security: the abort is TCP urgent data, not part of the TLS stream. An on-path attacker who can
