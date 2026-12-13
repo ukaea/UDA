@@ -285,7 +285,14 @@ int udaServer(CLIENT_BLOCK client_block)
     initActions(&actions_sig);
     initRequestBlock(&request_block);
 
-    uda::cache::UdaCache* cache = uda::cache::open_cache();
+    // A cache entry does not record which caller it was made for, so it must not be served to a caller whose claims
+    // may differ: with authentication on there is no server cache (see cache_allowed_with_authentication).
+    uda::cache::UdaCache* cache = nullptr;
+    if (uda::cache::cache_allowed_with_authentication(std::getenv("UDA_SERVER_AUTHENTICATION"))) {
+        cache = uda::cache::open_cache();
+    } else {
+        UDA_LOG(UDA_LOG_INFO, "The server cache is not used because UDA_SERVER_AUTHENTICATION is set\n");
+    }
 
     static unsigned int total_datablock_size = 0;
 

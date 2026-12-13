@@ -39,3 +39,9 @@ add_executable( test_server_adopt server_adopt.test.cpp )
 target_include_directories( test_server_adopt PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_server_adopt PRIVATE server-static client-static Catch2::Catch2WithMain )
 add_test( NAME TestServerAdopt COMMAND test_server_adopt )
+
+# The server cache is not used when authentication is on (cache/memcache.hpp); header-only decision.
+add_executable( test_cache_policy cache_policy.test.cpp )
+target_include_directories( test_cache_policy PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_policy PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestCachePolicy COMMAND test_cache_policy )

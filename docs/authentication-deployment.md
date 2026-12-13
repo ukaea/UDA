@@ -269,6 +269,10 @@ in `<issuer>/.well-known/openid-configuration`:
 curl -s https://idp.example.org/realms/fusion/.well-known/openid-configuration | grep -o '"jwks_uri":"[^"]*"'
 ```
 
+### The server cache
+
+With `UDA_SERVER_AUTHENTICATION` set, the server uses no cache: it neither reads nor writes memcached, and logs that once at the start of each connection. A cache entry is keyed on the request and the client's settings, not on who asked, so an entry made for one caller could otherwise be served to a caller the claim policy would refuse. If you build the server with memcached support, memcached must be private to the server host or network and trusted: anything that can write to it can put data in front of every client of a server that has no authentication.
+
 ### Key rotation
 
 Because the keys are fetched for each connection, a rotation at the IdP is picked up by the
