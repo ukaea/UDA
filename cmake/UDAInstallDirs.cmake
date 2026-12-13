@@ -1,5 +1,12 @@
 include( GNUInstallDirs )
 
+# SOVERSION of every shared UDA library that exposes the public client/server structures (CLIENT_BLOCK, DATA_BLOCK
+# and what embeds them). It is the library ABI, not the product version: raise it when those layouts or an exported
+# signature change incompatibly, and not otherwise. 3: CLIENT_BLOCK gained authenticationBlock (2.10), which moves
+# every DATA_BLOCK field after client_block, so a binary built against 2.x (SOVERSION 2) must be refused by the loader
+# rather than run against the new layout.
+set( UDA_SOVERSION 3 )
+
 # Windows library naming. A static archive and the import library of a shared library would both be
 # named *.lib, so static archives carry a _static suffix there. Unix archives keep their names
 # (libuda_client.a), which pkg-config and existing link lines rely on.

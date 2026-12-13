@@ -36,7 +36,7 @@ function( uda_add_cpp_wrapper KIND )
     set_target_properties( ${_target} PROPERTIES
       OUTPUT_NAME uda_cpp
       VERSION "${UDA_VERSION}"
-      SOVERSION "${UDA_VERSION_MAJOR}"
+      SOVERSION "${UDA_SOVERSION}"
     )
     if( WIN32 )
       set_target_properties( ${_target} PROPERTIES IMPORT_SUFFIX ${IMPLIB_SUFFIX} )

@@ -135,7 +135,7 @@ component_has() {
   local component=$1 library=$2 prefix="$work/component-$1"
   [[ -d "$prefix" ]] || cmake --install "$build_dir" --config "$config" --component "$component" --prefix "$prefix" >/dev/null
   # The versioned file is required, so a component holding only the unversioned symlink fails:
-  # libuda_X.so.2, libuda_X.2.dylib or (lib)uda_X.dll
+  # libuda_X.so.3, libuda_X.3.dylib or (lib)uda_X.dll
   if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|\.dll)$"; then
     echo "error: component $component installs no shared uda_$library; it installs:" >&2
     find "$prefix" -type f -o -type l >&2 || true
