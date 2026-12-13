@@ -3,7 +3,10 @@
 # do, via test/e2e/keycloak/inetd_shim.py), run plugin_test_cancel against it, and check how the server
 # processes ended. Works on Linux and macOS from a build tree; needs python3 and, for --tls, openssl.
 #
-#   test/cancel/run_cancel_tests.sh <build-dir> [--tls]
+#   test/cancel/run_cancel_tests.sh <build-dir> [--tls | --no-abort]
+#
+# --no-abort runs the servers with UDA_SERVER_SESSION_ABORT=0 and the [noabort] test (a stray
+# urgent byte is ignored) and checks that no server exited with the abort status.
 #
 # Checks: the cancel tests pass (including reconnect after an abort, the abort of a plugin
 # child process, and an abort arriving during a put), and aborted servers exited with
@@ -13,6 +16,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
 BUILD="$(cd "${1:?usage: run_cancel_tests.sh <build-dir> [--tls]}" && pwd)"
 TLS=0; [ "${2:-}" = "--tls" ] && TLS=1
+NOABORT=0; [ "${2:-}" = "--no-abort" ] && NOABORT=1
 
 WORK="$(mktemp -d)"
 SHIM_PID=""
@@ -27,6 +31,7 @@ cp "$BUILD/source/plugins/testplugin/udaPlugins_TESTPLUGIN.conf" "$WORK/plugins.
 mkdir -p "$WORK/log"
 export UDA_PLUGIN_CONFIG="$WORK/plugins.conf" UDA_SARRAY_CONFIG="$SRC/source/etc/udagenstruct.conf" \
        UDA_LOG="$WORK/log" UDA_LOG_LEVEL=${CANCEL_TEST_LOG_LEVEL:-ERROR} UDA_LANDLOCK=OFF UDA_PLUGIN_DEBUG_SINGLEFILE=1
+[ $NOABORT = 1 ] && export UDA_SERVER_SESSION_ABORT=0
 # No random sleep between connect attempts, so a connect to a refused port fails at once.
 export UDA_MAX_SOCKET_DELAY=0
 CLIENT_ENV=()
@@ -54,7 +59,7 @@ echo "== plugin_test_cancel (tls=$TLS, port $PORT)"
 # (one per connection), how they exited, and the elapsed time. Printed for every run, not only failures.
 # A final invocation of all cases in one client process follows, so that a case that starts from the
 # state the previous one left behind (reconnect after an abort, forked child, ...) is still covered.
-FILTER="${CANCEL_TEST_FILTER:-[cancel]}"
+FILTER="${CANCEL_TEST_FILTER:-$([ $NOABORT = 1 ] && echo "[noabort]" || echo "[cancel]")}"
 RC=0; CASES=0
 
 summary() { # label rc seconds status-lines-before
@@ -85,6 +90,14 @@ done < <(run_tests "$FILTER" --list-test-names-only 2>/dev/null | sed '/^$/d')
 run_case "(all cases, one process)" "$FILTER"
 sleep 1
 
+if [ $NOABORT = 1 ]; then
+  ABORTED=$(grep -c " exit \(151\|144\)$" "$WORK/status.log" 2>/dev/null || true)
+  echo "== server exits: ${ABORTED:-0} aborted (expected 0)"
+  [ "${ABORTED:-0}" = 0 ] || { echo "FAIL: servers aborted although UDA_SERVER_SESSION_ABORT=0"; RC=1; }
+  grep -q "session aborted by client" "$WORK/shim.log" && { echo "FAIL: 'session aborted' message with abort off"; RC=1; }
+  [ $RC = 0 ] && echo "RESULT cancel tests (abort off): PASS" || echo "RESULT cancel tests (abort off): FAIL"
+  exit $RC
+fi
 EXPECTED=$(python3 -c 'import signal; print(128 + signal.SIGURG)')
 ABORTED=$(grep -c " exit $EXPECTED\$" "$WORK/status.log" 2>/dev/null || true)
 OTHER=$(grep -v " exit \(0\|$EXPECTED\)\$" "$WORK/status.log" 2>/dev/null || true)

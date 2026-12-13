@@ -102,7 +102,9 @@ void abort_session(int)
     // created. Pass it on to the server's own thread and return: that thread acts on it when it is not deferring it, so
     // an abort never ends the server half-way through reading a request or writing a put.
     if (!pthread_equal(pthread_self(), abort_main_thread)) {
+        const int saved_errno = errno; // the thread this interrupted may be about to read errno
         pthread_kill(abort_main_thread, SIGURG);
+        errno = saved_errno;
         return;
     }
 
@@ -325,6 +327,12 @@ int udaServer(CLIENT_BLOCK client_block)
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
     if (!err && !server_closedown && client_block.version >= 11) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
+        const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
+        if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
+            !uda::common::env_config::strings_match(setting, uda::common::env_config::falsey_values)) {
+            UDA_LOG(UDA_LOG_WARN, "UDA_SERVER_SESSION_ABORT=%s is not a boolean (1/0, true/false, yes/no, on/off): session abort stays enabled\n",
+                    setting);
+        }
         if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
             enable_session_abort();
         } else {

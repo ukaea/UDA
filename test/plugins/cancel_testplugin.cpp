@@ -493,6 +493,40 @@ TEST_CASE( "A plugin thread's blocked read survives the abort signal", "[plugins
     REQUIRE( get_scalar() == 10 );
 }
 
+// With UDA_SERVER_SESSION_ABORT=0 (run_cancel_tests.sh --no-abort) the server has no abort handler: a stray urgent
+// byte (here signalled directly, during a get) is ignored and the request completes on the same server.
+TEST_CASE( "A stray abort is ignored when session abort is off", "[plugins][TESTPLUGIN][noabort]" )
+{
+#include "setup.inc"
+
+    const char* setting = std::getenv("UDA_SERVER_SESSION_ABORT");
+    if (setting == nullptr || std::string(setting) != "0") {
+        SUCCEED("needs UDA_SERVER_SESSION_ABORT=0: see run_cancel_tests.sh --no-abort");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_noabort_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(pid_path.c_str());
+
+    int handle = -1;
+    std::thread request([&]() {
+        std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=2)"; // as a get
+        handle = idamGetAPI(signal.c_str(), "");
+    });
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    REQUIRE( kill(static_cast<pid_t>(server_pid), SIGURG) == 0 );
+    request.join();
+    REQUIRE( handle >= 0 );                                   // the request completed
+    REQUIRE( kill(static_cast<pid_t>(server_pid), 0) == 0 );   // on a server that is still there
+    REQUIRE( get_scalar() == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
 // closes the dead session, and later gets, on this and other threads, reconnect cleanly.
 TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[plugins][TESTPLUGIN][cancel][children]" )
