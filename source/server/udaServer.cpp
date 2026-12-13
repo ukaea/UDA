@@ -134,6 +134,9 @@ void enable_session_abort()
     abort_message_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     struct sigaction action = {};
     action.sa_handler = abort_session;
+    // The handler returns on a thread that is not the server's (it forwards the signal), so a slow system call there
+    // (a plugin thread's read, write or fsync) must be restarted, not fail with EINTR.
+    action.sa_flags = SA_RESTART;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGURG, &action, nullptr) == -1) {
         UDA_LOG(UDA_LOG_WARN, "Session abort disabled: sigaction(SIGURG) failed: %s\n", strerror(errno));

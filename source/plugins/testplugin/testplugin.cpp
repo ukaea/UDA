@@ -20,6 +20,7 @@
 #include "testplugin.h"
 
 #include <chrono>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -146,6 +147,8 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
@@ -350,6 +353,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
         err = do_puttest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "readtest")) {
+        err = do_readtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "workerstart")) {
         err = do_workerstart(plugin_interface);
     } else if (STR_IEQUALS(request->function, "array1dtest")) {
@@ -3942,6 +3947,43 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 static pthread_t g_worker_thread;
 static bool g_worker_started = false;
 #endif
+
+// readtest(): a thread of the plugin blocks in read() on a pipe, is sent SIGURG (the session-abort signal), and the pipe
+// is then written: the read must complete (SA_RESTART), not fail with EINTR. Returns the scalar 10 if it did.
+static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+#ifndef _WIN32
+    int fds[2];
+    if (pipe(fds) != 0) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "readtest: pipe failed");
+    }
+    ssize_t got = -2;
+    int read_errno = 0;
+    std::thread reader([&] {
+        // A thread started during a put inherits the server's block on SIGURG; one started earlier (workerstart) does not
+        sigset_t urg;
+        sigemptyset(&urg);
+        sigaddset(&urg, SIGURG);
+        pthread_sigmask(SIG_UNBLOCK, &urg, nullptr);
+        char c;
+        got = read(fds[0], &c, 1);
+        read_errno = errno;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let it block in read()
+    pthread_kill(reader.native_handle(), SIGURG);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let the signal be handled
+    const char byte = 'x';
+    ssize_t written = write(fds[1], &byte, 1);
+    reader.join();
+    close(fds[0]);
+    close(fds[1]);
+    if (written != 1 || got != 1) {
+        const std::string message = fmt::format("readtest: read returned {} (errno {}) after SIGURG", got, read_errno);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, message.c_str());
+    }
+#endif
+    return do_scalartest(plugin_interface);
+}
 
 // workerstart(): start a thread of the plugin's own, once, that stays for the life of the server process. For the
 // session-abort tests: a later puttest(..., killworker=1) signals it.

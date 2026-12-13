@@ -478,6 +478,21 @@ TEST_CASE( "An abort taken by a plugin thread during a put leaves the file intac
     std::remove(pid_path.c_str());
 }
 
+// The abort signal handler returns on a plugin thread (it forwards the signal), so a system call blocked in such a thread
+// must be restarted, not fail with EINTR: a thread blocked in read() on a pipe gets SIGURG and still completes.
+TEST_CASE( "A plugin thread's blocked read survives the abort signal", "[plugins][TESTPLUGIN][cancel][restart]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    // As a put, so that the abort is held until the reply (a get is not protected from an abort)
+    const int handle = idamPutAPI("TESTPLUGIN::readtest()", nullptr);
+    REQUIRE( handle >= 0 );
+    // The forwarded abort then ends the server; the client reconnects.
+    get_scalar();
+    REQUIRE( get_scalar() == 10 );
+}
+
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
 // closes the dead session, and later gets, on this and other threads, reconnect cleanly.
 TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[plugins][TESTPLUGIN][cancel][children]" )
