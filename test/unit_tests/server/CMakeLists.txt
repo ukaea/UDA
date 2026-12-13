@@ -39,3 +39,9 @@ add_executable( test_server_adopt server_adopt.test.cpp )
 target_include_directories( test_server_adopt PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_server_adopt PRIVATE server-static client-static Catch2::Catch2WithMain )
 add_test( NAME TestServerAdopt COMMAND test_server_adopt )
+
+# UDA_LANDLOCK parsing (landlock_config.cpp); the kernel-facing tests are in test/landlock and need Linux.
+add_executable( test_landlock_config landlock_config.test.cpp ${CMAKE_SOURCE_DIR}/source/server/landlock_config.cpp )
+target_include_directories( test_landlock_config PRIVATE ${CMAKE_SOURCE_DIR}/source )
+target_link_libraries( test_landlock_config PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestLandlockConfig COMMAND test_landlock_config )

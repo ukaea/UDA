@@ -53,14 +53,15 @@ static bool lazy_load_enabled()
     if (value == nullptr || value[0] == '\0') {
         return false;
     }
-    if (strings_match(value, truthy_values)) {
+    const auto parsed = parse_bool(value);
+    if (parsed && *parsed) {
         if (getenv("UDA_PLUGIN_FAIL_ON_LOAD") != nullptr) {
             UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
                                   "that cannot be loaded is reported when it is first used\n");
         }
         return true;
     }
-    if (!strings_match(value, falsey_values)) {
+    if (!parsed) {
         UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_LAZY_LOAD=%s is not a true or false value: plugins are loaded at start\n",
                 value);
     }

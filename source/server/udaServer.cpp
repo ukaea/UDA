@@ -26,6 +26,7 @@
 #include <cache/memcache.hpp>
 #include <clientserver/compressDimInternal.h>
 #include <clientserver/initStructs.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
 #include <clientserver/printStructs.h>
@@ -181,8 +182,8 @@ class SessionAbortDeferral
 //--------------------------------------------------------------------------------------
 // static globals
 
-constexpr int server_version = 11;
-static int protocol_version = 11;
+constexpr int server_version = UDA_PROTOCOL_VERSION;
+static int protocol_version = UDA_PROTOCOL_VERSION;
 static int legacy_server_version = 6;
 const static std::string server_uuid = uda::common::uuid::generate_random_uuid();
 
@@ -717,7 +718,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     // From here on any reply, an error reply included, is in the layout the client asked for. The client sets the
     // batch flags only if the peers use protocol version 11 or later, and a server cannot be older than its client.
-    reply.extended = client_block->version >= 11 &&
+    reply.extended = client_block->version >= UDA_PROTOCOL_2_10 &&
                      (client_block->clientFlags & CLIENTFLAG_BATCH_REPLY) != 0;
     reply.collect = reply.extended && (client_block->clientFlags & CLIENTFLAG_BATCH_COLLECT) != 0;
 
@@ -739,10 +740,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         AUTH_LOG(UDA_LOG_INFO, "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            auto rec = client_refusal(
+            const auto rec = client_refusal(
                 RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired, UDA_AUTH_ERR_TOKEN_EXPIRED,
                 "Session token expired mid-connection; connection closed", client_block->version, client_block->uid);
-            rec.token_error = "expired";
             record_refused_request(rec);
         }
         *server_closedown = 1;

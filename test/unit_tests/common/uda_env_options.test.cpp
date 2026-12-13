@@ -132,3 +132,19 @@ SCENARIO( "uda options stored in env vars can be interpreted", "[uda-env]" )
 
     }
 }
+
+SCENARIO( "parse_bool separates true, false and not-a-boolean", "[uda-env]" )
+{
+    for (const char* text : {"1", "true", "yes", "on", "ON", "TRUE", "YeS"}) {
+        INFO( text );
+        REQUIRE( uda_env::parse_bool(text) == std::optional<bool>(true) );
+    }
+    for (const char* text : {"0", "false", "no", "off", "OFF", "FALSE", "FaLSe"}) {
+        INFO( text );
+        REQUIRE( uda_env::parse_bool(text) == std::optional<bool>(false) );
+    }
+    for (const char* text : {"", " ", "2", "fake", "TYPO", " on", "on ", "of"}) {
+        INFO( text );
+        REQUIRE( ! uda_env::parse_bool(text).has_value() );
+    }
+}

@@ -11,6 +11,7 @@
 
 #include <logging/logging.h>
 #include <clientserver/udaErrors.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/userid.h>
@@ -46,7 +47,7 @@
 
 //------------------------------------------------ Static Globals ------------------------------------------------------
 
-int client_version = 11;
+int client_version = UDA_PROTOCOL_VERSION;
 
 //----------------------------------------------------------------------------------------------------------------------
 // FATCLIENT objects shared with server code
@@ -1064,7 +1065,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         if (batch != nullptr) {
             // Peers older than protocol 11 do not understand the flags and reply in the legacy layout, which
             // has no room for per-request errors or per-request metadata.
-            extended_batch = environment->protocol_version >= 11;
+            extended_batch = environment->protocol_version >= UDA_PROTOCOL_2_10;
             if (extended_batch) {
                 client_block.clientFlags |= CLIENTFLAG_BATCH_REPLY;
                 if (batch->collect) {

@@ -17,6 +17,11 @@ target_include_directories( test_uda_env PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_link_libraries( test_uda_env PRIVATE Catch2::Catch2WithMain )
 add_test( NAME TestUdaEnvOptions COMMAND test_uda_env )
 
+add_executable( test_tls_mode tls_mode.test.cpp )
+target_include_directories( test_tls_mode PRIVATE ${CMAKE_SOURCE_DIR}/source )
+target_link_libraries( test_tls_mode PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestTlsMode COMMAND test_tls_mode )
+
 if( TARGET client-shared )
   add_executable( test_size_user_defined_data size_user_defined_data.test.cpp )
   target_include_directories( test_size_user_defined_data PRIVATE ${CMAKE_SOURCE_DIR}/source )
