@@ -35,29 +35,30 @@ TEST_CASE("get_scalar reduces only dimensions that are all zero", "[serverProces
     CLIENT_BLOCK client_block = {0};
     client_block.get_scalar = 1;
 
-    SECTION("method 0, dim0 zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR, 0.0, 1.0);
-        serverProcessing(client_block, &s.db);
-        CHECK(s.db.rank == 0);
-        s.db.dims = nullptr;
-        s.dim = nullptr;
-    }
-    SECTION("method 0, dim0 not zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR, 5.0, 1.0);
-        serverProcessing(client_block, &s.db);
-        CHECK(s.db.rank == 1);
-    }
-    SECTION("method 4 is a linear model like method 0, not an unknown one that reduces") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 5.0, 1.0);
-        serverProcessing(client_block, &s.db);
-        CHECK(s.db.rank == 1);
-    }
-    SECTION("method 4, dim0 zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 0.0, 1.0);
-        serverProcessing(client_block, &s.db);
-        CHECK(s.db.rank == 0);
-        s.db.dims = nullptr;
-        s.dim = nullptr;
+    for (int method : {UDA_DIM_METHOD_LINEAR, UDA_DIM_METHOD_LINEAR_FMA}) {
+        CAPTURE(method);
+        SECTION("origin and step zero: all zero, reduced") {
+            Scalarish s(method, 0.0, 0.0);
+            serverProcessing(client_block, &s.db);
+            CHECK(s.db.rank == 0);
+            s.db.dims = nullptr;
+            s.dim = nullptr;
+        }
+        SECTION("zero origin but a step: a varying axis (0, 1, 2 ...), kept") {
+            Scalarish s(method, 0.0, 1.0);
+            serverProcessing(client_block, &s.db);
+            CHECK(s.db.rank == 1);
+        }
+        SECTION("non-zero origin, no step: constant but not zero, kept") {
+            Scalarish s(method, 5.0, 0.0);
+            serverProcessing(client_block, &s.db);
+            CHECK(s.db.rank == 1);
+        }
+        SECTION("non-zero origin and step, kept") {
+            Scalarish s(method, 5.0, 1.0);
+            serverProcessing(client_block, &s.db);
+            CHECK(s.db.rank == 1);
+        }
     }
 }
 
