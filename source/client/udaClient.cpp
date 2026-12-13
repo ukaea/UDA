@@ -725,7 +725,10 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             }
             // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
             // one kept from before) can no longer be used through them.
-            closeOtherConnections();
+            // A plain connection (TLS disabled for it) leaves the others alone: they stay usable by socket number.
+            if (!getUdaClientSSLDisabled()) {
+                closeOtherConnections();
+            }
         }
 #  elif !defined(FATCLIENT)
         // This client was not compiled with TLS support.  Fail early if TLS is requested

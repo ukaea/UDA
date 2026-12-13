@@ -4,6 +4,9 @@ The client alternates A, B, A, B, A through idamGetAPIWithHost. Each server writ
 asserts on those logs, not just on the client's results: with the shared TLS state of the old client the third request
 went to B over B's connection, and with plugins registered on both servers it came back as a success.
 
+Plain TCP keeps one connection per server (the test counts the connections each server accepted: a parked plain
+connection must not be closed by a visit to another server); TLS makes a new one at every switch.
+
 Scenarios: server-only and mutual TLS (and plain TCP as the control), each with distinct plugins on the two servers
 (a misrouted request fails) and with shared plugins (a misrouted request silently succeeds).
 
@@ -96,7 +99,7 @@ def served(logdir):
     return sum(1 for line in log.read_text(errors="replace").splitlines() if "test1()" in line) if log.exists() else 0
 
 
-def scenario(server, library, plugin, root, name, server_modes, client_mode, hosts, shared):
+def scenario(server, library, plugin, root, name, server_modes, client_mode, hosts, shared, connections=None):
     plugin_dir, plugin_name = str(Path(plugin).parent), Path(plugin).name
     base = {key: value for key, value in os.environ.items()
             if not key.startswith("UDA_") and key != "LD_PRELOAD"}
@@ -148,10 +151,13 @@ def scenario(server, library, plugin, root, name, server_modes, client_mode, hos
     assert done.returncode == 0, f"{name}: client failed:\n{output}"
     results = json.loads(done.stdout.decode().strip().splitlines()[-1])
     counts = {n: served(root / f"{name}-{n}") for n in "AB"}
-    expected = {"A": SEQUENCE.count("A"), "B": SEQUENCE.count("B")}
+    expected = {n: SEQUENCE.count(n) for n in "AB"}
     assert counts == expected, f"{name}: requests served per server {counts}, expected {expected}; client saw {results}"
     for result in results:
         assert result["error"] == 0, f"{name}: {result}"
+    if connections is not None:
+        accepted = {n: endpoints[n].connections for n in "AB"}
+        assert accepted == connections, f"{name}: connections accepted {accepted}, expected {connections}"
 
 
 def integration(server, library, plugin):
@@ -165,7 +171,10 @@ def integration(server, library, plugin):
         for tls_mode in ("off", "server", "mutual"):
             for shared in (False, True):
                 name = f"{tls_mode}-{'shared' if shared else 'distinct'}"
-                scenario(server, library, plugin, root, name, {"A": tls_mode, "B": tls_mode}, tls_mode, plain, shared)
+                # Plain TCP keeps one connection to each server; TLS makes a new one at every switch.
+                connections = {"A": 1, "B": 1} if tls_mode == "off" else {"A": 3, "B": 2}
+                scenario(server, library, plugin, root, name, {"A": tls_mode, "B": tls_mode}, tls_mode, plain, shared,
+                         connections)
                 print(f"ok: {tls_mode}, {'shared' if shared else 'distinct'} plugins")
         # One client can mix plain and TLS servers: with UDA_CLIENT_TLS_MODE unset, an SSL:// host name selects
         # mutual TLS for that connection alone.
