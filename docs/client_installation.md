@@ -53,6 +53,12 @@ client = pyuda.Client()
 data_object = client.get('signal-name', source) 
 ```
 
+## Installing the Linux packages
+
+On Rocky Linux 8, RHEL 8 and Ubuntu 24.04, the client (libraries, headers and `uda_cli`) can be installed from the
+UDA binary package, which also contains the server. The RPM needs EPEL. See
+[Installing the Linux packages](/UDA/server_installation#installing-the-linux-packages).
+
 ## Building a docker image
 
 ```sh

@@ -30,6 +30,87 @@ nav_order: 2
 
 The UDA server can been build on Linux and macOS. Note that the server will not run on Windows; only the client installation is supported. 
 
+## Installing the Linux packages
+
+UDA can be installed from a single binary package: an `.rpm` on Rocky Linux and RHEL 8, and a `.deb` on Ubuntu 24.04.
+Each package holds everything: the server, the client and its command-line tool, the libraries and headers, the
+bundled plugins, and the configuration files. There are no separate component packages.
+
+### Rocky Linux 8
+
+The package needs Cap'n Proto and fmt libraries that only EPEL provides, so enable EPEL first. Without it, `dnf`
+reports that nothing provides `libcapnp.so.0.7.1`, `libfmt.so.6` or `pkgconfig(fmt)`.
+
+```sh
+sudo dnf install epel-release
+sudo dnf install ./uda-*.rpm
+```
+
+### RHEL 8 (untested)
+
+RHEL does not ship `epel-release` itself. Install it from the EPEL site, then the package:
+
+```sh
+sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-8.noarch.rpm
+sudo dnf install ./uda-*.rpm
+```
+
+Some EPEL packages also need the CodeReady Builder repository; enable it if `dnf` still reports missing dependencies.
+
+### Ubuntu 24.04
+
+```sh
+sudo apt install ./uda_*.deb
+```
+
+`apt` installs the system libraries the package depends on.
+
+### What the packages install
+
+The paths are those of a package built with the `SYSTEM` layout and prefix `/usr`:
+
+| Path | Contents |
+|:-----|:---------|
+| `/usr/bin` | `uda_server`, `uda_cli`, `install_plugin` |
+| `/usr/lib64` (RPM), `/usr/lib/<multiarch>` (DEB) | the UDA libraries; plugins under `uda/plugins` |
+| `/usr/include/uda` | headers |
+| `/etc/uda` | `udaserver.cfg`, `xinetd.conf`, `udagenstruct.conf`, `README.md`, `launchd.udaserver.plist` (unused on Linux), `machine.d/`, the plugin registry `plugins/udaPlugins.conf` and one `udaPlugins_<NAME>.conf` per bundled plugin, `plugins.d/` |
+| `/usr/libexec/uda` | `udaserver.sh`, the script that each connection runs, and `rc.uda` |
+| `/usr/lib/systemd/system` | `uda.socket` (port 56565) and `uda@.service` |
+| `/usr/lib/sysusers.d/uda.conf` | creates the `uda` service user and group |
+| `/usr/lib/tmpfiles.d/uda.conf` | creates `/var/log/uda` and `/run/uda` |
+
+- **Service user.** The package creates a `uda` system user and group (through `systemd-sysusers`, which needs
+  systemd) when it is installed, and leaves them in place when the package is removed. The units and the xinetd file
+  run the server as `uda`. A source build uses `UDA_SERVICE_USER` to run as an existing user instead; the package then
+  creates no user.
+- **Service units.** Installing the package does not enable or start a listener. To use systemd or xinetd, follow
+  [Running the server](#running-the-server): the unit files are already in `/usr/lib/systemd/system`, and the xinetd
+  file is `/etc/uda/xinetd.conf`. Edit a copy of a unit in `/etc/systemd/system` rather than the file in
+  `/usr/lib/systemd/system`, which the next package upgrade replaces.
+- **Log and runtime directories.** The package creates `/var/log/uda` and `/run/uda` (the server's `/var/run/uda`),
+  owned by `uda:uda`, on installation and again at each boot, through `systemd-tmpfiles`. If you installed a
+  pre-release package, these may still belong to root: run `chown -R uda: /var/log/uda /run/uda` once.
+- **Configuration files.** Everything under `/etc/uda` is a configuration file of the package, so an upgrade does not
+  discard your edits:
+  - `.rpm` (`%config(noreplace)`): an upgrade keeps a changed file and writes the new version beside it as
+    `<file>.rpmnew`. On removal, a changed file is kept as `<file>.rpmsave`.
+  - `.deb`: an upgrade asks before replacing a changed file (with `--force-confold` it keeps yours and writes the new
+    one as `<file>.dpkg-dist`). `apt remove` leaves the files in place; `apt purge` deletes them.
+- **TLS keys.** The server reads its certificate and private key as `uda`. Make the key `root:uda` with mode `0640`,
+  in a directory that is `root:uda` and `0750`; see [Deploying UDA with TLS and OIDC
+  authentication](/UDA/authentication-deployment). A key readable only by root makes every TLS connection fail.
+- **Bundled plugins.** The registry includes the test plugins `TESTPLUGIN`, `LEGACYTEST` and `TEMPLATEPLUGIN`.
+  Remove their entries from `/etc/uda/plugins/udaPlugins.conf` on a production server if they are not wanted.
+
+### Supported distributions
+
+The `.rpm` is install-tested on Rocky Linux 8 (arm64) and the `.deb` on Ubuntu 24.04 (arm64); x86_64 packages are
+built but not yet install-tested (RHEL 8 is expected to match Rocky 8 but
+has not been tested). The packages are built without Landlock; for trust store access under Landlock in a source
+build (`ENABLE_LANDLOCK=ON`), see [Identity provider over
+HTTPS](/UDA/authentication-deployment#identity-provider-over-https).
+
 ## Building UDA
 
 Note that the most up-to-date build script will be the one used for testing in the github CI tests [here](https://github.com/ukaea/UDA/blob/release/2.8.0/.github/workflows/cmake.yml). This will contain the relevant buld steps for Ubuntu and MacOS. There are also some dockerfiles available [here](https://github.com/ukaea/UDA/tree/release/2.8.0/docker) which will show the build steps for some other Linux flavours. 
