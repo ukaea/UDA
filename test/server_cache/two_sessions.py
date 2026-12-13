@@ -136,9 +136,18 @@ def integration(server, library, plugin):
         cache_port = free_port()
         cache = None
         if memcached is not None and not os.environ.get("UDA_TEST_NO_MEMCACHED"):
-            cache = subprocess.Popen([memcached, "-l", "127.0.0.1", "-p", str(cache_port)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1)
+            command = [memcached, "-l", "127.0.0.1", "-p", str(cache_port)]
+            if os.geteuid() == 0:
+                command += ["-u", "root"]       # memcached refuses to run as root without naming the user
+            cache = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(50):
+                try:
+                    socket.create_connection(("127.0.0.1", cache_port), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("memcached did not start")
         issuer = Issuer(root)
         try:
             configuration = root / "plugins.conf"
