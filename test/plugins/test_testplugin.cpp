@@ -4,6 +4,8 @@
 #include <c++/UDA.hpp>
 #include <serialisation/capnp_serialisation.h>
 #include <client/accAPI.h>
+#include <client/udaGetAPI.h>
+#include <clientserver/udaErrors.h>
 
 TEST_CASE( "Test help function", "[plugins][TESTPLUGIN]" )
 {
@@ -1702,6 +1704,71 @@ TEST_CASE( "Run scalartest - return a simple scalar value", "[plugins][TESTPLUGI
     REQUIRE( value != nullptr );
 
     REQUIRE( value->as<int>() == 10 );
+}
+
+namespace {
+// A compressed dimension whose model is inconsistent (testplugin): the server cannot send it
+const char* const BADDIM = "TESTPLUGIN::baddimtest()";            // UNCOMPRESS_INVALID_MODEL (44)
+const char* const BADDIM_METHOD = "TESTPLUGIN::baddimmethodtest()"; // UNCOMPRESS_UNKNOWN_METHOD (45)
+
+struct ResetDimProcessing {
+    ~ResetDimProcessing()
+    {
+        uda::Client::setProperty(uda::PROP_DIMDBLE, false);
+        uda::Client::setProperty(uda::PROP_TIMEDBLE, false);
+        uda::Client::setProperty(uda::PROP_SCALAR, false);
+    }
+};
+
+// The error code the server gave the request (idamGetAPI returns it negated as the handle)
+int error_code_of(const char* request)
+{
+    const int handle = idamGetAPI(request, "");
+    if (handle < 0) {
+        return -handle;
+    }
+    const int code = getIdamErrorCode(handle);
+    udaFree(handle);
+    return code;
+}
+
+// What the server said when the request failed ("" if it did not)
+std::string failure_of(uda::Client& client, const char* request)
+{
+    try {
+        client.get(request, "");
+    } catch (const uda::ServerException& e) {
+        return e.what();
+    }
+    return "";
+}
+} // namespace
+
+// Server-side processing of dimensions (get_dimdble / get_timedble / get_scalar) must not read a model before it has been
+// checked: an invalid model is an error for the request, and the server (and so the connection) survives it
+TEST_CASE( "An invalid compressed dimension model with server-side dimension casting", "[plugins][TESTPLUGIN][dims]" )
+{
+#include "setup.inc"
+
+    ResetDimProcessing reset;
+    uda::Client client;
+    for (auto property : {uda::PROP_DIMDBLE, uda::PROP_TIMEDBLE, uda::PROP_SCALAR}) {
+        uda::Client::setProperty(uda::PROP_DIMDBLE, false);
+        uda::Client::setProperty(uda::PROP_TIMEDBLE, false);
+        uda::Client::setProperty(uda::PROP_SCALAR, false);
+        uda::Client::setProperty(property, true);
+
+        CHECK( error_code_of(BADDIM) == UNCOMPRESS_INVALID_MODEL );
+        CHECK( error_code_of(BADDIM_METHOD) == UNCOMPRESS_UNKNOWN_METHOD );
+        CHECK( failure_of(client, BADDIM).find("Invalid compressed dimension model") != std::string::npos );
+        CHECK( client.get("TESTPLUGIN::array1dtest()", "").errorCode() == 0 ); // the connection survived
+
+        CHECK_THROWS_AS( client.get_batch({"TESTPLUGIN::test0()", BADDIM}, ""), uda::UDAException );
+        CHECK( client.get("TESTPLUGIN::test0()", "").errorCode() == 0 );
+
+        CHECK( failure_of(client, BADDIM_METHOD).find("Invalid compressed dimension model") != std::string::npos );
+        CHECK( client.get("TESTPLUGIN::test0()", "").errorCode() == 0 );
+    }
 }
 
 TEST_CASE( "Run array1dtest - return a simple 1d array value", "[plugins][TESTPLUGIN]" )

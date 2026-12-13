@@ -380,6 +380,9 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
     if (client_block->get_dimdble || client_block->get_timedble || client_block->get_scalar) {
         for (int i = 0; i < data_blocks->count; ++i) {
             auto data_block = &data_blocks->data[i];
+            if (int dim_err = checkDimsBeforeProcessing(data_block)) {
+                return dim_err;
+            }
             if (serverProcessing(*client_block, data_block) != 0) {
                 UDA_THROW_ERROR(779, "Server-Side Processing Error");
             }

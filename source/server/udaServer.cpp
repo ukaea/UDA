@@ -985,6 +985,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     if (client_block->get_dimdble || client_block->get_timedble || client_block->get_scalar) {
         for (int i = 0; i < data_block_list->count; ++i) {
             DATA_BLOCK* data_block = &data_block_list->data[i];
+            if (int dim_err = checkDimsBeforeProcessing(data_block)) {
+                return dim_err;
+            }
             if (serverProcessing(*client_block, data_block) != 0) {
                 UDA_THROW_ERROR(779, "Server-Side Processing Error");
             }

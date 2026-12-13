@@ -144,6 +144,7 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
 
 static int do_call_plugin_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_index(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -347,6 +348,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_puttest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "array1dtest")) {
         err = do_array1dtest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "baddimtest")) {
+        err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
+    } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
+        err = do_baddimtest(plugin_interface, 99); // unknown method (45)
     } else if (STR_IEQUALS(request->function, "call_plugin_test")) {
         err = do_call_plugin_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "silent_error_test")) {
@@ -3982,6 +3987,36 @@ int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     data_block->dims[0].compressed = 1;
     data_block->dims[0].dim0 = 0;
     data_block->dims[0].diff = 1;
+
+    return 0;
+}
+
+// Data with a compressed dimension whose model is inconsistent: the server must report it as an error for this
+// request (UNCOMPRESS_INVALID_MODEL or UNCOMPRESS_UNKNOWN_METHOD), never send it
+static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+
+    initDataBlock(data_block);
+
+    constexpr int N = 10;
+    auto p = (double*)malloc(N * sizeof(double));
+    for (int i = 0; i < N; ++i) {
+        p[i] = i;
+    }
+    data_block->data = (char*)p;
+    data_block->data_n = N;
+    data_block->data_type = UDA_TYPE_DOUBLE;
+    data_block->rank = 1;
+    data_block->order = 0; // the time dimension, so that get_timedble reaches this dimension too
+    data_block->dims = (DIMS*)malloc(sizeof(DIMS));
+
+    initDimBlock(data_block->dims);
+    data_block->dims[0].dim_n = N;
+    data_block->dims[0].data_type = UDA_TYPE_INT;
+    data_block->dims[0].compressed = 1;
+    data_block->dims[0].method = method;
+    data_block->dims[0].udoms = 1;
 
     return 0;
 }

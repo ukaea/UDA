@@ -3,6 +3,8 @@
 #include <cstdlib>
 
 #include <logging/logging.h>
+#include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/compressDimInternal.h>
 #include <clientserver/udaTypes.h>
 
@@ -239,4 +241,13 @@ int serverProcessing(CLIENT_BLOCK client_block, DATA_BLOCK* data_block)
     }
 
     return rc;
+}
+
+int checkDimsBeforeProcessing(DATA_BLOCK* data_block)
+{
+    const int err = prepareDimsForClient(data_block);
+    if (err != 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid compressed dimension model supplied by the data source");
+    }
+    return err;
 }

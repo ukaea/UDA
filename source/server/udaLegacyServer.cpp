@@ -389,6 +389,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             // Server-Side Data Processing
 
             if (client_block.get_dimdble || client_block.get_timedble || client_block.get_scalar) {
+                if ((err = checkDimsBeforeProcessing(&data_block)) != 0) {
+                    break;
+                }
                 if (serverProcessing(client_block, &data_block) != 0) {
                     err = 779;
                     addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server-Side Processing Error");
