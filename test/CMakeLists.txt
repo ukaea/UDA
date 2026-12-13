@@ -31,6 +31,18 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plu
   endif()
 endif()
 
+if( NOT WIN32 AND ENABLE_TLS AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # Switching between two TLS servers from one client process must keep each request on its own server.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME TlsSwitch_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tls_switch/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( TlsSwitch_server_integration PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 )
+  endif()
+endif()
+
 if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
   find_package( Python3 COMPONENTS Interpreter QUIET )
   if( Python3_Interpreter_FOUND )

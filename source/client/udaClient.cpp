@@ -723,6 +723,9 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             if ((err = startUdaClientSSL()) != 0) {
                 break;
             }
+            // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
+            // one kept from before) can no longer be used through them.
+            closeOtherConnections();
         }
 #  elif !defined(FATCLIENT)
         // This client was not compiled with TLS support.  Fail early if TLS is requested
