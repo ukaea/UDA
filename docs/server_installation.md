@@ -94,13 +94,20 @@ prefix-relative path when a distribution requires a different location.
 The plugin helper accepts `--config-dir` to override its configured plugin
 configuration directory.
 
-The service templates still require deployment configuration: select an
-appropriate service user before starting the server. Layout selection does not
-create users. On Linux, `SYSTEM` installs a systemd-tmpfiles entry
-(`UDA_INSTALL_TMPFILESDIR`, default `lib/tmpfiles.d/uda.conf`) that creates the
-log and runtime directories, owned by the configuring user; the DEB and RPM
-packages apply it on install. Run `systemd-tmpfiles --create uda.conf` after a
-plain `cmake --install`.
+The services run as `UDA_SERVICE_USER`. For `SYSTEM` the default is a dedicated
+`uda` system user, which the DEB and RPM packages create on install from a
+systemd-sysusers entry (`UDA_INSTALL_SYSUSERSDIR`, default
+`lib/sysusers.d/uda.conf`; removing the package leaves the user in place). Run
+`systemd-sysusers uda.conf` after a plain `cmake --install`. Set
+`UDA_SERVICE_USER` to run as an existing user instead; nothing is created then.
+Other layouts default to the user who configures the build, as before. On Linux,
+`SYSTEM` also installs a systemd-tmpfiles entry (`UDA_INSTALL_TMPFILESDIR`,
+default `lib/tmpfiles.d/uda.conf`) that creates the log and runtime directories,
+owned by the service user; the DEB and RPM packages apply it on install. Run
+`systemd-tmpfiles --create uda.conf` after a plain `cmake --install`. The server
+reads its configuration, certificates and TLS private key as the service user: give
+the key to it (`chown root:uda`, mode `0640`, and its directory `root:uda`, `0750`),
+as described in [authentication deployment](authentication-deployment.md).
 With prefix `/usr`, configuration is under `/etc/uda`, scripts under
 `/usr/libexec/uda`, and logs under `/var/log/uda`. The runtime directory follows
 GNUInstallDirs' `CMAKE_INSTALL_RUNSTATEDIR`.

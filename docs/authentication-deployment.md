@@ -77,6 +77,16 @@ export UDA_SERVER_TLS_CERT=/etc/uda/certs/server.cert.pem
 export UDA_SERVER_TLS_KEY=/etc/uda/private/server.key.pem
 ```
 
+The server reads the key as its service user, which is `uda` for the DEB and RPM packages (and for any
+`UDA_INSTALL_LAYOUT=SYSTEM` install that does not set `UDA_SERVICE_USER`). A key that only root can read makes every
+TLS connection fail under the packaged service. Make the key readable by that user, and the directory searchable:
+
+```sh
+chown root:uda /etc/uda/private /etc/uda/private/server.key.pem
+chmod 0750 /etc/uda/private
+chmod 0640 /etc/uda/private/server.key.pem
+```
+
 Client:
 
 ```sh

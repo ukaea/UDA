@@ -159,11 +159,16 @@ if( NOT CLIENT_ONLY )
   # The SYSTEM layout logs to /var/log/uda and runs from /run/uda, which nothing else creates.
   # udaserver.sh and uda@.service fail without them, so let systemd-tmpfiles provision them.
   if( UDA_INSTALL_LAYOUT STREQUAL "SYSTEM" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" )
-    if( USER )
-      set( UDA_TMPFILES_USER "${USER}" )
+    set( UDA_TMPFILES_USER "${USER}" )
+    # The dedicated user has a group of its own (sysusers.d); an existing user (UDA_SERVICE_USER) may not, and
+    # systemd-tmpfiles skips a line whose group it cannot resolve
+    if( UDA_SERVICE_USER )
+      set( UDA_TMPFILES_GROUP "-" )
     else()
-      set( UDA_TMPFILES_USER "-" )
+      set( UDA_TMPFILES_GROUP "${USER}" )
     endif()
+    # /var/run is a legacy alias of /run, which systemd-tmpfiles warns about: name the directory it really is
+    string( REGEX REPLACE "^/var/run/" "/run/" UDA_TMPFILES_RUNDIR "${UDA_INSTALL_FULL_RUNDIR}" )
     configure_file(
       "${CMAKE_SOURCE_DIR}/source/etc/uda-tmpfiles.conf.in"
       "${CMAKE_BINARY_DIR}/etc/uda-tmpfiles.conf"
@@ -176,6 +181,17 @@ if( NOT CLIENT_ONLY )
       COMPONENT server
       PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
     )
+    # The dedicated service user: created by systemd-sysusers when the package is installed (see
+    # cmake/packaging/postinst and rpm-post). Not for an existing user chosen with UDA_SERVICE_USER.
+    if( NOT UDA_SERVICE_USER )
+      install(
+        FILES "${CMAKE_SOURCE_DIR}/source/etc/uda-sysusers.conf"
+        DESTINATION ${UDA_INSTALL_SYSUSERSDIR}
+        RENAME uda.conf
+        COMPONENT server
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+      )
+    endif()
   endif()
 endif()
 

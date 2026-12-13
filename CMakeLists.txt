@@ -42,9 +42,21 @@ project( uda VERSION ${VERSION} )
 # The installed CMake package and pkg-config consumers have their own flags.
 find_package( Threads REQUIRED )
 
-set( USER $ENV{USER} )
 
 include( UDAInstallDirs )
+
+# The user the server runs as under systemd or xinetd (uda@.service, xinetd.conf). By default the SYSTEM layout, which
+# is what the packages use, runs as a dedicated "uda" system user that the package creates (sysusers.d); any other
+# layout runs as the user who configures the build, as it always has. Set UDA_SERVICE_USER to use an existing user:
+# the package then creates nothing.
+set( UDA_SERVICE_USER "" CACHE STRING "User the installed UDA server service runs as (default: uda for the SYSTEM layout, else $USER)" )
+if( UDA_SERVICE_USER )
+  set( USER "${UDA_SERVICE_USER}" )
+elseif( UDA_INSTALL_LAYOUT STREQUAL "SYSTEM" )
+  set( USER "uda" )
+else()
+  set( USER "$ENV{USER}" )
+endif()
 include( UDALibrary )
 
 # GCC before 9.1 and Clang before 9.0 keep std::filesystem in a separate library.

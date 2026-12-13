@@ -121,6 +121,10 @@ set( CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA )
 if( _UDA_CONFFILES )
   file( WRITE "${CMAKE_BINARY_DIR}/packaging/conffiles" "${_UDA_CONFFILES_TEXT}\n" )
   list( APPEND CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_BINARY_DIR}/packaging/conffiles" )
+  # The same files for the RPM: %config(noreplace), so an upgrade keeps an edited file (the new one is written as
+  # .rpmnew) where CPack would otherwise mark them plain %config. CPack drops them from its generated file list.
+  set( CPACK_RPM_USER_FILELIST ${_UDA_CONFFILES} )
+  list( TRANSFORM CPACK_RPM_USER_FILELIST PREPEND "%config(noreplace) " )
 endif()
 
 # Debian maintainer scripts: shared libraries are registered through the ldconfig trigger, and
