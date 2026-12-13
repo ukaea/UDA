@@ -52,24 +52,10 @@ int udaInvokePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGIN_DATA* 
 
     // A plugin still using the deprecated API logs through, and records errors in, libuda_plugins_legacy: connect
     // its log to this server's for the call, then collect its errors after the plugin's own
-    UdaLegacyHooks legacy = udaLegacyFindHooks(plugin->pluginHandle);
-    if (legacy.begin != nullptr) {
-        legacy.begin(udaHostPluginLog, plugin_interface->log_context, (int)udaGetLogLevel());
-    }
-
-    // End the bracket even if the plugin throws, so the legacy library is never left pointing at this frame
     int err = 0;
     {
-        struct EndGuard {
-            UDA_LEGACY_PLUGIN_END_FUNCTION end;
-            UDA_ERROR_STACK* stack;
-            ~EndGuard()
-            {
-                if (end != nullptr) {
-                    end(stack);
-                }
-            }
-        } guard = {legacy.end, &plugin_interface->error_stack};
+        UdaLegacyBracket bracket(plugin->pluginHandle, &plugin_interface->error_stack, udaHostPluginLog,
+                                 plugin_interface->log_context, (int)udaGetLogLevel());
         err = plugin->idamPlugin(plugin_interface);
     }
     udaMoveErrorsFromStack(&plugin_interface->error_stack);

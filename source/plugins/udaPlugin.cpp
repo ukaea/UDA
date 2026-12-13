@@ -878,8 +878,7 @@ UDA_DIAGNOSTICS load_diagnostics(IDAM_PLUGIN_INTERFACE* plugin_interface)
 // True for a registered external plugin that has no callable entry point: one whose library or symbol did not load
 bool is_unloadable(const PLUGIN_DATA* plugin)
 {
-    return plugin->external == UDA_PLUGIN_EXTERNAL && plugin->plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
-           plugin->library[0] != '\0' && plugin->symbol[0] != '\0' && plugin->idamPlugin == nullptr;
+    return udaIsExternalLoadable(plugin) && plugin->idamPlugin == nullptr;
 }
 
 // The registered plugin for a parsed request, or nullptr (with an error recorded) if there is none
@@ -1098,25 +1097,10 @@ int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* pl
 
     // A plugin using the deprecated API reports through libuda_plugins_legacy: connect its log to the caller's
     // for the call and collect its errors after it, as the server does for the first plugin of a request
-    UdaLegacyHooks legacy = udaLegacyFindHooks(plugin->pluginHandle);
-    if (legacy.begin != nullptr) {
-        // A legacy plugin may be registered for version 1 and so have no log fields: its log goes through the hook.
-        // With no log of the caller's own, begin() keeps the sink in use (a legacy caller's).
-        legacy.begin(caller_logs ? nested_log : nullptr, caller_logs ? &nested_log_context : nullptr,
-                     caller_logs ? log_level : UDA_LOG_NONE);
-    }
-
-    // End the bracket even if the plugin throws, so the legacy library is never left pointing at this frame
-    struct EndGuard {
-        UDA_LEGACY_PLUGIN_END_FUNCTION end;
-        UDA_ERROR_STACK* stack;
-        ~EndGuard()
-        {
-            if (end != nullptr) {
-                end(stack);
-            }
-        }
-    } guard = {legacy.end, &child->error_stack};
+    // A legacy plugin may be registered for version 1 and so have no log fields: its log goes through the hook.
+    // With no log of the caller's own, begin() keeps the sink in use (a legacy caller's).
+    UdaLegacyBracket bracket(plugin->pluginHandle, &child->error_stack, caller_logs ? nested_log : nullptr,
+                             caller_logs ? &nested_log_context : nullptr, caller_logs ? log_level : UDA_LOG_NONE);
 
     return plugin->idamPlugin(child);
 }

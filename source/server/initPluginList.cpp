@@ -12,6 +12,7 @@
 #include <fmt/format.h>
 
 #include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
 
 #include <common/uda_env_options.hpp>
 #include <plugins/pluginAbiCheck.h>
@@ -353,8 +354,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                 // its first use (udaEnsurePluginLoaded), so a server that never calls it never pays for loading it
                 {
                     PLUGIN_DATA& entry = plugin_list->plugin[plugin_list->count];
-                    if (lazy_load && entry.external == UDA_PLUGIN_EXTERNAL && entry.plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
-                        entry.library[0] != '\0' && entry.symbol[0] != '\0') {
+                    if (lazy_load && udaIsExternalLoadable(&entry)) {
                         entry.status = UDA_PLUGIN_OPERATIONAL;
                         ++plugin_list->count;
                         break;

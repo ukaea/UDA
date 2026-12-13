@@ -17,14 +17,11 @@
 
 namespace {
 
-// A plugin that is registered as an external, operational function, file or server plugin but has not been loaded.
-// initPluginList.cpp registers the same entries without loading them when UDA_PLUGIN_LAZY_LOAD is set: keep the two in
-// step.
+// A plugin that is registered as an external, operational function, file or server plugin but has not been loaded
+// (initPluginList.cpp registers such entries without loading them when UDA_PLUGIN_LAZY_LOAD is set).
 bool registered_not_loaded(const PLUGIN_DATA* plugin)
 {
-    return plugin->external == UDA_PLUGIN_EXTERNAL && plugin->status == UDA_PLUGIN_OPERATIONAL &&
-           plugin->plugin_class != UDA_PLUGIN_CLASS_DEVICE && plugin->library[0] != '\0' &&
-           plugin->symbol[0] != '\0' && plugin->idamPlugin == nullptr;
+    return udaIsExternalLoadable(plugin) && plugin->status == UDA_PLUGIN_OPERATIONAL && plugin->idamPlugin == nullptr;
 }
 
 // Final path component of a library name, so messages sent to clients do not reveal the server's directory layout
