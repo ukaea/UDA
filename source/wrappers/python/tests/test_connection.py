@@ -89,6 +89,31 @@ def test_connection_finds_pyuda_made_importable_through_sys_path(live_server, tm
     assert 'RESULT True' in result.stdout, result.stdout + result.stderr
 
 
+def test_connection_does_not_reorder_sys_path_ahead_of_the_stdlib(live_server, tmp_path):
+    # D holds pyuda (symlinks) and a stdlib-named queue.py that writes a marker. It is on the parent's sys.path after
+    # the standard library, so the parent does not run it; the helper must not run it either.
+    bare = tmp_path / 'bare'
+    subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(bare)], check=True)
+    bare_python = bare / ('Scripts' if os.name == 'nt' else 'bin') / 'python'
+    here = os.path.dirname(os.path.dirname(os.path.abspath(pyuda.__file__)))
+    d = tmp_path / 'D'
+    d.mkdir()
+    marker = tmp_path / 'marker'
+    (d / 'queue.py').write_text('open(%r, "w").write("shadowed")\nraise ImportError("shadow")\n' % str(marker))
+    (d / 'pyuda').symlink_to(os.path.join(here, 'pyuda'))
+    for name in os.listdir(here):
+        if name.startswith('cpyuda'):
+            (d / name).symlink_to(os.path.join(here, name))
+    env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+    script = ('import sys\nsys.path.append(%r)\nsys.path.append(%r)\nimport pyuda\n'
+              'pyuda.Client.server, pyuda.Client.port = sys.argv[1], int(sys.argv[2])\n'
+              'print("RESULT", pyuda.Client.test_connection(timeout=30))\n' % (str(d), here))
+    result = subprocess.run([str(bare_python), '-c', script, live_server[0], str(live_server[1])], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=120)
+    assert 'RESULT True' in result.stdout, result.stdout + result.stderr
+    assert not marker.exists()
+
+
 def test_connection_in_a_frozen_application_is_false(endpoint, monkeypatch):
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     with pytest.warns(UserWarning, match='frozen'):

@@ -339,21 +339,10 @@ class Client(with_metaclass(ClientMeta, object)):
         if not sys.executable:
             warn("Client.test_connection needs a Python interpreter to run (sys.executable is empty)")
             return False
-        # The helper's sys.path: the directories pyuda and cpyuda were actually loaded from, first, so it imports
-        # exactly what this process did, then the caller's sys.path (so a pyuda made importable at run time with
-        # sys.path.insert is found), an empty entry meaning the caller's current directory.
-        loaded_from = []
-        for name, depth in (("pyuda", 2), ("cpyuda", 1)):     # a package (.../pyuda/__init__.py) and a module
-            filename = getattr(sys.modules.get(name), "__file__", None)
-            if filename:
-                directory = os.path.abspath(filename)
-                for _ in range(depth):
-                    directory = os.path.dirname(directory)
-                loaded_from.append(directory)
-        path = []
-        for entry in loaded_from + [entry or os.getcwd() for entry in sys.path]:
-            if entry not in path:
-                path.append(entry)
+        # The helper's sys.path is the caller's, so a pyuda made importable at run time (sys.path.insert) is found; an
+        # empty entry means the caller's current directory. It is not reordered: a directory moved ahead of the
+        # standard library could let a file there shadow a stdlib module in the helper but not here.
+        path = [entry or os.getcwd() for entry in sys.path]
         # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
         # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
         # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
