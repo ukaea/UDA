@@ -4011,7 +4011,8 @@ static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface)
 // Open <path> for writing for puttest, only if it is a file directly in the directory named by the server's UDA_PUT_DIR:
 // the plugin would otherwise let any client truncate any file the server user can write. The directory part of the path,
 // resolved with realpath (so ".." and symlinked directories lead nowhere), must be that directory itself; the name is
-// opened relative to the directory opened once (O_DIRECTORY | O_NOFOLLOW) without O_TRUNC, and refused unless it is a
+// opened relative to the directory opened once (O_DIRECTORY | O_NOFOLLOW) without O_TRUNC (and O_NONBLOCK, so that a FIFO
+// without a reader fails with ENXIO instead of blocking), and refused unless it is a
 // regular file with a single link (a hard link could be a file elsewhere); only then is it truncated.
 // Returns nullptr with a reason.
 static FILE* puttest_open(const std::string& path, const char** reason)
@@ -4043,7 +4044,7 @@ static FILE* puttest_open(const std::string& path, const char** reason)
         *reason = "puttest: unable to open UDA_PUT_DIR";
         return nullptr;
     }
-    const int fd = openat(root_fd, name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    const int fd = openat(root_fd, name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
     close(root_fd);
     if (fd < 0) {
         *reason = "puttest: unable to open the output file";
@@ -4055,7 +4056,12 @@ static FILE* puttest_open(const std::string& path, const char** reason)
         *reason = "puttest: the output file is not a plain file with a single link";
         return nullptr;
     }
-    return fdopen(fd, "w");
+    FILE* file = fdopen(fd, "w");
+    if (file == nullptr) {
+        close(fd);
+        *reason = "puttest: unable to open the output file";
+    }
+    return file;
 }
 #endif
 
