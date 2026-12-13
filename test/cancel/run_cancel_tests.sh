@@ -3,8 +3,10 @@
 # do, via test/e2e/keycloak/inetd_shim.py), run plugin_test_cancel against it, and check how the server
 # processes ended. Works on Linux and macOS from a build tree; needs python3 and, for --tls, openssl.
 #
-#   test/cancel/run_cancel_tests.sh <build-dir> [--tls | --no-abort]
+#   test/cancel/run_cancel_tests.sh <build-dir> [--tls | --no-abort | --no-put-dir]
 #
+# --no-put-dir starts the servers without UDA_PUT_DIR and runs the [putdir-unset] test: TESTPLUGIN's
+# puttest must refuse and create nothing.
 # --no-abort runs the servers with UDA_SERVER_SESSION_ABORT=0 and the [noabort] test (a stray
 # urgent byte is ignored) and checks that no server exited with the abort status.
 #
@@ -16,6 +18,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
 BUILD="$(cd "${1:?usage: run_cancel_tests.sh <build-dir> [--tls]}" && pwd)"
 TLS=0; [ "${2:-}" = "--tls" ] && TLS=1
+NOPUTDIR=0; [ "${2:-}" = "--no-put-dir" ] && NOPUTDIR=1
 NOABORT=0; [ "${2:-}" = "--no-abort" ] && NOABORT=1
 
 WORK="$(mktemp -d)"
@@ -32,7 +35,7 @@ mkdir -p "$WORK/log"
 export UDA_PLUGIN_CONFIG="$WORK/plugins.conf" UDA_SARRAY_CONFIG="$SRC/source/etc/udagenstruct.conf" \
        UDA_LOG="$WORK/log" UDA_LOG_LEVEL=${CANCEL_TEST_LOG_LEVEL:-ERROR} UDA_LANDLOCK=OFF UDA_PLUGIN_DEBUG_SINGLEFILE=1
 # TESTPLUGIN's puttest writes only under this directory (set in the server's environment, which is what restricts it)
-export UDA_PUT_DIR="$WORK"
+[ $NOPUTDIR = 1 ] || export UDA_PUT_DIR="$WORK"
 [ $NOABORT = 1 ] && export UDA_SERVER_SESSION_ABORT=0
 # No random sleep between connect attempts, so a connect to a refused port fails at once.
 export UDA_MAX_SOCKET_DELAY=0
@@ -53,7 +56,7 @@ SHIM_PID=$!
 for _ in $(seq 40); do (echo > /dev/tcp/127.0.0.1/"$PORT") 2>/dev/null && break; sleep 0.25; done
 
 run_tests() { # catch filter
-  env "${CLIENT_ENV[@]+"${CLIENT_ENV[@]}"}" UDA_HOST=localhost UDA_PORT="$PORT" UDA_PUT_DIR="$WORK" UDA_SHIM_PID="$SHIM_PID" \
+  env "${CLIENT_ENV[@]+"${CLIENT_ENV[@]}"}" UDA_HOST=localhost UDA_PORT="$PORT" UDA_PUT_DIR="$WORK" UDA_PUT_DIR_UNSET_ON_SERVER=$NOPUTDIR UDA_SHIM_PID="$SHIM_PID" \
       "$BUILD/test/plugins/plugin_test_cancel" "$@"
 }
 echo "== plugin_test_cancel (tls=$TLS, port $PORT)"
@@ -61,7 +64,7 @@ echo "== plugin_test_cancel (tls=$TLS, port $PORT)"
 # (one per connection), how they exited, and the elapsed time. Printed for every run, not only failures.
 # A final invocation of all cases in one client process follows, so that a case that starts from the
 # state the previous one left behind (reconnect after an abort, forked child, ...) is still covered.
-FILTER="${CANCEL_TEST_FILTER:-$([ $NOABORT = 1 ] && echo "[noabort]" || echo "[cancel]")}"
+FILTER="${CANCEL_TEST_FILTER:-$([ $NOABORT = 1 ] && echo "[noabort]" || { [ $NOPUTDIR = 1 ] && echo "[putdir-unset]" || echo "[cancel]"; })}"
 RC=0; CASES=0
 
 summary() { # label rc seconds status-lines-before
@@ -92,6 +95,10 @@ done < <(run_tests "$FILTER" --list-test-names-only 2>/dev/null | sed '/^$/d')
 run_case "(all cases, one process)" "$FILTER"
 sleep 1
 
+if [ $NOPUTDIR = 1 ]; then
+  [ $RC = 0 ] && echo "RESULT cancel tests (no UDA_PUT_DIR): PASS" || echo "RESULT cancel tests (no UDA_PUT_DIR): FAIL"
+  exit $RC
+fi
 if [ $NOABORT = 1 ]; then
   ABORTED=$(grep -c " exit \(151\|144\)$" "$WORK/status.log" 2>/dev/null || true)
   echo "== server exits: ${ABORTED:-0} aborted (expected 0)"

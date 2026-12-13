@@ -577,6 +577,27 @@ TEST_CASE( "puttest refuses a path outside UDA_PUT_DIR", "[plugins][TESTPLUGIN][
     std::remove(outside.c_str());
 }
 
+// A server without UDA_PUT_DIR refuses puttest altogether (run_cancel_tests.sh --no-put-dir starts such servers).
+TEST_CASE( "puttest is refused when the server has no UDA_PUT_DIR", "[plugins][TESTPLUGIN][putdir-unset]" )
+{
+#include "setup.inc"
+
+    const char* unset = std::getenv("UDA_PUT_DIR_UNSET_ON_SERVER");
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    if (unset == nullptr || std::string(unset) != "1" || dir == nullptr) {
+        SUCCEED("needs servers without UDA_PUT_DIR: see run_cancel_tests.sh --no-put-dir");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+    const std::string path = std::string(dir) + "/uda_putdir_unset_" + std::to_string(getpid());
+    std::remove(path.c_str());
+    const std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=0)";
+    CHECK( idamGetAPI(signal.c_str(), "") < 0 );
+    struct stat st;
+    CHECK( stat(path.c_str(), &st) != 0 );
+    CHECK( stat((path + ".pid").c_str(), &st) != 0 );
+}
+
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
 // closes the dead session, and later gets, on this and other threads, reconnect cleanly.
 TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[plugins][TESTPLUGIN][cancel][children]" )
