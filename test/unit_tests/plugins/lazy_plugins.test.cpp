@@ -16,6 +16,7 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
+#include <clientserver/udaStructs.h>
 #include <clientserver/udaDiagnostics.h>
 #include <plugins/udaPlugin.h>
 #include <server/getPluginAddress.h>
@@ -27,7 +28,35 @@
 
 void resetPlugins(const PLUGINLIST* plugin_list);
 
+// macOS AddressSanitizer cannot run this test (uda-r3c.52). The test dlopens and dlcloses plugin libraries, and on macOS
+// ASan leaves the shadow of an unloaded image poisoned. A later dlopen that maps a library over that address range then
+// faults inside ASan's own registration of the new image's globals (strcmp in getsectiondata, or a memset in a static
+// initialiser), at a point that moves from run to run. A 6-line instrumented dylib that is dlopen()ed and dlclose()ed in
+// a loop fails the same way, and the test passes with RTLD_NODELETE: it is an ASan artefact, not a loader bug, and Linux
+// ASan, which does not have the problem, runs the whole test.
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__APPLE__) && (defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer))
+#define LAZY_PLUGINS_SKIP_ASAN_MACOS 1
+#endif
+
+#ifdef LAZY_PLUGINS_SKIP_ASAN_MACOS
+
+TEST_CASE( "Lazy plugin loading is not run under macOS AddressSanitizer (uda-r3c.52)", "[lazy_plugins]" )
+{
+    SKIP( "dlopen/dlclose under macOS ASan faults in ASan's own image registration; see the comment at the top" );
+}
+
+#else
+
 namespace {
+
+// Frees the data a plugin returned in a DATA_BLOCK, also when a REQUIRE throws
+struct DataBlockGuard {
+    DATA_BLOCK* block;
+    ~DataBlockGuard() { freeDataBlock(block); }
+};
 
 const std::string kHelp = HELP_PLUGIN_LIB;
 const std::string kLegacy = LEGACYTEST_PLUGIN_LIB;
@@ -341,6 +370,7 @@ TEST_CASE( "Lazy: HELP::services lists registered plugins that are not loaded ye
     strcpy(request.function, "services");
     DATA_BLOCK data_block = {};
     initDataBlock(&data_block);
+    DataBlockGuard data_block_guard{&data_block};
     udaInitHostPluginInterface(iface.get());
     iface->request_data = &request;
     iface->environment = &r.environment;
@@ -496,6 +526,7 @@ TEST_CASE( "Lazy: udaDispatchPlugin loads a plugin that is not loaded yet", "[la
     child->pluginList = &r.list;
     DATA_BLOCK data_block = {};
     initDataBlock(&data_block);
+    DataBlockGuard data_block_guard{&data_block};
     child->data_block = &data_block;
     strcpy(request.function, "services");
 
@@ -530,3 +561,5 @@ TEST_CASE( "Eager: a plugin calling a plugin that failed to load at start gets t
     }
     REQUIRE( reported );
 }
+
+#endif // LAZY_PLUGINS_SKIP_ASAN_MACOS
