@@ -439,6 +439,45 @@ TEST_CASE( "An abort during a put leaves the file intact", "[plugins][TESTPLUGIN
     std::remove(pid_path.c_str());
 }
 
+// A plugin's own thread may be the one that takes the abort signal (the kernel delivers it to any thread that does not
+// block it). The server's deferral is on its own thread only, so the handler must hand the signal over to it: a put in
+// progress is finished and answered, as when the main thread takes the signal.
+TEST_CASE( "An abort taken by a plugin thread during a put leaves the file intact", "[plugins][TESTPLUGIN][cancel][put][thread]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    // A thread of the plugin, started during a get
+    const int worker = idamGetAPI("TESTPLUGIN::workerstart()", "");
+    REQUIRE( worker >= 0 );
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_putthread_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+
+    // The plugin signals its own thread with SIGURG between the two halves of the file
+    const std::string instruction = "TESTPLUGIN::puttest(path=" + path + ", seconds=2, killworker=1)";
+    const int put_handle = idamPutAPI(instruction.c_str(), nullptr);
+    REQUIRE( put_handle >= 0 );     // the server replied before acting on the abort
+
+    std::ifstream written(path);
+    std::stringstream content;
+    content << written.rdbuf();
+    REQUIRE( content.str() == "first half\nsecond half\n" );
+
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    // The forwarded abort then ends the server.
+    REQUIRE( wait_until([&] { return kill(static_cast<pid_t>(server_pid), 0) != 0; }, 5) );
+    get_scalar();
+    REQUIRE( get_scalar() == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get
 // closes the dead session, and later gets, on this and other threads, reconnect cleanly.
 TEST_CASE( "A get whose server exits mid-request leaves the client usable", "[plugins][TESTPLUGIN][cancel][children]" )

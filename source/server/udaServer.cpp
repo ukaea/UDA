@@ -89,9 +89,21 @@ constexpr int SERVER_SESSION_ABORTED_EXIT = 128 + SIGURG;
 // at the plugin's redirect file, which is not where the abort message belongs.
 int abort_message_fd = -1;
 
+// The thread that runs the server (the one that called enable_session_abort): the only one that holds SIGURG off
+// while a request is received or a put is written (SessionAbortDeferral).
+pthread_t abort_main_thread;
+
 void abort_session(int)
 {
     // Async-signal-safe throughout: no destructors, atexit handlers or stdio flushing.
+
+    // The kernel delivers this process-directed signal to any thread that does not block it, such as a thread a plugin
+    // created. Pass it on to the server's own thread and return: that thread acts on it when it is not deferring it, so
+    // an abort never ends the server half-way through reading a request or writing a put.
+    if (!pthread_equal(pthread_self(), abort_main_thread)) {
+        pthread_kill(abort_main_thread, SIGURG);
+        return;
+    }
 
     static const char message[] = "UDA server: session aborted by client\n";
     ssize_t ignored = write(abort_message_fd >= 0 ? abort_message_fd : STDERR_FILENO, message, sizeof(message) - 1);
@@ -117,6 +129,7 @@ void abort_session(int)
 // aborted early, and the server stops when the client connection closes.
 void enable_session_abort()
 {
+    abort_main_thread = pthread_self();
     abort_message_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     struct sigaction action = {};
     action.sa_handler = abort_session;

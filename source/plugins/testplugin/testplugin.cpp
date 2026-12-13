@@ -28,6 +28,8 @@
 #include <thread>
 #ifndef _WIN32
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 #endif
 #include <vector>
 
@@ -142,6 +144,8 @@ static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
@@ -346,6 +350,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
         err = do_puttest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "workerstart")) {
+        err = do_workerstart(plugin_interface);
     } else if (STR_IEQUALS(request->function, "array1dtest")) {
         err = do_array1dtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "baddimtest")) {
@@ -3931,9 +3937,35 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     return do_scalartest(plugin_interface);
 }
 
+#ifndef _WIN32
+// The thread of workerstart(): a thread of the plugin's own, which does not block SIGURG
+static pthread_t g_worker_thread;
+static bool g_worker_started = false;
+#endif
+
+// workerstart(): start a thread of the plugin's own, once, that stays for the life of the server process. For the
+// session-abort tests: a later puttest(..., killworker=1) signals it.
+static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+#ifndef _WIN32
+    if (!g_worker_started) {
+        std::thread worker([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        });
+        g_worker_thread = worker.native_handle();
+        worker.detach();
+        g_worker_started = true;
+    }
+#endif
+    return do_scalartest(plugin_interface);
+}
+
 // puttest(path=<file>, seconds=N): a put that takes N seconds to write <file> in two halves,
 // and records its process id in <file>.pid first, for the session-abort tests (an abort that
-// arrives during the put must leave <file> complete).
+// arrives during the put must leave <file> complete). With killworker, the thread started by
+// workerstart() is sent SIGURG between the halves: the server's abort must still wait for the put.
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     REQUEST_DATA* request = plugin_interface->request_data;
@@ -3957,6 +3989,15 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     fputs("first half\n", file);
     fflush(file);
+#ifndef _WIN32
+    if (findValue(&request->nameValueList, "killworker")) {
+        if (!g_worker_started) {
+            fclose(file);
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest: killworker needs workerstart() first");
+        }
+        pthread_kill(g_worker_thread, SIGURG);
+    }
+#endif
     std::this_thread::sleep_for(std::chrono::seconds(seconds));
     fputs("second half\n", file);
     fclose(file);

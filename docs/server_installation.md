@@ -283,6 +283,9 @@ started by plugins. Buffered log output of that request may be lost.
   retries add further servers.
 - Sessions aborted before the server has installed its handler (during start-up or the TLS
   handshake) end with the normal start-up error status instead of 151.
+- A plugin's own threads are not a way round the server's deferral: if one of them takes the abort
+  signal, the server passes it to its own thread, which acts on it only after the request has been
+  read or a put has been answered.
 - A server also blocks the abort signal while it receives a request and, for a put, until it has
   sent the reply, so a put is never cut short and is reported as successful.
 - Security: the abort is TCP urgent data, not part of the TLS stream. An on-path attacker who can
