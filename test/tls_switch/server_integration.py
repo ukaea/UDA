@@ -25,7 +25,7 @@ SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
 SEQUENCE = ["A", "B", "A", "B", "A"]
 
 
-def client(library, ports, request_a, request_b):
+def client(library, ports, request_a, request_b, host_a, host_b):
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -33,9 +33,10 @@ def client(library, ports, request_a, request_b):
     uda.getIdamErrorMsg.restype = ctypes.c_char_p
     port = dict(zip("AB", (int(p) for p in ports.split(","))))
     request = {"A": request_a, "B": request_b}
+    host = {"A": host_a, "B": host_b}
     results = []
     for name in SEQUENCE:
-        handle = uda.idamGetAPIWithHost(request[name].encode(), b"", b"127.0.0.1", port[name])
+        handle = uda.idamGetAPIWithHost(request[name].encode(), b"", host[name].encode(), port[name])
         results.append({"server": name, "handle": handle,
                         "error": uda.getIdamErrorCode(handle), "message": uda.getIdamErrorMsg(handle).decode()})
     print(json.dumps(results))
@@ -95,7 +96,7 @@ def served(logdir):
     return sum(1 for line in log.read_text(errors="replace").splitlines() if "test1()" in line) if log.exists() else 0
 
 
-def scenario(server, library, plugin, root, tls_mode, shared):
+def scenario(server, library, plugin, root, name, server_modes, client_mode, hosts, shared):
     plugin_dir, plugin_name = str(Path(plugin).parent), Path(plugin).name
     base = {key: value for key, value in os.environ.items()
             if not key.startswith("UDA_") and key != "LD_PRELOAD"}
@@ -111,13 +112,13 @@ def scenario(server, library, plugin, root, tls_mode, shared):
         return f"{name},function,testplugin,{plugin_name},*,1,1,1,Test,{name}::test1()\n"
 
     endpoints = {}
-    name = f"{tls_mode}-{'shared' if shared else 'distinct'}"
     for server_name, plugin_names in (("A", ["TESTPLUGIN"]), ("B", ["TESTPLUGIN"] if shared else ["TESTB"])):
         logdir = root / f"{name}-{server_name}"
         logdir.mkdir()
         configuration = logdir / "plugins.conf"
         configuration.write_text("".join(line(n) for n in plugin_names))
         env = dict(base, UDA_LOG=str(logdir) + "/", UDA_PLUGIN_CONFIG=str(configuration))
+        tls_mode = server_modes[server_name]
         if tls_mode != "off":
             env.update(UDA_SERVER_TLS_MODE=tls_mode, UDA_SERVER_TLS_CERT=str(root / "srv.pem"),
                        UDA_SERVER_TLS_KEY=str(root / "srv.key"))
@@ -127,16 +128,18 @@ def scenario(server, library, plugin, root, tls_mode, shared):
             env["UDA_SERVER_TLS_MODE"] = "off"
         endpoints[server_name] = Endpoint(server, env)
 
-    client_env = dict(base, UDA_LOG=str(root / f"{name}-client") + "/", UDA_CLIENT_TLS_MODE=tls_mode)
+    client_env = dict(base, UDA_LOG=str(root / f"{name}-client") + "/")
+    if client_mode is not None:
+        client_env["UDA_CLIENT_TLS_MODE"] = client_mode
     (root / f"{name}-client").mkdir()
-    if tls_mode != "off":
+    if any(mode != "off" for mode in server_modes.values()):
         client_env["UDA_CLIENT_TLS_CA_CERT"] = str(root / "ca.pem")
-    if tls_mode == "mutual":
+    if "mutual" in server_modes.values() or client_mode == "mutual":
         client_env.update(UDA_CLIENT_TLS_CERT=str(root / "cli.pem"), UDA_CLIENT_TLS_KEY=str(root / "cli.key"))
     ports = ",".join(str(endpoints[n].port) for n in "AB")
     try:
         done = subprocess.run([sys.executable, __file__, "--client", library, ports, "TESTPLUGIN::test1()",
-                               "TESTPLUGIN::test1()" if shared else "TESTB::test1()"],
+                               "TESTPLUGIN::test1()" if shared else "TESTB::test1()", hosts["A"], hosts["B"]],
                               env=client_env, capture_output=True, timeout=60 * SCALE)
     finally:
         for endpoint in endpoints.values():
@@ -158,10 +161,21 @@ def integration(server, library, plugin):
     with tempfile.TemporaryDirectory(prefix="uda-tls-switch-") as temporary:
         root = Path(temporary)
         make_certificates(root)
+        plain = {"A": "127.0.0.1", "B": "127.0.0.1"}
         for tls_mode in ("off", "server", "mutual"):
             for shared in (False, True):
-                scenario(server, library, plugin, root, tls_mode, shared)
+                name = f"{tls_mode}-{'shared' if shared else 'distinct'}"
+                scenario(server, library, plugin, root, name, {"A": tls_mode, "B": tls_mode}, tls_mode, plain, shared)
                 print(f"ok: {tls_mode}, {'shared' if shared else 'distinct'} plugins")
+        # One client can mix plain and TLS servers: with UDA_CLIENT_TLS_MODE unset, an SSL:// host name selects
+        # mutual TLS for that connection alone.
+        for first, second in (("off", "mutual"), ("mutual", "off")):
+            for shared in (False, True):
+                name = f"mixed-{first}-{second}-{'shared' if shared else 'distinct'}"
+                hosts = {n: ("SSL://127.0.0.1" if mode == "mutual" else "127.0.0.1")
+                         for n, mode in zip("AB", (first, second))}
+                scenario(server, library, plugin, root, name, {"A": first, "B": second}, None, hosts, shared)
+                print(f"ok: A {first}, B {second}, {'shared' if shared else 'distinct'} plugins")
     return 0
 
 
