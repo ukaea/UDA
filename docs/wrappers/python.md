@@ -43,7 +43,11 @@ answered, `False` if the request failed (for example an authentication failure),
 and raises `TimeoutError` if there is no reply in time. The native client retries
 a refused connection for several seconds, so a server that is down normally shows
 as a `TimeoutError`. It needs a Python interpreter to run: in a frozen or embedded
-application where `sys.executable` is not Python it returns `False` with a warning.
+application (PyInstaller and the like), where `sys.executable` is the application itself,
+it returns `False` with a warning; embedded hosts such as uWSGI or mod_wsgi, where
+`sys.executable` is not Python, are not supported either. The helper interpreter runs
+isolated (`-I`) with the caller's `sys.path`, so user-site `.pth` hooks such as those
+of `pip install --user -e` are not processed.
 
 `Client.test_tcp_connection(timeout=...)` is the quick check that the server
 accepts a TCP connection within `timeout` seconds (`True`, `False` if refused,

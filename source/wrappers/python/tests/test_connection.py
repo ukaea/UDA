@@ -71,16 +71,36 @@ def test_connection_start_up_is_not_counted_against_the_timeout(live_server, end
 
 
 def test_connection_finds_pyuda_made_importable_through_sys_path(live_server, tmp_path):
-    # A parent that can import pyuda only through sys.path.insert (no PYTHONPATH): the helper gets the same path
+    # A control: the interpreter running the parent is a bare venv in which pyuda is not importable, so the helper
+    # (which runs the same interpreter) finds pyuda only through the sys.path it is given. The parent gets pyuda by
+    # sys.path.insert of the directory this test imported it from.
+    bare = tmp_path / 'bare'
+    subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(bare)], check=True)
+    bare_python = bare / ('Scripts' if os.name == 'nt' else 'bin') / 'python'
     here = os.path.dirname(os.path.dirname(os.path.abspath(pyuda.__file__)))
-    code = ('import sys, pyuda\n'
-            'pyuda.Client.server, pyuda.Client.port = sys.argv[1], int(sys.argv[2])\n'
-            'print(pyuda.Client.test_connection(timeout=30))\n')
-    child_env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
-    script = ('import sys\nsys.path.insert(0, %r)\n' % here) + code
-    result = subprocess.run([sys.executable, '-c', script, live_server[0], str(live_server[1])], cwd=tmp_path,
-                            env=child_env, capture_output=True, text=True, timeout=120)
-    assert result.stdout.strip().endswith('True'), result.stdout + result.stderr
+    env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+    probe = subprocess.run([str(bare_python), '-c', 'import pyuda'], env=env, capture_output=True, cwd=tmp_path)
+    assert probe.returncode != 0, 'pyuda is importable in the bare venv: the control is void'
+    script = ('import sys\nsys.path.insert(0, %r)\nimport pyuda\n'
+              'pyuda.Client.server, pyuda.Client.port = sys.argv[1], int(sys.argv[2])\n'
+              'print("RESULT", pyuda.Client.test_connection(timeout=30))\n' % here)
+    result = subprocess.run([str(bare_python), '-c', script, live_server[0], str(live_server[1])], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=120)
+    assert 'RESULT True' in result.stdout, result.stdout + result.stderr
+
+
+def test_connection_in_a_frozen_application_is_false(endpoint, monkeypatch):
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    with pytest.warns(UserWarning, match='frozen'):
+        assert pyuda.Client.test_connection(timeout=1) is False
+
+
+def test_connection_leaves_no_open_pipe(live_server, endpoint, recwarn):
+    pyuda.Client.server, pyuda.Client.port = live_server
+    assert pyuda.Client.test_connection(timeout=30) is True
+    import gc
+    gc.collect()
+    assert not [w for w in recwarn if issubclass(w.category, ResourceWarning)]
 
 
 def test_connection_ignores_a_stray_cpyuda_in_the_current_directory(live_server, endpoint, tmp_path, monkeypatch):

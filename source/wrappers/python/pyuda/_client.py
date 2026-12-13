@@ -328,15 +328,32 @@ class Client(with_metaclass(ClientMeta, object)):
         retrying a refused connection for several seconds, so a server that is down normally shows as a TimeoutError
         here: use test_tcp_connection() for a quick reachability check.
 
-        Needs a Python interpreter to run: in a frozen or embedded application where sys.executable is not Python it
-        returns False (with a warning if the interpreter cannot be started).
+        Needs a Python interpreter to run: in a frozen application (PyInstaller and the like) or an embedded host
+        where sys.executable is not Python it returns False with a warning (embedded hosts such as uWSGI or
+        mod_wsgi are not supported). The helper runs isolated (-I), so user-site .pth hooks such as those of
+        ``pip install --user -e`` are not processed; the caller's sys.path is passed to it instead.
         """
+        if getattr(sys, "frozen", False):
+            warn("Client.test_connection is not supported in a frozen application (sys.executable is the application)")
+            return False
         if not sys.executable:
             warn("Client.test_connection needs a Python interpreter to run (sys.executable is empty)")
             return False
-        # The caller's sys.path, so a pyuda made importable at run time (sys.path.insert) is found; an empty entry
-        # means the caller's current directory
-        path = [entry or os.getcwd() for entry in sys.path]
+        # The helper's sys.path: the directories pyuda and cpyuda were actually loaded from, first, so it imports
+        # exactly what this process did, then the caller's sys.path (so a pyuda made importable at run time with
+        # sys.path.insert is found), an empty entry meaning the caller's current directory.
+        loaded_from = []
+        for name, depth in (("pyuda", 2), ("cpyuda", 1)):     # a package (.../pyuda/__init__.py) and a module
+            filename = getattr(sys.modules.get(name), "__file__", None)
+            if filename:
+                directory = os.path.abspath(filename)
+                for _ in range(depth):
+                    directory = os.path.dirname(directory)
+                loaded_from.append(directory)
+        path = []
+        for entry in loaded_from + [entry or os.getcwd() for entry in sys.path]:
+            if entry not in path:
+                path.append(entry)
         # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
         # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
         # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
@@ -390,6 +407,7 @@ class Client(with_metaclass(ClientMeta, object)):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+            proc.stdout.close()
 
     @classmethod
     def test_tcp_connection(cls, timeout=1):
