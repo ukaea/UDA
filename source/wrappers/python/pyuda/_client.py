@@ -13,8 +13,9 @@ from six import with_metaclass
 import logging
 import math
 from progress.bar import Bar
-from collections import namedtuple
+from collections import deque, namedtuple
 from collections.abc import Iterable
+import json
 import os
 import queue
 import socket
@@ -35,6 +36,22 @@ BatchItem = namedtuple("BatchItem", "data error")
 
 # Client.test_connection: the longest to wait for the helper interpreter to start and import pyuda
 _TEST_CONNECTION_START_TIMEOUT = 60
+
+# The program run by Client.test_connection in a fresh interpreter (argv: sys.path as JSON, host, port). It runs with -I
+# (no current directory or user site on the path, no PYTHON* variables), so the path is set from the caller's before
+# anything is imported.
+_TEST_CONNECTION_SCRIPT = (
+    "import json, sys\n"
+    "sys.path[:] = json.loads(sys.argv[1])\n"
+    "import cpyuda, pyuda\n"
+    "pyuda.Client.server = sys.argv[2]\n"
+    "pyuda.Client.port = int(sys.argv[3])\n"
+    "print('ready', flush=True)\n"
+    "try:\n"
+    "    print('answer', bool(cpyuda.get_data('help::help()', '').is_string()), flush=True)\n"
+    "except BaseException:\n"
+    "    print('answer', False, flush=True)\n"
+)
 
 
 class ClientMeta(type):
@@ -310,26 +327,37 @@ class Client(with_metaclass(ClientMeta, object)):
         server without the HELP plugin). Raises TimeoutError if there was no reply in time. The native client keeps
         retrying a refused connection for several seconds, so a server that is down normally shows as a TimeoutError
         here: use test_tcp_connection() for a quick reachability check.
+
+        Needs a Python interpreter to run: in a frozen or embedded application where sys.executable is not Python it
+        returns False (with a warning if the interpreter cannot be started).
         """
-        script = (
-            "import sys\n"
-            "import cpyuda, pyuda\n"
-            "pyuda.Client.server = sys.argv[1]\n"
-            "pyuda.Client.port = int(sys.argv[2])\n"
-            "print('ready', flush=True)\n"
-            "try:\n"
-            "    print('answer', bool(cpyuda.get_data('help::help()', '').is_string()), flush=True)\n"
-            "except BaseException:\n"
-            "    print('answer', False, flush=True)\n"
-        )
-        proc = subprocess.Popen([sys.executable, "-c", script, str(cls.server), str(cls.port)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, env=dict(os.environ))
+        if not sys.executable:
+            warn("Client.test_connection needs a Python interpreter to run (sys.executable is empty)")
+            return False
+        # The caller's sys.path, so a pyuda made importable at run time (sys.path.insert) is found; an empty entry
+        # means the caller's current directory
+        path = [entry or os.getcwd() for entry in sys.path]
+        # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
+        # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
+        # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
+        try:
+            proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
+                                     str(cls.server), str(cls.port)],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, env=dict(os.environ))
+        except OSError as ex:
+            warn("Client.test_connection could not start %r: %s" % (sys.executable, ex))
+            return False
+        tail = deque(maxlen=20)
         lines = queue.Queue()
 
         def pump():
             for line in proc.stdout:
-                lines.put(line.strip())
+                line = line.strip()
+                if line.startswith(("ready", "answer")):
+                    lines.put(line)
+                else:
+                    tail.append(line)
             lines.put(None)
 
         threading.Thread(target=pump, daemon=True).start()
@@ -346,7 +374,10 @@ class Client(with_metaclass(ClientMeta, object)):
         try:
             try:
                 if wait_for("ready", _TEST_CONNECTION_START_TIMEOUT) is None:
-                    return False        # the interpreter or pyuda import failed
+                    # the interpreter could not start or import pyuda
+                    warn("Client.test_connection: the helper interpreter exited before connecting: %s"
+                         % " | ".join(tail))
+                    return False
             except queue.Empty:
                 raise TimeoutError("Connection test could not start a Python interpreter in %d seconds"
                                    % _TEST_CONNECTION_START_TIMEOUT) from None

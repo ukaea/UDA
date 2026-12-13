@@ -42,12 +42,13 @@ authentication where the server needs them. It returns `True` if the server
 answered, `False` if the request failed (for example an authentication failure),
 and raises `TimeoutError` if there is no reply in time. The native client retries
 a refused connection for several seconds, so a server that is down normally shows
-as a `TimeoutError`.
+as a `TimeoutError`. It needs a Python interpreter to run: in a frozen or embedded
+application where `sys.executable` is not Python it returns `False` with a warning.
 
 `Client.test_tcp_connection(timeout=...)` is the quick check that the server
 accepts a TCP connection within `timeout` seconds (`True`, `False` if refused,
 `TimeoutError` on timeout). It checks reachability only, not the UDA protocol, TLS
-or authentication. Before 2.10 final, `test_connection` was this TCP-only check.
+or authentication. In the 2.10 release candidates `test_connection` was this TCP-only check.
 
 ## Interrupting and cancelling requests
 
