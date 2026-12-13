@@ -1887,6 +1887,10 @@ CLIENT_BLOCK udaSaveProperties()
     return cb;
 }
 
+/**
+ * Restore the properties saved by udaSaveProperties(). The compression setting is taken from cb.compressDim, so a
+ * zeroed block (for example an unset CLIENT_BLOCK) switches noDimCompression on.
+ */
 void udaRestoreProperties(CLIENT_BLOCK cb)
 {         
     // Restore Properties to a prior saved state
