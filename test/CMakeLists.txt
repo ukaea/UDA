@@ -43,6 +43,19 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared )
   endif()
 endif()
 
+if( NOT WIN32 AND ENABLE_OIDC_AUTH AND NOT NO_MEMCACHE AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # With authentication on the server must not answer one session from the cache another session filled.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  find_program( MEMCACHED_EXECUTABLE memcached )
+  if( Python3_Interpreter_FOUND AND MEMCACHED_EXECUTABLE )
+    enable_testing()
+    add_test( NAME ServerCache_oidc_two_sessions
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/server_cache/two_sessions.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( ServerCache_oidc_two_sessions PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 )
+  endif()
+endif()
+
 if( NOT WIN32 AND ENABLE_TLS AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
   # Switching between two TLS servers from one client process must keep each request on its own server.
   find_package( Python3 COMPONENTS Interpreter QUIET )

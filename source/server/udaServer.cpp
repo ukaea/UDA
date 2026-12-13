@@ -287,17 +287,17 @@ int udaServer(CLIENT_BLOCK client_block)
 
     // A cache entry does not record which caller it was made for, so it must not be served to a caller whose claims
     // may differ: with authentication on there is no server cache (see cache_allowed_with_authentication).
-    uda::cache::UdaCache* cache = nullptr;
-    if (uda::cache::cache_allowed_with_authentication(std::getenv("UDA_SERVER_AUTHENTICATION"))) {
-        cache = uda::cache::open_cache();
-    } else {
-        UDA_LOG(UDA_LOG_INFO, "The server cache is not used because UDA_SERVER_AUTHENTICATION is set\n");
-    }
+    const bool cache_allowed = uda::cache::cache_allowed_with_authentication(std::getenv("UDA_SERVER_AUTHENTICATION"));
+    uda::cache::UdaCache* cache = cache_allowed ? uda::cache::open_cache() : nullptr;
 
     static unsigned int total_datablock_size = 0;
 
     if ((err = startupServer(&server_block, streams, &io_data)) != 0) {
         return err;
+    }
+    if (!cache_allowed) {
+        // Said here because the log is not open until startupServer() has run
+        UDA_LOG(UDA_LOG_INFO, "The server cache is not used because UDA_SERVER_AUTHENTICATION is set\n");
     }
     XDR* server_input = streams.input();
     XDR* server_output = streams.output();
