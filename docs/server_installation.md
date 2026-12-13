@@ -281,8 +281,10 @@ started by plugins. Buffered log output of that request may be lost.
 - Through SSH tunnels and TCP proxies (nginx, HAProxy) the urgent byte is not forwarded: the
   client returns but each aborted request leaves a server running until its plugin call ends, and
   retries add further servers.
-- Sessions aborted before the server has installed its handler (during start-up or the TLS
-  handshake) end with the normal start-up error status instead of 151.
+- Sessions aborted before the server has installed its handler (during start-up, the TLS
+  handshake or the client handshake) end with the normal start-up error status instead of 151.
+  The server installs the handler once the handshake has succeeded, and only for a client that can
+  abort a session (protocol version 11, UDA 2.10); for an older client a stray urgent byte is ignored.
 - A plugin's own threads are not a way round the server's deferral: if one of them takes the abort
   signal, the server passes it to its own thread, which acts on it only after the request has been
   read or a put has been answered.

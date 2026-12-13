@@ -308,15 +308,20 @@ int udaServer(CLIENT_BLOCK client_block)
     XDR* server_input = streams.input();
     XDR* server_output = streams.output();
 
-    enable_session_abort();
-
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
+    int server_closedown = 0;
 #else
     int server_closedown = 0;
     err = handshakeClient(&client_block, &server_block, &server_closedown, &log_struct_list, server_input,
                           server_output, auth_payload, auth_session);
 #endif
+
+    // Only a client that can abort its session (protocol 11, UDA 2.10) sends the urgent byte, and only once the
+    // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
+    if (!err && !server_closedown && client_block.version >= 11) {
+        enable_session_abort();
+    }
 
     DATA_BLOCK_LIST data_block_list;
     data_block_list.count = 0;
