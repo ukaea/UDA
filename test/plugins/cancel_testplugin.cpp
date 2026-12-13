@@ -580,6 +580,14 @@ TEST_CASE( "puttest refuses a path outside UDA_PUT_DIR", "[plugins][TESTPLUGIN][
     std::remove(hard_b.c_str());
     rmdir(sub_dir.c_str());
 
+    // A FIFO without a reader is refused at once (O_NONBLOCK: ENXIO), not waited on for ever
+    const std::string fifo = put_dir + "/uda_putdir_fifo_" + std::to_string(getpid());
+    REQUIRE( mkfifo(fifo.c_str(), 0600) == 0 );
+    const auto started = std::chrono::steady_clock::now();
+    CHECK( refused(fifo) );
+    CHECK( std::chrono::steady_clock::now() - started < std::chrono::seconds(5) );
+    std::remove(fifo.c_str());
+
     // and a path under it still works
     const std::string inside = put_dir + "/uda_putdir_inside_" + std::to_string(getpid());
     const std::string signal = "TESTPLUGIN::puttest(path=" + inside + ", seconds=0)";
