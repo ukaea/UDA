@@ -98,6 +98,13 @@ run_build_and_test() {
   fi
 }
 
+# Consumers are built as they would be on a compiler whose default is C++14 (GCC 8 on Rocky 8), with no standard of
+# their own: the C++ wrapper must bring C++17 with it, through its CMake targets and its pkg-config Cflags.
+cxx14_args=()
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  cxx14_args=(-DCMAKE_CXX_FLAGS=-std=gnu++14)
+fi
+
 # Fail early, and say what is installed, if the core package is not where it was expected.
 if ! find "$core_prefix" -name UDAConfig.cmake 2>/dev/null | grep -q .; then
   echo "error: no UDAConfig.cmake under $core_prefix; installed tree:" >&2
@@ -114,7 +121,7 @@ cmake --install "$work/cpp-wrapper" --config "$config"
 
 # Each installed target is consumed by its own executable.
 cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer" \
-  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" ${cmake_args[@]+"${cmake_args[@]}"}
+  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
 run_build_and_test "$work/consumer"
 
 shared_only_args=(
@@ -126,7 +133,7 @@ shared_only_args=(
 )
 cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer-shared" \
   -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" \
-  -DUDA_TEST_SHARED_ONLY=ON ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
+  -DUDA_TEST_SHARED_ONLY=ON ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
 run_build_and_test "$work/consumer-shared"
 
 # Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
@@ -217,6 +224,24 @@ for linkage in shared shared-only static; do
   fi
   PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" \
     cmake -G "$generator" -S "$root/test/pkgconfig" -B "$work/pkgconfig-$linkage" \
-      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cmake_args[@]+"${cmake_args[@]}"}
+      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
   run_build_and_test "$work/pkgconfig-$linkage"
 done
+
+# A consumer that asks for C++14 explicitly must be told why it fails, not left with an error from deep in a header.
+# The -std flag pkg-config supplies is dropped so that the explicit one decides.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  pc_path=$(pkgconfig_dir "$core_prefix")
+  cxx14_flags=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" pkg-config --cflags uda-cpp | sed -E 's/(^| )-std=[^ ]*//g')
+  printf '#include <UDA.hpp>\nint main() { return 0; }\n' >"$work/cxx14.cpp"
+  # shellcheck disable=SC2086
+  if "${CXX:-c++}" -std=c++14 $cxx14_flags -fsyntax-only "$work/cxx14.cpp" 2>"$work/cxx14.err"; then
+    echo "error: the C++ wrapper headers compiled with -std=c++14" >&2
+    exit 1
+  fi
+  if ! grep -q 'requires C++17' "$work/cxx14.err"; then
+    echo "error: a -std=c++14 consumer did not get the C++17 requirement message:" >&2
+    cat "$work/cxx14.err" >&2
+    exit 1
+  fi
+fi

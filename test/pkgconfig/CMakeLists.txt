@@ -47,7 +47,8 @@ function( uda_pc_consumer MODULE SOURCE )
 
   string( REPLACE "-" "_" _NAME "pc_${MODULE}" )
   add_executable( ${_NAME} ${SOURCE} )
-  target_compile_features( ${_NAME} PRIVATE cxx_std_17 )
+  # No standard is requested here: the language level has to come from the module's own Cflags (-std=c++17 for the
+  # C++ wrapper), as it does for a consumer that compiles by hand with a compiler whose default is older.
   target_compile_options( ${_NAME} PRIVATE ${CFLAGS} )
   target_link_libraries( ${_NAME} PRIVATE ${LINK_LIBS} )
   add_test( NAME ${_NAME} COMMAND ${_NAME} )
