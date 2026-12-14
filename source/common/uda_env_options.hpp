@@ -144,4 +144,11 @@ T env_enum(std::string_view var_name, const std::vector<std::pair<std::string, T
     return invalid_value;
 }
 
+// UDA_PLUGIN_FAIL_ON_LOAD: a plugin that cannot be loaded is an error for the request that needs it. Off when unset,
+// empty or false (0, false, no, off); on when true, and on for any other text, with a warning: a strictness switch
+// fails strict.
+inline bool plugin_fail_on_load(const WarnFn& warn = {}) {
+    return env_bool("UDA_PLUGIN_FAIL_ON_LOAD", false, true, warn);
+}
+
 } // namespace

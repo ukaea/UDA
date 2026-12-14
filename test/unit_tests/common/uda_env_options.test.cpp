@@ -229,3 +229,33 @@ SCENARIO( "env_enum matches named choices", "[uda-env]" )
         REQUIRE( warnings[0].find("using off") != std::string::npos );
     }
 }
+
+SCENARIO( "UDA_PLUGIN_FAIL_ON_LOAD is off unless asked for, and strict on invalid values", "[uda-env]" )
+{
+    const char* name = "UDA_PLUGIN_FAIL_ON_LOAD";
+    unsetenv(name);
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( ! uda_env::plugin_fail_on_load(warn) );        // unset
+    {
+        EnvFixture env(name, "");
+        REQUIRE( ! uda_env::plugin_fail_on_load(warn) );    // empty
+    }
+    for (const char* value : {"1", "true", "YES", "on"}) {
+        EnvFixture env(name, value);
+        REQUIRE( uda_env::plugin_fail_on_load(warn) );
+    }
+    for (const char* value : {"0", "false", "No", "OFF"}) {  // was on: any value used to turn it on
+        EnvFixture env(name, value);
+        REQUIRE( ! uda_env::plugin_fail_on_load(warn) );
+    }
+    REQUIRE( warnings.empty() );
+    {
+        EnvFixture env(name, "maybe");
+        REQUIRE( uda_env::plugin_fail_on_load(warn) );
+        REQUIRE( warnings.size() == 1 );
+        REQUIRE( warnings[0].find("maybe") != std::string::npos );
+        REQUIRE( warnings[0].find("using on") != std::string::npos );
+    }
+}
