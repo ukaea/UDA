@@ -414,8 +414,9 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     static bool reopen_logs = true;
 
     if (udaStartup(0, client_flags, &reopen_logs) != 0) {
+        const int rc = publishBatchError(batchError(-1, PROBLEM_OPENING_LOGS, "Unable to open client logs"), nullptr);
         udaUnlockThread();
-        return PROBLEM_OPENING_LOGS;
+        return rc;
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "Returned from udaStartup\n");
@@ -451,6 +452,7 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     }
 
     int err = 0;
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
     if ((err = makeClientRequestBlock(signals, sources, count, &request_block)) != 0) {
         if (udaNumErrors() == 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
