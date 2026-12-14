@@ -1186,10 +1186,8 @@ int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* pl
     UdaLegacyBracket bracket(plugin->pluginHandle, &child->error_stack, caller_logs ? nested_log : nullptr,
                              caller_logs ? &nested_log_context : nullptr, caller_logs ? log_level : UDA_LOG_NONE);
 
-    const IDAM_PLUGIN_INTERFACE* previous_host_interface = udaPluginSetHostInterface(child);
-    const int plugin_err = plugin->idamPlugin(child);
-    udaPluginSetHostInterface(previous_host_interface);
-    return plugin_err;
+    UdaHostInterfaceScope host_interface(child);
+    return plugin->idamPlugin(child);
 }
 
 int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* signal)

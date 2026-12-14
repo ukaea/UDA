@@ -72,7 +72,21 @@ LIBRARY_API int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLU
  */
 LIBRARY_API const IDAM_PLUGIN_INTERFACE* udaPluginSetHostInterface(const IDAM_PLUGIN_INTERFACE* plugin_interface);
 
-/** Forget which plugins have been warned about (for tests: the warning is otherwise once per plugin per process). */
+#ifdef __cplusplus
+/** Sets the host interface for the scope and restores the previous one on exit, however the scope is left. */
+class UdaHostInterfaceScope {
+public:
+    explicit UdaHostInterfaceScope(const IDAM_PLUGIN_INTERFACE* plugin_interface)
+        : previous_(udaPluginSetHostInterface(plugin_interface)) {}
+    ~UdaHostInterfaceScope() { udaPluginSetHostInterface(previous_); }
+    UdaHostInterfaceScope(const UdaHostInterfaceScope&) = delete;
+    UdaHostInterfaceScope& operator=(const UdaHostInterfaceScope&) = delete;
+private:
+    const IDAM_PLUGIN_INTERFACE* previous_;
+};
+#endif
+
+/** TEST ONLY: forget which plugins have been warned about. The warning is otherwise once per plugin per process. */
 LIBRARY_API void udaPluginResetVersionWarnings();
 
 //--------------------------------------------------------------------------------------------------------------------

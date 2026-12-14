@@ -57,9 +57,8 @@ int udaInvokePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGIN_DATA* 
     {
         UdaLegacyBracket bracket(plugin->pluginHandle, &plugin_interface->error_stack, udaHostPluginLog,
                                  plugin_interface->log_context, (int)udaGetLogLevel());
-        const IDAM_PLUGIN_INTERFACE* previous = udaPluginSetHostInterface(plugin_interface);
+        UdaHostInterfaceScope host_interface(plugin_interface);
         err = plugin->idamPlugin(plugin_interface);
-        udaPluginSetHostInterface(previous);
     }
     udaMoveErrorsFromStack(&plugin_interface->error_stack);
 
