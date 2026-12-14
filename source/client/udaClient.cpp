@@ -107,7 +107,7 @@ extern SOCKETLIST socket_list;
 static int attachHandshakeToken(CLIENT_BLOCK* client_block)
 {
     const char* token = getenv("UDA_AUTH_TOKEN");
-    if (token == nullptr) {
+    if (token == nullptr || token[0] == '\0') { // an empty value counts as unset
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN not set, no bearer token will be sent\n");
         return 0;
     }
@@ -903,6 +903,10 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 #ifndef FATCLIENT   // <========================== Client Server Code Only
 
 #ifdef SECURITYENABLED
+
+        // Legacy, and not built: no CMake option defines SECURITYENABLED, so this branch is dead code at 2.10. If it
+        // is revived it must call attachHandshakeToken/detachToken around its own CLIENT_BLOCK sends, as the branch
+        // below does; it attaches no bearer token today.
 
         // Client/Server connection is established but neither the server nor the user identity has been authenticated.
         // Client initiates the process by sending an encrypted token with its claim of identity.

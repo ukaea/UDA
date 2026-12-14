@@ -44,7 +44,7 @@ def client(library, port):
 
 
 class Rig:
-    def __init__(self, root, server, library, plugin, lifetime=600, skew="60"):
+    def __init__(self, root, server, library, plugin, lifetime=600, skew="60", auth=True, token=None):
         self.root, self.server, self.library = root, server, library
         self.issuer = Issuer(root)
         (root / "plugins.conf").write_text(
@@ -58,8 +58,10 @@ class Rig:
         self.server_env = dict(
             base, UDA_LOG_LEVEL="DEBUG", UDA_LOG_MODE="a", UDA_PLUGIN_CONFIG=str(root / "plugins.conf"),
             UDA_PLUGIN_DIR=str(Path(plugin).parent), UDA_LANDLOCK="false", UDA_SERVER_TLS_MODE="off",
-            UDA_SERVER_AUTHENTICATION="OIDC", UDA_SERVER_OIDC_ISSUER=self.issuer.url,
+            UDA_SERVER_OIDC_ISSUER=self.issuer.url,
             UDA_SERVER_OIDC_AUDIENCE="uda", UDA_SERVER_OIDC_ALLOW_HTTP="1", UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS=skew, UDA_ALLOW_TOKEN_WITHOUT_TLS="1")
+        if auth:
+            self.server_env["UDA_SERVER_AUTHENTICATION"] = "OIDC"
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(5)
@@ -70,7 +72,9 @@ class Rig:
         client_dir.mkdir()
         client_env = dict(base, UDA_LOG=str(client_dir) + "/", UDA_LOG_LEVEL="DEBUG", UDA_LOG_MODE="a",
                           UDA_CLIENT_TLS_MODE="off", UDA_ALLOW_TOKEN_WITHOUT_TLS="1",
-                          UDA_AUTH_TOKEN=self.issuer.token(["g1"], lifetime))
+                          UDA_AUTH_TOKEN=self.issuer.token(["g1"], lifetime) if token is None else token)
+        if token == "":
+            del client_env["UDA_ALLOW_TOKEN_WITHOUT_TLS"]  # an empty token is no token: nothing to refuse
         self.client_dir = client_dir
         self.client = subprocess.Popen([sys.executable, __file__, "--client", library, str(self.port)],
                                        env=client_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -160,6 +164,16 @@ def integration(server, library, plugin):
             again = rig.get()
             assert len(rig.servers) == 2, \
                 f"after the expiry reply the client should reconnect; connections: {len(rig.servers)}, reply {again}"
+        finally:
+            rig.close()
+
+    # An empty UDA_AUTH_TOKEN counts as unset: no token is attached, and on a plain connection it is not refused
+    with tempfile.TemporaryDirectory(prefix="uda-handshake-token-") as temporary:
+        rig = Rig(Path(temporary), server, library, plugin, auth=False, token="")
+        try:
+            result = rig.get()
+            assert result["error"] == 0, f"an empty token should be ignored: {result}"
+            assert rig.client_log().count(ATTACHED) == 0, "an empty token was attached"
         finally:
             rig.close()
     print("ok")
