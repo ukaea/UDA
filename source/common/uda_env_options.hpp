@@ -8,7 +8,7 @@
 #include <vector>
 #include <optional>
 #include <functional>
-#include <utility>
+#include <mutex>
 
 namespace uda::common::env_config {
 
@@ -66,15 +66,6 @@ inline std::optional<bool> parse_bool(std::string_view text) {
     return std::nullopt;
 }
 
-inline bool evaluate_bool_param(std::string_view var_name, bool default_value=false) {
-
-    const char* val = get_env(var_name);
-    if (val == nullptr) {
-        return default_value;
-    }
-    return parse_bool(val).value_or(default_value);
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Environment settings with a defined meaning for every state of the variable.
 //
@@ -116,39 +107,39 @@ inline bool env_bool(std::string_view var_name, bool unset_value, bool invalid_v
     return invalid_value;
 }
 
-// Choice among named values (matched in any case). The table is {text, value} in the order shown in the warning.
-template <typename T>
-T env_enum(std::string_view var_name, const std::vector<std::pair<std::string, T>>& choices, T unset_value,
-           T invalid_value, const WarnFn& warn = {}) {
-    const char* value = get_setting(var_name);
-    if (value == nullptr) {
-        return unset_value;
-    }
-    const std::string lower = to_lower(value);
-    for (const auto& choice : choices) {
-        if (lower == to_lower(choice.first)) {
-            return choice.second;
-        }
-    }
-    if (warn) {
-        std::string expected = "one of";
-        std::string applied = "the default";
-        for (const auto& choice : choices) {
-            expected += " " + choice.first;
-            if (choice.second == invalid_value) {
-                applied = choice.first;
-            }
-        }
-        warn(invalid_setting_message(var_name, value, expected, applied));
-    }
-    return invalid_value;
+// The existing spelling: an unset, empty or invalid value is the default. One path with env_bool (an invalid value
+// warns only where a sink is given, which this form does not).
+inline bool evaluate_bool_param(std::string_view var_name, bool default_value=false) {
+    return env_bool(var_name, default_value, default_value);
+}
+
+// UDA_SERVER_SESSION_ABORT: the server acts on a client's abort. On when unset or empty; any text that is not a boolean
+// turns it off, with a warning, since a site that set it meant to have a say.
+inline bool session_abort_enabled(const WarnFn& warn = {}) {
+    return env_bool("UDA_SERVER_SESSION_ABORT", true, false, warn);
 }
 
 // UDA_PLUGIN_FAIL_ON_LOAD: a plugin that cannot be loaded is an error for the request that needs it. Off when unset,
 // empty or false (0, false, no, off); on when true, and on for any other text, with a warning: a strictness switch
-// fails strict.
+// fails strict. It is read once per process (a server loads many plugin libraries), so an invalid value warns once.
+// reset_plugin_fail_on_load() makes the next call read it again (for tests).
+namespace detail {
+inline std::mutex& fail_on_load_mutex() { static std::mutex mutex; return mutex; }
+inline std::optional<bool>& fail_on_load_cache() { static std::optional<bool> cached; return cached; }
+}
+
 inline bool plugin_fail_on_load(const WarnFn& warn = {}) {
-    return env_bool("UDA_PLUGIN_FAIL_ON_LOAD", false, true, warn);
+    std::lock_guard<std::mutex> lock(detail::fail_on_load_mutex());
+    auto& cached = detail::fail_on_load_cache();
+    if (!cached) {
+        cached = env_bool("UDA_PLUGIN_FAIL_ON_LOAD", false, true, warn);
+    }
+    return *cached;
+}
+
+inline void reset_plugin_fail_on_load() {
+    std::lock_guard<std::mutex> lock(detail::fail_on_load_mutex());
+    detail::fail_on_load_cache().reset();
 }
 
 } // namespace

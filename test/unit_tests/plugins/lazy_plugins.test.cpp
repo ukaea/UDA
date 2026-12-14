@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include <common/uda_env_options.hpp>
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaStructs.h>
@@ -433,6 +434,7 @@ TEST_CASE( "Lazy: with UDA_PLUGIN_FAIL_ON_LOAD set a missing library is not fata
 {
     EnvVar lazy("UDA_PLUGIN_LAZY_LOAD", "1");
     EnvVar fail("UDA_PLUGIN_FAIL_ON_LOAD", "1");
+    uda::common::env_config::reset_plugin_fail_on_load();    // read once per process: read it again with this value
     Registered r;        // MISSING is registered, though eager mode would exit here
     REQUIRE( r.find("MISSING")->status == UDA_PLUGIN_OPERATIONAL );
 
@@ -440,6 +442,7 @@ TEST_CASE( "Lazy: with UDA_PLUGIN_FAIL_ON_LOAD set a missing library is not fata
     UDA_DIAGNOSTICS diag = errors.diag();
     REQUIRE( udaEnsurePluginLoaded(r.find("MISSING"), &diag) == 999 );    // reported, and not fatal
     REQUIRE( r.find("MISSING")->status == UDA_PLUGIN_NOT_OPERATIONAL );
+    uda::common::env_config::reset_plugin_fail_on_load();    // and do not leave the value behind for other cases
 }
 
 TEST_CASE( "Lazy: a plugin is opened once however often it is used", "[lazy_plugins]" )
