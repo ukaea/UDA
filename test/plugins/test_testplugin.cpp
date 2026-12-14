@@ -308,7 +308,8 @@ TEST_CASE( "Batch: a structure returned before a later request adds types is sti
 
     SECTION( "the original reply layout, a structure then a request whose plugin adds types" ) {
         const auto results = client.get_batch({"TESTPLUGIN::test12()", "TESTPLUGIN::test0()"}, "");
-        // The handles are handed out in request order; the list does not promise to give them back in it
+        // The handles are handed out in request order (ascending, unless CLIENTFLAG_REUSELASTHANDLE is set, which
+        // this test does not); the list does not promise to give them back in it
         auto handles = results.handles();
         REQUIRE( handles.size() == 2 );
         std::sort(handles.begin(), handles.end());

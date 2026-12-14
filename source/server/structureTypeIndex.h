@@ -2,6 +2,7 @@
 #define UDA_SERVER_STRUCTURETYPEINDEX_H
 
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 #include <clientserver/udaStructs.h>
@@ -11,6 +12,8 @@
 // requests before it replies can have a later request add a type to that list (a plugin does so for each request),
 // which may reallocate the list and leave the pointer an earlier request stored dangling. Note where each result's
 // definition is as it is read, and point the block at it again once every request has run.
+// Not covered: a list reallocated inside one request after it has set the block's pointer (such as the second plugin
+// that composite error substitution calls in serverGetData.cpp), since the index is taken when the request returns.
 
 // The position of a structured block's type definition in the type list, or -1 if it has none there.
 inline std::ptrdiff_t structureTypeIndex(const DATA_BLOCK* data_block, const USERDEFINEDTYPELIST* types)
@@ -20,7 +23,10 @@ inline std::ptrdiff_t structureTypeIndex(const DATA_BLOCK* data_block, const USE
         return -1;
     }
     auto* udt = static_cast<const USERDEFINEDTYPE*>(data_block->opaque_block);
-    if (udt < types->userdefinedtype || udt >= types->userdefinedtype + types->listCount) {
+    // (std::less orders pointers into different arrays; the built-in operators leave that unspecified)
+    const std::less<const USERDEFINEDTYPE*> before;
+    const USERDEFINEDTYPE* first = types->userdefinedtype;
+    if (before(udt, first) || !before(udt, first + types->listCount)) {
         return -1;
     }
     return udt - types->userdefinedtype;
