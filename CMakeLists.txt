@@ -298,11 +298,16 @@ endif()
 add_subdirectory( source )
 include( UDAPkgConfig )
 uda_install_pkgconfig()
-if( NOT CLIENT_ONLY )
-  add_subdirectory( test )
-elseif( UDA_CLIENT_UNIT_TESTS )
-  enable_testing()
-  add_subdirectory( test/unit_tests )
+# The tests are not part of any package. test/ fetches Catch2 (which needs CMake 3.16, and a download even with
+# UDA_FETCH_DEPENDENCIES=OFF), so a build that only installs UDA, such as a package build, turns them off.
+option( UDA_BUILD_TESTS "Build the tests in test/ (a CLIENT_ONLY build has its own, UDA_CLIENT_UNIT_TESTS)" ON )
+if( UDA_BUILD_TESTS )
+  if( NOT CLIENT_ONLY )
+    add_subdirectory( test )
+  elseif( UDA_CLIENT_UNIT_TESTS )
+    enable_testing()
+    add_subdirectory( test/unit_tests )
+  endif()
 endif()
 
 ########################################################################################################################
