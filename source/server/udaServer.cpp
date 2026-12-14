@@ -336,8 +336,7 @@ int udaServer(CLIENT_BLOCK client_block)
     if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
         // Unset (or empty) leaves it on; a value that is not a boolean turns it off, with a warning.
-        const bool abort_enabled = uda::common::env_config::env_bool(
-            "UDA_SERVER_SESSION_ABORT", true, false,
+        const bool abort_enabled = uda::common::env_config::session_abort_enabled(
             [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
         if (abort_enabled) {
             enable_session_abort();
@@ -689,11 +688,18 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
 
         freeDataBlock(data_block);
         initDataBlock(data_block);
-        // The block's own code decides whether the client sees a failure: an error recorded with code 0 must not
-        // make it a success
-        data_block->errcode = (errors.nerrors > 0 && errors.idamerror[0].code != 0) ? errors.idamerror[0].code : err;
+        // The item's code and message come from the first error recorded with a non-zero code: an error recorded
+        // with code 0 must not make it a success. With none, the item's own failure code (and the first record's message, if there is one).
+        const UDA_ERROR* recorded = nullptr;
+        for (unsigned int e = 0; e < errors.nerrors && recorded == nullptr; ++e) {
+            if (errors.idamerror[e].code != 0) {
+                recorded = &errors.idamerror[e];
+            }
+        }
+        data_block->errcode = recorded != nullptr ? recorded->code : err;
         snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s",
-                 errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
+                 recorded != nullptr ? recorded->msg
+                                     : errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
         if (client_block->get_meta) {
             reply.metadata[i] = {};
         }
