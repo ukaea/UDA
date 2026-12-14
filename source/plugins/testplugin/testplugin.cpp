@@ -161,6 +161,7 @@ static int do_call_plugin_test_index(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_slice(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_detailed_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -370,6 +371,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_call_plugin_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "silent_error_test")) {
         err = do_silent_error_test(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "zero_code_error_test")) {
+        err = do_zero_code_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "detailed_error_test")) {
         err = do_detailed_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "call_plugin_error_test")) {
@@ -4198,6 +4201,13 @@ int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface)
 int do_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     return 9876;
+}
+
+// Records an error whose code is 0 and returns success: the server must still report the request as failed
+int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, __func__, 0, "Error recorded with code 0");
+    return 0;
 }
 
 // Fails with a detailed error record

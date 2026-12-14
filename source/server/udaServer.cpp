@@ -689,7 +689,9 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
 
         freeDataBlock(data_block);
         initDataBlock(data_block);
-        data_block->errcode = errors.nerrors > 0 ? errors.idamerror[0].code : err;
+        // The block's own code decides whether the client sees a failure: an error recorded with code 0 must not
+        // make it a success
+        data_block->errcode = (errors.nerrors > 0 && errors.idamerror[0].code != 0) ? errors.idamerror[0].code : err;
         snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s",
                  errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
         if (client_block->get_meta) {
