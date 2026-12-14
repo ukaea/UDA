@@ -318,6 +318,8 @@ started by plugins. Buffered log output of that request may be lost.
 - This needs the server to be started per connection, with the client socket on
   standard input, as xinetd, systemd and launchd do. If it cannot be set up, the
   server logs a warning beginning `Session abort disabled` and runs as before.
+- An empty `UDA_SERVER_SESSION_ABORT` counts as unset, so session abort stays on. The boolean
+  values are accepted in any case.
 
 ## Server configuration and logging
 
@@ -332,6 +334,26 @@ There is a directory in `<install_dir>/etc` called `machine.d` in which general 
 Most general server options are set in `<install_dir>/etc/udaserver.cfg` including the debug level, the file locations of plugin-registration files, and to add the library locations of uda and any uda-plugin builds (as well as any other dependencies such as imas) to the LD_LIBRARY_PATH. 
 
 Note that the UDA_LOG_LEVEL should Generally be set to ERROR for a production deployment. The DEBUG level will impose severe a performance penalty, but can be used to print some very verbose logs for each incoming request during server development.
+
+##### UDA_PLUGIN_FAIL_ON_LOAD
+When this is on, a plugin library that the server cannot load at start (it cannot be opened, lacks its entry point,
+or is refused for its plugin ABI) is also recorded as UDA error 999, in addition to the server log entry. The error
+names only the library's file name (and, for a missing entry point, the symbol); the details stay in the server log. It is off by default.
+
+- `0`, `false`, `no` and `off` (in any case) turn it off, and `1`, `true`, `yes` and `on` turn it on.
+- Unset or empty leaves it off.
+- Any other value turns it on and logs a warning.
+
+UDA 2.9.3 turned it on for any value, including `0` and an empty value: a configuration that set `0` to turn it on
+must now set `1`.
+
+With `UDA_PLUGIN_LAZY_LOAD` on, it has no effect at start: libraries are not loaded then, and a plugin that cannot be
+loaded is reported when it is first used. The server logs a warning if both are set.
+
+**Example**
+```sh
+export UDA_PLUGIN_FAIL_ON_LOAD=1
+```
 
 ##### UDA_DOWNLOADABLE_PATHS
 This environment variable lists the files that clients may download through plugins that return file contents,
