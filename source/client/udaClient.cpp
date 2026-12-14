@@ -516,6 +516,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 #  ifndef SECURITYENABLED
     static int startupStates;
 #  endif // !SECURITYENABLED
+    static bool warned_dim_compression = false; // once per connection
 #endif // !FATCLIENT
 
     static bool system_startup = true;
@@ -679,6 +680,9 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
         if (initServer) {
             authentication_needed = 1;
+#  ifndef FATCLIENT
+            warned_dim_compression = false;
+#  endif
 #  if !defined(FATCLIENT) && !defined(SECURITYENABLED)
             startupStates = 0;
 #  endif
@@ -1022,6 +1026,16 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         UDA_LOG(UDA_LOG_DEBUG, "protocolVersion %d\n", environment->protocol_version);
         UDA_LOG(UDA_LOG_DEBUG, "Client Version  %d\n", client_block.version);
         UDA_LOG(UDA_LOG_DEBUG, "Server Version  %d\n", server_block.version);
+
+        // Only a protocol 11 server honours the request for uncompressed dimensions: an older one applies its own
+        // compression, which is not always exact
+        if (client_flags->no_dim_compression && environment->protocol_version < UDA_PROTOCOL_2_10
+            && !warned_dim_compression) {
+            warned_dim_compression = true;
+            UDA_LOG(UDA_LOG_WARN, "No dimension compression was requested, but the server (protocol version %d) is older "
+                    "than 2.10 and ignores the request: it compresses regular dimensions in its own way, which may not "
+                    "reproduce them exactly\n", environment->protocol_version);
+        }
 
         //-------------------------------------------------------------------------
         // Flush to EOF the input buffer (start of wait for new data) necessary when Zero data waiting but not an EOF!
