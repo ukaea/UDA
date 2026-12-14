@@ -556,9 +556,13 @@ int prepareDimsForClient(DATA_BLOCK* data_block)
         return 0;
     }
 
-    // A request that failed part way can leave a rank with no dimensions allocated: send an empty block, not a
-    // null dereference.
+    // A request that failed part way can leave a rank with no dimensions allocated. With no data that is an empty
+    // block: say so by clearing the rank. With data it is a block that cannot be sent (see checkDimsBeforeProcessing).
     if (data_block->rank > 0 && data_block->dims == nullptr) {
+        if (data_block->data_n == 0) {
+            data_block->rank = 0;
+            return 0;
+        }
         data_block->data_n = 0;
         data_block->rank = 0;
         return UNCOMPRESS_INVALID_MODEL;

@@ -247,9 +247,13 @@ int serverProcessing(CLIENT_BLOCK client_block, DATA_BLOCK* data_block)
 
 int checkDimsBeforeProcessing(DATA_BLOCK* data_block)
 {
+    const bool dims_missing = data_block != nullptr && data_block->rank > 0 && data_block->dims == nullptr &&
+                              data_block->data_n > 0;
     const int err = prepareDimsForClient(data_block);
     if (err != 0) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid compressed dimension model supplied by the data source");
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
+                     dims_missing ? "The data source returned data without its dimensions"
+                                  : "Invalid compressed dimension model supplied by the data source");
     }
     return err;
 }

@@ -5,7 +5,10 @@
 #include <clientserver/udaTypes.h>
 #include <server/serverProcessing.h>
 
+#include <clientserver/errorLog.h>
+
 #include <cstdlib>
+#include <string>
 
 namespace {
 
@@ -94,7 +97,7 @@ TEST_CASE("get_dimdble casts a linear dimension, including method 4, to double",
     }
 }
 
-TEST_CASE("prepareDimsForClient empties a block that has a rank but no dimensions", "[serverProcessing]")
+TEST_CASE("prepareDimsForClient rejects data that has a rank but no dimensions", "[serverProcessing]")
 {
     // A plugin that fails part way can leave rank set with dims never allocated; reportToClient still prepares it.
     for (unsigned int rank : {1u, 2u, 3u}) {
@@ -109,6 +112,34 @@ TEST_CASE("prepareDimsForClient empties a block that has a rank but no dimension
         REQUIRE(db.data_n == 0);
         REQUIRE(db.rank == 0);
     }
+}
+
+TEST_CASE("prepareDimsForClient makes an empty block with a rank but no dimensions consistent", "[serverProcessing]")
+{
+    for (unsigned int rank : {1u, 2u, 3u}) {
+        DATA_BLOCK db{};
+        db.rank = rank;
+        db.dims = nullptr;
+        db.data_n = 0;
+
+        REQUIRE(prepareDimsForClient(&db) == 0);
+        REQUIRE(db.rank == 0);
+    }
+}
+
+TEST_CASE("checkDimsBeforeProcessing gives missing dimensions their own message", "[serverProcessing]")
+{
+    DATA_BLOCK db{};
+    db.rank = 2;
+    db.data_n = 4;
+    closeUdaError();
+    REQUIRE(checkDimsBeforeProcessing(&db) != 0);
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    closeUdaError();
+    REQUIRE(errors.nerrors == 1);
+    REQUIRE(std::string(errors.idamerror[0].msg).find("without its dimensions") != std::string::npos);
 }
 
 TEST_CASE("prepareDimsForClient accepts a rank 0 block without dimensions", "[serverProcessing]")
