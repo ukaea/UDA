@@ -12,6 +12,8 @@
 #include <cstdarg>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 #include <regex>
@@ -312,11 +314,55 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
 
 namespace {
 
+// A plugin registered for interface version 1 (uda_plugin() without INTERFACE_VERSION 2) that calls an API which needs
+// version 2 gets nothing from it: no logging, no claims. Say so, once per plugin, through the host's own sink, which
+// a version 1 interface still carries. An interface with no request is a host's own scratch interface, not a plugin
+// call, and is left alone.
+void warn_version_1_plugin(const IDAM_PLUGIN_INTERFACE* plugin_interface, const char* api)
+{
+    if (plugin_interface == nullptr || plugin_interface->interfaceVersion >= 2 ||
+        plugin_interface->log_function == nullptr || plugin_interface->request_data == nullptr) {
+        return;
+    }
+
+    std::string name;
+    if (plugin_interface->pluginList != nullptr) {
+        const int id = findPluginIdByRequest(plugin_interface->request_data->request, plugin_interface->pluginList);
+        if (id >= 0) {
+            name = plugin_interface->pluginList->plugin[id].format;
+        }
+    }
+    if (name.empty()) {
+        name = "request " + std::to_string(plugin_interface->request_data->request);
+    }
+
+    static std::mutex mutex;
+    static std::set<std::string> warned;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.insert(name).second) {
+            return;
+        }
+    }
+
+    const std::string message = "plugin " + name + " is registered for interface version 1 but calls " + api +
+                                ", which needs version 2: it does nothing for this plugin. Build the plugin with "
+                                "INTERFACE_VERSION 2 in uda_plugin()";
+    plugin_interface->log_function(plugin_interface->log_context, UDA_LOG_WARN, __FILE__, __LINE__, message.c_str());
+}
+
+} // namespace
+
+namespace {
+
 // The verified claims for this request, or nullptr if this invocation path carries no
 // authenticated token.
 const uda::authentication::PayloadType* claims_of(const IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     // auth_payload exists from interface version 2; a version-1 struct ends before it.
+    if (plugin_interface && plugin_interface->interfaceVersion < 2) {
+        warn_version_1_plugin(plugin_interface, "the claims API");
+    }
     if (!plugin_interface || plugin_interface->interfaceVersion < 2 || !plugin_interface->auth_payload) {
         return nullptr;
     }
@@ -787,6 +833,7 @@ UDA_DIAGNOSTICS plugin_log_diagnostics(const IDAM_PLUGIN_INTERFACE* plugin_inter
 
 bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level)
 {
+    warn_version_1_plugin(plugin_interface, "UDA_PLUGIN_LOG");
     UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
     return udaDiagLogEnabled(&diag, level);
 }
@@ -794,6 +841,7 @@ bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int leve
 void udaPluginLog(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level, const char* file, int line,
                   const char* fmt, ...)
 {
+    warn_version_1_plugin(plugin_interface, "UDA_PLUGIN_LOG");
     UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
     va_list args;
     va_start(args, fmt);

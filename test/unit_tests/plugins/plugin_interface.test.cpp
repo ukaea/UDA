@@ -534,3 +534,55 @@ TEST_CASE( "Invalid index ranges fail with an error instead of being misread", "
         REQUIRE( has_error(f.errors, "start must be before end") );
     }
 }
+
+// The warning is once per plugin for the life of the process, so each case below names a plugin of its own and has no
+// sections (which would run the body again).
+TEST_CASE( "A version 1 plugin using the logging API is warned about once", "[plugin_interface][diagnostics]" )
+{
+    Fixture f;
+    CapturedLog captured;
+    f.parent->log_function = capture_log;
+    f.parent->log_context = &captured;
+    f.parent->log_level = UDA_LOG_DEBUG;
+    f.parent->interfaceVersion = 1;
+    f.request.request = f.plugins[4].request;   // ARGSPLUGIN is the plugin being called
+
+    UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "first %d\n", 1);
+    REQUIRE( captured.count == 1 );
+    REQUIRE( captured.level == UDA_LOG_WARN );
+    REQUIRE( captured.message.find("ARGSPLUGIN") != std::string::npos );
+    REQUIRE( captured.message.find("interface version 1") != std::string::npos );
+
+    UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "second %d\n", 2);
+    REQUIRE( authPayloadValue("sub", f.parent.get()) == nullptr );
+    REQUIRE( captured.count == 1 );
+}
+
+TEST_CASE( "A version 1 plugin using the claims API is warned about, naming the claims API", "[plugin_interface][diagnostics]" )
+{
+    Fixture f;
+    CapturedLog captured;
+    f.parent->log_function = capture_log;
+    f.parent->log_context = &captured;
+    f.parent->interfaceVersion = 1;
+    f.request.request = f.plugins[1].request;   // FAILPLUGIN
+
+    REQUIRE( authPayloadValue("sub", f.parent.get()) == nullptr );
+    REQUIRE( captured.count == 1 );
+    REQUIRE( captured.message.find("FAILPLUGIN") != std::string::npos );
+    REQUIRE( captured.message.find("claims") != std::string::npos );
+}
+
+TEST_CASE( "A version 2 plugin is not warned", "[plugin_interface][diagnostics]" )
+{
+    Fixture f;
+    CapturedLog captured;
+    f.parent->log_function = capture_log;
+    f.parent->log_context = &captured;
+    f.parent->log_level = UDA_LOG_DEBUG;
+    f.request.request = f.plugins[2].request;
+
+    UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "v2 %d\n", 3);
+    REQUIRE( captured.count == 1 );
+    REQUIRE( captured.message == "v2 3" );
+}
