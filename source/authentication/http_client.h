@@ -14,8 +14,10 @@ namespace authentication {
 
 // Options for http_get. The defaults are the OIDC discovery/JWKS policy.
 struct HttpOptions {
-    long connect_timeout_ms = 10000;
-    long total_timeout_ms   = 30000;
+    // Short, because a connection that has not authenticated can make the server fetch from the identity provider:
+    // a slow or unreachable provider must cost seconds, not tens of seconds, per fetch.
+    long connect_timeout_ms = 2000;
+    long total_timeout_ms   = 5000;
     long max_redirects      = 3;
     // When true, a non-HTTPS URL is rejected outright unless UDA_SERVER_OIDC_ALLOW_HTTP=1.
     // Callers talking to a local, deployment-private service (the help plugin's

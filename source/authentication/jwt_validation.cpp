@@ -28,8 +28,12 @@ using json = nlohmann::json;
 std::string fetch_jwks_cached(const std::string& uri,
                               const HttpFetcher& fetcher,
                               JwksCache& cache,
-                              bool force_refresh = false)
+                              bool force_refresh = false,
+                              bool* from_cache = nullptr)
 {
+    if (from_cache != nullptr) {
+        *from_cache = false;
+    }
 
     if (!force_refresh) {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -38,6 +42,9 @@ std::string fetch_jwks_cached(const std::string& uri,
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - it->second.fetched_at).count();
             if (age < cache.ttl_seconds) {
+                if (from_cache != nullptr) {
+                    *from_cache = true;
+                }
                 return it->second.json_str;
             }
         }
@@ -94,6 +101,38 @@ jwt::decoded_jwt<jwt::traits::nlohmann_json> decode_token(const std::string& tok
     } catch (const std::exception& e) {
         throw AuthError(AuthErrorCode::TokenInvalid,
             std::string("Token is not a well-formed JWT: ") + e.what());
+    }
+}
+
+// Refuse, before anything is fetched, a token the server could never verify: no connection that has not
+// authenticated should be able to make the server contact the identity provider with one. The algorithm must be one of
+// the asymmetric algorithms the verifier supports (so "none" and the HMAC family are out), and a key id, if present,
+// must be a string.
+void require_verifiable_header(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded)
+{
+    static const char* const supported[] = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"};
+
+    std::string alg;
+    try {
+        alg = decoded.has_algorithm() ? decoded.get_algorithm() : std::string();
+    } catch (const std::exception&) {
+        throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'alg' is not a string");
+    }
+    bool ok = false;
+    for (const char* name : supported) {
+        ok = ok || alg == name;
+    }
+    if (!ok) {
+        throw AuthError(AuthErrorCode::TokenInvalid,
+            "Token signing algorithm '" + describe_untrusted_issuer(alg) + "' is not supported");
+    }
+
+    if (decoded.has_key_id()) {
+        try {
+            (void)decoded.get_key_id();
+        } catch (const std::exception&) {
+            throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'kid' is not a string");
+        }
     }
 }
 
@@ -270,8 +309,9 @@ public:
         }
 
         std::string jwks_json;
+        bool from_cache = false;
         try {
-            jwks_json = fetch_jwks_cached(jwks_uri_, fetcher_, cache_);
+            jwks_json = fetch_jwks_cached(jwks_uri_, fetcher_, cache_, false, &from_cache);
         } catch (const AuthError&) {
             throw;
         } catch (const std::exception& e) {
@@ -287,6 +327,12 @@ public:
             if (!has_kid) {
                 throw AuthError(AuthErrorCode::TokenInvalid,
                     "Token header has no 'kid'; cannot select a signing key from the issuer's JWKS");
+            }
+            // A key set fetched a moment ago cannot be out of date: re-fetching it would only let a token with a made-up
+            // key id cost the identity provider another request.
+            if (!from_cache) {
+                throw AuthError(AuthErrorCode::TokenInvalid,
+                    "Token key id '" + describe_untrusted_issuer(kid) + "' is not present in the issuer's JWKS");
             }
             // The key id is absent from the cached key set — the issuer has most likely
             // rotated its signing keys. Refresh once and retry.
@@ -533,6 +579,9 @@ static PayloadType authenticate_impl(const std::string& token,
         "verify_audience=%d leeway=%ds\n",
         cfg.issuer.c_str(), cfg.client_id.c_str(), cfg.audience.c_str(),
         cfg.verify_issuer, cfg.verify_audience, cfg.clock_skew_seconds);
+
+    // Whatever else is configured, a token that is not a well-formed JWT with a supported algorithm costs no fetch
+    require_verifiable_header(decode_token(token));
 
     // A token from another issuer is refused here, on its unverified iss, before discovery
     // or the key set is fetched: its key id means nothing to this issuer, and looking it up
