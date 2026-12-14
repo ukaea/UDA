@@ -17,5 +17,4 @@ Cflags: -I${includedir} @UDA_PC_PLUGINS_CFLAGS@
 # until 3.0.
 Libs: -L${libdir} @UDA_PC_PLUGINS_LIBS@
 Requires: @UDA_PC_REQUIRES@ @UDA_PC_PLUGINS_REQUIRES@
-Requires.private: @UDA_PC_REQUIRES_PRIVATE@
 Libs.private: @UDA_PC_LIBS_PRIVATE@

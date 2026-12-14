@@ -403,10 +403,10 @@ to describe the in-tree wrapper, whose archive includes the core objects.
 
 Existing Unix integrations can continue to use `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins`. Only modules whose libraries
-are built are installed. They use package requirements for public RPC headers
-and private requirements for static link dependencies such as OpenSSL and fmt.
-The `-shared` modules allow shared builds to query both compiler and linker flags
-without the private dependency `.pc` files.
+are built are installed. They require the public RPC headers' package (libtirpc, where used) and list the link flags of
+the static archives' dependencies (OpenSSL, fmt, libxml2) as `Libs.private`, which `--static` adds. The modules name no
+private requirement, so a consumer needs neither the `.pc` files nor the headers of those libraries. The `-shared` modules
+carry no private flags at all and are the ones to query for a shared build.
 
 ```sh
 export PKG_CONFIG_PATH=/path/to/uda/lib/pkgconfig

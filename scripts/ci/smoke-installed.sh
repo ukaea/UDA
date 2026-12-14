@@ -266,8 +266,32 @@ for d in ${system_pc_dirs[@]+"${system_pc_dirs[@]}"}; do
   done
 done
 
-for linkage in shared shared-only static; do
+# The plain modules name no private requirement (Libs.private carries the link flags instead), so a consumer needs neither
+# the .pc files nor the headers of fmt, libxml2 or OpenSSL: leave their metadata out and query and build as a consumer.
+nodev_pc_dir="$work/system-pc-nodev"
+mkdir -p "$nodev_pc_dir"
+for f in "$system_pc_dir"/*.pc; do
+  case "$(basename "$f")" in fmt.pc|libxml-2.0.pc|openssl.pc|libssl.pc|libcrypto.pc|libmemcached.pc) ;; *) ln -s "$(readlink "$f")" "$nodev_pc_dir/" ;; esac
+done
+core_pc=$(pkgconfig_dir "$core_prefix")
+for module in uda-client uda-client-shared; do
+  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --cflags --libs "$module" >/dev/null \
+    || { echo "error: pkg-config $module needs more than the UDA metadata and libtirpc" >&2; exit 1; }
+done
+if grep -rq '^Requires.private:' "$core_pc"/uda-*.pc; then
+  echo "error: a uda-*.pc module names Requires.private" >&2
+  grep -r '^Requires.private:' "$core_pc"/uda-*.pc >&2
+  exit 1
+fi
+static_libs=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --static --libs uda-client)
+for lib in -lssl -lcrypto -lfmt; do
+  [[ " $static_libs " == *" $lib "* ]] || { echo "error: pkg-config --static --libs uda-client lacks $lib: $static_libs" >&2; exit 1; }
+done
+
+for linkage in shared shared-nodev shared-only static; do
   pc_path=$(pkgconfig_dir "$core_prefix")
+  linkage_system_pc_dir=$system_pc_dir
+  if [[ "$linkage" == shared-nodev ]]; then linkage_system_pc_dir=$nodev_pc_dir; fi
   pc_static=OFF
   pc_shared_only=OFF
   if [[ "$linkage" == static ]]; then
@@ -276,7 +300,7 @@ for linkage in shared shared-only static; do
   elif [[ "$linkage" == shared-only ]]; then
     pc_shared_only=ON
   fi
-  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" \
+  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$linkage_system_pc_dir" \
     cmake -G "$generator" -S "$root/test/pkgconfig" -B "$work/pkgconfig-$linkage" \
       -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
   run_build_and_test "$work/pkgconfig-$linkage"
