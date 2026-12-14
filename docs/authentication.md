@@ -415,6 +415,17 @@ records from successive connections accumulate. They therefore grow without boun
 deployment should rotate them. `UDA_LOG_MODE=w` restores the previous truncate-on-open
 behaviour, in which each new connection discarded the previous connection's logs.
 
+## Who a session belongs to
+
+When a token is accepted, `auth.log` gets one line at the INFO level:
+
+```text
+Auth: session authenticated provider=<name> iss=<issuer> sub=<sub> expires_in=<N>s|none
+```
+
+`sub` is the verified claim in plain text (`-` when the token has none), the one place the server records
+the verified identity. The access log is unchanged: it holds the client-asserted user name.
+
 ## Audit log: `refused_requests.log`
 
 Every connection refused before it completes normally is recorded as one JSON object per

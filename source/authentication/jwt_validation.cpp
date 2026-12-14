@@ -150,13 +150,6 @@ std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits:
     }
 }
 
-// The sub of a token whose signature has been verified, or "" when it has none or is not a string.
-std::string verified_sub(const PayloadType& claims)
-{
-    const auto it = claims.find("sub");
-    return (it != claims.end() && it->is_string()) ? it->get<std::string>() : std::string();
-}
-
 } // namespace
 
 // -------------------------------------------------------------------------

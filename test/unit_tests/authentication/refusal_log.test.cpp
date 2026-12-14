@@ -252,3 +252,15 @@ TEST_CASE("a client field that is not valid UTF-8 does not throw", "[refusal_log
     REQUIRE(j["client_username"] == "jos\xef\xbf\xbd");   // U+FFFD replacement
     REQUIRE_NOTHROW(record_refused_request(rec));
 }
+
+TEST_CASE("oidc_sub is written in plain text when set and omitted when not", "[refusal_log]")
+{
+    auto rec = minimal_record();
+    CHECK_FALSE(parse_record(rec).contains("oidc_sub"));
+    CHECK_FALSE(parse_record(rec).contains("oidc_sub_sha256"));
+
+    rec.oidc_sub = "alice \"the\" admin";
+    const auto j = parse_record(rec);
+    REQUIRE(j.contains("oidc_sub"));
+    CHECK(j["oidc_sub"] == "alice \"the\" admin"); // JSON escaping keeps it one line
+}

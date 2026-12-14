@@ -1319,3 +1319,42 @@ TEST_CASE("a failed JWKS refresh is reported as a fetch failure, not unusable ke
         REQUIRE( std::string(e.what()).find("refresh") != std::string::npos );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Audit identity: a refusal carries the token's sub only once the signature has been verified (RC4, item 5)
+
+TEST_CASE("a claim policy failure carries the verified sub", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg();
+    cfg.required_claims = "scope:contains:never-granted";
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("sub", json("alice@example.org"));
+    try {
+        authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json));
+        FAIL("Expected AuthError");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::ClaimPolicyFailed );
+        CHECK( e.sub == "alice@example.org" );
+    }
+}
+
+TEST_CASE("failures before the signature is verified carry no sub", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    TokenBuilder expired;
+    expired.exp_secs = -3600;
+    expired.raw_claims.emplace_back("sub", json("mallory"));
+    TokenBuilder wrong_issuer;
+    wrong_issuer.issuer = "https://evil.example.com";
+    wrong_issuer.raw_claims.emplace_back("sub", json("mallory"));
+    for (const auto& tb : {expired, wrong_issuer}) {
+        try {
+            authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json));
+            FAIL("Expected AuthError");
+        } catch (const AuthError& e) {
+            CHECK( e.sub.empty() );
+        }
+    }
+}

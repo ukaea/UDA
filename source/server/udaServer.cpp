@@ -785,9 +785,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         AUTH_LOG(UDA_LOG_INFO, "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            const auto rec = client_refusal(
+            auto rec = client_refusal(
                 RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired, UDA_AUTH_ERR_TOKEN_EXPIRED,
                 "Session token expired mid-connection; connection closed", client_block->version, client_block->uid);
+            // The token was verified at the handshake, so its sub is trustworthy here
+            rec.oidc_sub = verified_sub(auth_payload);
             record_refused_request(rec);
         }
         *server_closedown = 1;
@@ -1541,14 +1543,17 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             auth_payload = gate.auth_payload;
             // The session lasts for the connection or the token, whichever is shorter.
             auth_session = uda::authentication::make_auth_session(auth_payload, gate.clock_skew_seconds);
+            // The verified identity, in plain text: the one place the server records who a session belongs to
+            // (the access log keeps the client-asserted name). `sub` is token content, so it is made printable.
+            const std::string sub = uda::authentication::verified_sub(auth_payload);
+            const std::string iss = auth_payload.contains("iss") && auth_payload["iss"].is_string()
+                                        ? auth_payload["iss"].get<std::string>()
+                                        : std::string();
             const long remaining = auth_session.seconds_remaining(std::time(nullptr));
-            if (remaining >= 0) {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token expires in %lds, connection will close then\n", remaining);
-            } else {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
-            }
+            const std::string expires_in = remaining >= 0 ? std::to_string(remaining) + "s" : std::string("none");
+            AUTH_LOG(UDA_LOG_INFO, "Auth: session authenticated provider=%s iss=%s sub=%s expires_in=%s\n",
+                     gate.provider_name.c_str(), iss.empty() ? "-" : uda::authentication::for_log_line(iss).c_str(),
+                     sub.empty() ? "-" : uda::authentication::for_log_line(sub).c_str(), expires_in.c_str());
         }
     }
 #else
