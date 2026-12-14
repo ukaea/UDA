@@ -10,7 +10,7 @@
 // The wrapper's public headers use C++17 (std::optional, ...). Say so plainly rather than failing deep in a header.
 // MSVC reports __cplusplus as 199711L unless /Zc:__cplusplus is given, so it is read from _MSVC_LANG.
 #if defined(_MSVC_LANG) ? (_MSVC_LANG < 201703L) : (__cplusplus < 201703L)
-#  error "The UDA C++ wrapper requires C++17 or later: compile with -std=c++17 (CMake: link UDA::cpp_static or UDA::cpp_shared, which require it; pkg-config: use uda-cpp, which adds the flag)"
+#  error "The UDA C++ wrapper requires C++17 or later: compile with -std=c++17 or later (CMake: UDA::cpp_static and UDA::cpp_shared require it; pkg-config: add -std=c++$(pkg-config --variable=cxx_std uda-cpp))"
 #endif
 
 #include <clientserver/export.h>
