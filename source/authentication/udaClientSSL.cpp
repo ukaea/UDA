@@ -260,7 +260,7 @@ static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
@@ -273,7 +273,7 @@ static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     load_client_certificate(ctx, host);

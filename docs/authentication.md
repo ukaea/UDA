@@ -64,9 +64,6 @@ The preferred variable names use `TLS`. Existing `SSL` names remain valid fallba
 | Client private key | `UDA_CLIENT_TLS_KEY` | `UDA_CLIENT_SSL_KEY` |
 | Client CA for server cert verification | `UDA_CLIENT_TLS_CA_CERT` | `UDA_CLIENT_CA_SSL_CERT` |
 
-The same variables with `CA` and `TLS` swapped (`UDA_SERVER_CA_TLS_CERT`,
-`UDA_SERVER_CA_TLS_CRL`, `UDA_CLIENT_CA_TLS_CERT`) are also accepted.
-
 ## Plain TCP
 
 Plain TCP is the default when no TLS mode or legacy SSL authentication variable is set.
@@ -150,6 +147,14 @@ The server verifies the token signature against the issuer's JWKS, checks the is
 audience and lifetime, applies the configured claim policy, and makes the verified claims
 available to plugins. It does this locally — it does not call the issuer's introspection
 endpoint per request.
+
+### Calls to the identity provider
+
+Discovery and key-set fetches time out after 2 s to connect and 5 s in all (they were 10 s and 30 s), because a
+connection that has not authenticated can cause one. A token that is not a well-formed JWT with a supported
+asymmetric algorithm is refused before anything is fetched, and the key set is re-fetched for an unknown key id only
+when it came from the cache (a set fetched a moment ago cannot be stale). A refused client is told a fixed sentence
+ending `[reason=<REASON_CODE>]`; the detail is in `refused_requests.log` on the server.
 
 ### Building
 
@@ -576,6 +581,10 @@ That is the whole rule. The detail behind it:
 
 - **The token is verified once, not per request.** Verification happens at the handshake.
   No signature check, no JWKS lookup and no claim evaluation happens on the data path.
+- **The server keeps no copy of the token.** It decodes the token at the handshake only when it verifies tokens,
+  overwrites and frees it as soon as the gate has answered, and never decodes it otherwise: a server without
+  `UDA_SERVER_AUTHENTICATION` drops the payload as it reads it. Plugins see an empty authentication block, never
+  the token.
 - **The token sent with later requests is ignored, not examined.** The client re-sends the
   client block, token included, with every request, because the wire format is fixed by
   the protocol version. From the handshake onwards the server reads those bytes and drops
