@@ -360,7 +360,8 @@ jobs:
       # break the plugins outright.
       # The server runs with MALLOC_PERTURB_ so that memory it frees is overwritten: a read of freed memory (such as a
       # type definition left dangling when the type list is reallocated) then shows as wrong data rather than passing
-      # by luck.
+      # by luck. The export applies to all later steps that use the system server; it catches use-after-free and
+      # uninitialised reads.
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >

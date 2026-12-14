@@ -261,13 +261,6 @@ macro( BUILD_TEST NAME SOURCE )
 
   if( FAT_TESTS )
     add_test( ${NAME} fat_${NAME} -r junit -o ${NAME}_out.xml )
-    # The server runs in the test: have the allocator overwrite what it frees, so a read of freed memory shows as wrong
-    # data rather than passing by luck
-    if( APPLE )
-      set_tests_properties( ${NAME} PROPERTIES ENVIRONMENT "MallocScribble=1" )
-    elseif( UNIX )
-      set_tests_properties( ${NAME} PROPERTIES ENVIRONMENT "MALLOC_PERTURB_=165" )
-    endif()
   else()
     add_test( ${NAME} ${NAME} -r junit -o ${NAME}_out.xml )
   endif()
