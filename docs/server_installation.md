@@ -19,7 +19,7 @@ nav_order: 2
 | Name              | Minimum Version          |
 |-------------------|--------------------------|
 | C++ compiler      | c++17 compliant compiler |
-| CMake             | 3.0                      |
+| CMake             | 3.14 (3.16 to build the unit tests, which fetch Catch2; 3.20 to build the `.deb`)  |
 | Boost             | 1.65                     |
 | OpenSSL version 1 | 1.1                      |
 | pkg-config        | 0.29                     |

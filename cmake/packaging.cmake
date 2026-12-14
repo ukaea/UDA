@@ -50,6 +50,11 @@ set( CPACK_DEBIAN_FILE_NAME DEB-DEFAULT )
 set( CPACK_DEBIAN_PACKAGE_MAINTAINER "Jonathan Hollocombe <jonathan.hollocombe@ukaea.uk>" )
 set( CPACK_DEBIAN_PACKAGE_PRIORITY "optional" )
 set( CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON )
+if( CMAKE_VERSION VERSION_LESS 3.20 )
+  # CPackDeb before 3.20 ignores CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS (CPackProjectConfig.cmake.in), so dpkg-shlibdeps
+  # cannot find UDA's own libraries and the DEB build stops with "cannot find library libuda_*".
+  message( STATUS "CMake ${CMAKE_VERSION}: a .deb package needs CMake 3.20 or later (the tarball and .rpm do not)" )
+endif()
 set( CPACK_DEBIAN_PACKAGE_LICENSE "Apache-2.0" )
 set( CPACK_DEBIAN_PACKAGE_DESCRIPTION "Universal Data Access (UDA)" )
 
