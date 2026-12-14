@@ -4,6 +4,7 @@
 #include "http_client.h"
 #include "auth_log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <nlohmann/json.hpp>
 // nlohmann traits, not the jwt-cpp default picojson traits: UDA already parses
 // every JSON document with nlohmann, and this defines JWT_DISABLE_PICOJSON so the
@@ -108,7 +110,8 @@ jwt::decoded_jwt<jwt::traits::nlohmann_json> decode_token(const std::string& tok
 // authenticated should be able to make the server contact the identity provider with one. The algorithm must be one of
 // the asymmetric algorithms the verifier supports (so "none" and the HMAC family are out), and a key id, if present,
 // must be a string.
-void require_verifiable_header(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded)
+void require_verifiable_header(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded,
+                               const std::vector<std::string>& allowed_algs)
 {
     static const char* const supported[] = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"};
 
@@ -118,9 +121,17 @@ void require_verifiable_header(const jwt::decoded_jwt<jwt::traits::nlohmann_json
     } catch (const std::exception&) {
         throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'alg' is not a string");
     }
+    // Supported, and one the provider allows. (If the provider allows none we support, the verifier reports that
+    // configuration fault, so it is not hidden here as a token fault.)
     bool ok = false;
+    bool any_allowed_supported = false;
     for (const char* name : supported) {
-        ok = ok || alg == name;
+        const bool allowed = std::find(allowed_algs.begin(), allowed_algs.end(), name) != allowed_algs.end();
+        any_allowed_supported = any_allowed_supported || allowed;
+        ok = ok || (alg == name && allowed);
+    }
+    if (!ok && !any_allowed_supported) {
+        ok = true; // let the verifier report the configuration
     }
     if (!ok) {
         throw AuthError(AuthErrorCode::TokenInvalid,
@@ -384,7 +395,7 @@ public:
             throw;
         } catch (const jwt::error::claim_not_present_exception&) {
             throw AuthError(AuthErrorCode::TokenInvalid,
-                "Token key id '" + kid + "' is not present in the issuer's JWKS");
+                "Token key id '" + describe_untrusted_issuer(kid) + "' is not present in the issuer's JWKS");
         } catch (const std::exception& e) {
             throw AuthError(AuthErrorCode::JwksFetchFailed,
                 std::string("Issuer JWKS key material is unusable: ") + e.what());
@@ -604,7 +615,7 @@ static PayloadType authenticate_impl(const std::string& token,
         cfg.verify_issuer, cfg.verify_audience, cfg.clock_skew_seconds);
 
     // Whatever else is configured, a token that is not a well-formed JWT with a supported algorithm costs no fetch
-    require_verifiable_header(decode_token(token));
+    require_verifiable_header(decode_token(token), cfg.allowed_algs);
 
     // A token from another issuer is refused here, on its unverified iss, before discovery
     // or the key set is fetched: its key id means nothing to this issuer, and looking it up

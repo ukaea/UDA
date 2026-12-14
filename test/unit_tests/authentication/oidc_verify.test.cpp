@@ -1395,3 +1395,43 @@ TEST_CASE("claims without a NUL are unaffected", "[oidc_verify][nul]")
     tb.raw_claims.emplace_back("nested", json{{"a", json::array({"b", "c"})}});
     REQUIRE_NOTHROW( authenticate(tb.build(k), make_cfg(), make_jwks_fetcher(k.jwks_json)) );
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups: what an unauthenticated token can put in a log line, and the provider's own algorithm list
+
+TEST_CASE("an unknown key id is made printable in the error text, on both paths", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    FetchLog log;
+    JwksCache cache(300);
+    const std::string hostile = "evil\nFORGED LOG LINE\x01";
+    TokenBuilder tb;
+    tb.kid = hostile;
+
+    // No cached key set: the first path
+    for (int round = 0; round < 2; ++round) { // the second round has the key set cached: the refresh path
+        try {
+            authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache);
+            FAIL("Expected AuthError");
+        } catch (const AuthError& e) {
+            const std::string what = e.what();
+            CHECK( what.find('\n') == std::string::npos );
+            CHECK( what.find('\x01') == std::string::npos );
+            CHECK( what.find("evil") != std::string::npos );
+        }
+    }
+}
+
+TEST_CASE("a token signed with an algorithm the provider does not allow makes no fetch", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", ""); // allowed: RS256 only
+    FetchLog log;
+    JwksCache cache(300);
+
+    TokenBuilder tb;
+    tb.sign_alg = "RS384";
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.empty() );
+}
