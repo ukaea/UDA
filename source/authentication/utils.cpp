@@ -9,18 +9,30 @@
 
 std::string to_string(const ASN1_TIME* asn1_time)
 {
-    char work[X509_STRING_SIZE];
-
-    int count = 0;
-    BIO* b = BIO_new(BIO_s_mem());
-    if (b && ASN1_TIME_print(b, asn1_time)) {
-        count = BIO_read(b, work, X509_STRING_SIZE - 1);
-        BIO_free(b);
+    // A null time has nothing to print (ASN1_TIME_print would dereference it)
+    if (asn1_time == nullptr) {
+        return {};
     }
-    work[count] = '\0';
 
-    return work;
+    BIO* b = BIO_new(BIO_s_mem());
+    if (b == nullptr) {
+        return {};
+    }
+
+    std::string text;
+    if (ASN1_TIME_print(b, asn1_time)) {
+        char work[X509_STRING_SIZE];
+        // BIO_read returns 0 or -1 when nothing was written: no text, and no index of work[count] to write
+        const int count = BIO_read(b, work, X509_STRING_SIZE - 1);
+        if (count > 0) {
+            text.assign(work, static_cast<size_t>(count));
+        }
+    }
+    BIO_free(b);
+
+    return text;
 }
+
 namespace uda {
 namespace authentication {
 
