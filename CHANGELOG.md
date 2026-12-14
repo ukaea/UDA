@@ -57,12 +57,10 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   passes it to plugins.
 - A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
   server's `refused_requests.log`.
-- While `UDA_AUTH_TOKEN` is set, the client does not use its file or memcached caches.
+- While `UDA_AUTH_TOKEN` is set, the client does not use its file or memcached caches. An empty
+  `UDA_AUTH_TOKEN` counts as unset: no token is sent and the caches stay in use.
 - After a 706 (token expired) the client closes the connection, and the next request reconnects with the
   token `UDA_AUTH_TOKEN` then holds.
-
-<!-- Pending review on fix/rc4-auth-2.10 (W2): the token, refusal-message, client-cache and 706 items above.
-     Sync with the release notes when it lands. -->
 
 **Landlock (source builds with `ENABLE_LANDLOCK=ON` only).**
 - Experimental in 2.10. It fails closed: on a kernel with Landlock ABI below 3 every connection is
