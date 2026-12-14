@@ -45,3 +45,21 @@ add_executable( test_landlock_config landlock_config.test.cpp ${CMAKE_SOURCE_DIR
 target_include_directories( test_landlock_config PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_link_libraries( test_landlock_config PRIVATE Catch2::Catch2WithMain )
 add_test( NAME TestLandlockConfig COMMAND test_landlock_config )
+
+# The server cache is not used when authentication is on (cache/memcache.hpp); header-only decision.
+add_executable( test_cache_policy cache_policy.test.cpp )
+target_include_directories( test_cache_policy PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_policy PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestCachePolicy COMMAND test_cache_policy )
+
+# Corrections applied to a dimension that is already compressed (method 0 and method 4)
+add_executable( test_apply_xml apply_xml.test.cpp )
+target_include_directories( test_apply_xml PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_apply_xml PRIVATE server-static client-static Catch2::Catch2WithMain )
+add_test( NAME TestApplyXml COMMAND test_apply_xml )
+
+# The server's hint for a plugin built against an older UDA (header-only)
+add_executable( test_old_abi_hint old_abi_hint.test.cpp )
+target_include_directories( test_old_abi_hint PRIVATE ${CMAKE_SOURCE_DIR}/source )
+target_link_libraries( test_old_abi_hint PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestOldAbiHint COMMAND test_old_abi_hint )

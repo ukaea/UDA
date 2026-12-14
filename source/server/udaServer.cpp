@@ -1,4 +1,5 @@
 #include <clientserver/socketIO.h>
+#include <common/uda_env_options.hpp>
 #include <fmt/format.h>
 #include <cstdio>
 #include <cstdlib>
@@ -90,9 +91,23 @@ constexpr int SERVER_SESSION_ABORTED_EXIT = 128 + SIGURG;
 // at the plugin's redirect file, which is not where the abort message belongs.
 int abort_message_fd = -1;
 
+// The thread that runs the server (the one that called enable_session_abort): the only one that holds SIGURG off
+// while a request is received or a put is written (SessionAbortDeferral).
+pthread_t abort_main_thread;
+
 void abort_session(int)
 {
     // Async-signal-safe throughout: no destructors, atexit handlers or stdio flushing.
+
+    // The kernel delivers this process-directed signal to any thread that does not block it, such as a thread a plugin
+    // created. Pass it on to the server's own thread and return: that thread acts on it when it is not deferring it, so
+    // an abort never ends the server half-way through reading a request or writing a put.
+    if (!pthread_equal(pthread_self(), abort_main_thread)) {
+        const int saved_errno = errno; // the thread this interrupted may be about to read errno
+        pthread_kill(abort_main_thread, SIGURG);
+        errno = saved_errno;
+        return;
+    }
 
     static const char message[] = "UDA server: session aborted by client\n";
     ssize_t ignored = write(abort_message_fd >= 0 ? abort_message_fd : STDERR_FILENO, message, sizeof(message) - 1);
@@ -118,9 +133,13 @@ void abort_session(int)
 // aborted early, and the server stops when the client connection closes.
 void enable_session_abort()
 {
+    abort_main_thread = pthread_self();
     abort_message_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     struct sigaction action = {};
     action.sa_handler = abort_session;
+    // The handler returns on a thread that is not the server's (it forwards the signal), so a slow system call there
+    // (a plugin thread's read, write or fsync) must be restarted, not fail with EINTR.
+    action.sa_flags = SA_RESTART;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGURG, &action, nullptr) == -1) {
         UDA_LOG(UDA_LOG_WARN, "Session abort disabled: sigaction(SIGURG) failed: %s\n", strerror(errno));
@@ -286,25 +305,48 @@ int udaServer(CLIENT_BLOCK client_block)
     initActions(&actions_sig);
     initRequestBlock(&request_block);
 
-    uda::cache::UdaCache* cache = uda::cache::open_cache();
+    // A cache entry does not record which caller it was made for, so it must not be served to a caller whose claims
+    // may differ: with authentication on there is no server cache (see cache_allowed_with_authentication).
+    const bool cache_allowed = uda::cache::cache_allowed_with_authentication(std::getenv("UDA_SERVER_AUTHENTICATION"));
+    uda::cache::UdaCache* cache = cache_allowed ? uda::cache::open_cache() : nullptr;
 
     static unsigned int total_datablock_size = 0;
 
     if ((err = startupServer(&server_block, streams, &io_data)) != 0) {
         return err;
     }
+    if (!cache_allowed) {
+        // Said here because the log is not open until startupServer() has run
+        UDA_LOG(UDA_LOG_INFO, "The server cache is not used because UDA_SERVER_AUTHENTICATION is set\n");
+    }
     XDR* server_input = streams.input();
     XDR* server_output = streams.output();
 
-    enable_session_abort();
-
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
+    int server_closedown = 0;
 #else
     int server_closedown = 0;
     err = handshakeClient(&client_block, &server_block, &server_closedown, &log_struct_list, server_input,
                           server_output, auth_payload, auth_session);
 #endif
+
+    // Only a client that can abort its session (protocol 11, UDA 2.10) sends the urgent byte, and only once the
+    // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
+    if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
+        // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
+        const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
+        if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
+            !uda::common::env_config::strings_match(setting, uda::common::env_config::falsey_values)) {
+            UDA_LOG(UDA_LOG_WARN, "UDA_SERVER_SESSION_ABORT=%s is not a boolean (1/0, true/false, yes/no, on/off): session abort stays enabled\n",
+                    setting);
+        }
+        if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
+            enable_session_abort();
+        } else {
+            UDA_LOG(UDA_LOG_INFO, "Session abort disabled by UDA_SERVER_SESSION_ABORT\n");
+        }
+    }
 
     DATA_BLOCK_LIST data_block_list;
     data_block_list.count = 0;
@@ -1653,6 +1695,13 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
     // without this check the client sends a TLS ClientHello, the server tries to parse it as an
     // XDR record mark (~369 MB length field), and both sides hang until timeout with no
     // intelligible error message.
+    if (!isValidTlsModeEnv("UDA_SERVER_TLS_MODE")) {
+        // A misspelt mode would read as off and serve in the clear, so refuse it as a TLS build does.
+        const std::string msg = tlsModeErrorMessage("UDA_SERVER_TLS_MODE");
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg.c_str());
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
+        return UDA_TLS_ERR_CONFIG_INVALID;
+    }
     if (getServerTlsMode() != TlsMode::Off) {
         const char* var = tlsModeSourceVar("UDA_SERVER_TLS_MODE", "UDA_SERVER_SSL_AUTHENTICATE");
         const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var) +

@@ -3,6 +3,9 @@ prefix=@UDA_PKGCONFIG_PREFIX@
 exec_prefix=${prefix}
 includedir=@UDA_PKGCONFIG_INCLUDEDIR@
 libdir=@UDA_PKGCONFIG_LIBDIR@
+# The C++ standard the wrapper headers need (-std=c++${cxx_std} or later). Cflags names none: a consumer that
+# compiles as C++20 must not be pushed back to C++17. pkg-config --variable=cxx_std uda-cpp
+cxx_std=17
 
 Name: UDA
 Description: The Universal Data Access library

@@ -58,11 +58,14 @@ public:
         return *type_;
     }
 
+    // T must be the type the data is stored as (see type()): anything else fails the any_cast at run time
     template <typename T>
     std::vector<T> as() const
     {
         std::vector<T> out;
-        copy_elements(out, boost::any_cast<T*>(data_), size(), std::is_trivially_copyable<T>());
+        // std::vector<bool> is bit-packed and has no data(): bool is copied element by element, like non-trivial types
+        copy_elements(out, boost::any_cast<T*>(data_), size(),
+                      std::integral_constant<bool, std::is_trivially_copyable<T>::value && !std::is_same<T, bool>::value>());
         return out;
     }
 

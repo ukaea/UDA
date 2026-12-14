@@ -30,6 +30,8 @@
 #include "startup.h"
 #include "udaClient.h"
 #include "connection.h"
+#include <memory>
+
 #include "interruptCancel.h"
 #include "accAPI.h"
 #include "getEnvironment.h"
@@ -495,6 +497,19 @@ static UDA_BATCH_ERROR exchangeError(int index, int rc)
     }
     return batchError(index, rc, nullptr);
 }
+
+// The error a local check of a request (makeClientRequestData) recorded: those go to this client's own error stack, not
+// to the one of the last server reply that exchangeError reads, which would still hold an earlier call's error.
+static UDA_BATCH_ERROR localError(int index, int rc)
+{
+    auto stack = std::make_unique<UDA_ERROR_STACK>(); // tens of kB: not on the call stack
+    stack->nerrors = 0;
+    concatUdaError(stack.get());
+    if (stack->nerrors != 0 && stack->idamerror[0].code != 0) {
+        return batchError(index, stack->idamerror[0].code, stack->idamerror[0].msg);
+    }
+    return batchError(index, rc, nullptr);
+}
 #endif
 
 static void initBatchResults(UDA_BATCH_ITEM* items, int count, UDA_BATCH_ERROR* failure)
@@ -567,7 +582,7 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
             input_indices.push_back(i);
             continue;
         }
-        const UDA_BATCH_ERROR error = exchangeError(i, err);
+        const UDA_BATCH_ERROR error = localError(i, err);
         if (!collect) {
             return publishBatchError(error, failure);
         }

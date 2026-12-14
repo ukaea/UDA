@@ -423,6 +423,7 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
                         switch (data_block->dims[data_block->order].method) {
 
                             case 0:
+                            case 4:   // linear model like method 0 (fma evaluation): the same origin shift
 // ***
                                 data_block->dims[data_block->order].dim0 =
                                         data_block->dims[data_block->order].dim0 + actions.action[i].timeoffset.offset;
@@ -755,7 +756,7 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
                                         UDA_LOG(UDA_LOG_DEBUG, "Dimension %d Compressed\n", i);
                                         UDA_LOG(UDA_LOG_DEBUG, "Method = %d\n", data_block->dims[dimid].method);
 
-                                        if (data_block->dims[dimid].method == 0) {
+                                        if (data_block->dims[dimid].method == 0 || data_block->dims[dimid].method == 4) {
                                             if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                 (double)1.0E0) {
                                                 data_block->dims[dimid].diff =

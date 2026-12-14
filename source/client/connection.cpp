@@ -135,6 +135,31 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 
     int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
 
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    // A TLS connection cannot be parked and resumed. The TLS state (the SSL object) and the XDR streams are
+    // process-wide, not per socket, and opening the next connection replaces them, so restoring the descriptor alone
+    // would send the request through the wrong connection's TLS session to the wrong server. Leave the current
+    // connection properly (close_notify, then close the socket) before moving to a different endpoint; the code below
+    // then opens a fresh connection with its own handshake.
+    if (environment->server_reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
+        const SOCKETS& current = client_socketlist.sockets[socketId];
+        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0) {
+            UDA_LOG(UDA_LOG_DEBUG, "TLS endpoint changed: closing the connection to %s:%d\n", current.host, current.port);
+            if (*client_input != nullptr && (*client_input)->x_ops != nullptr) {
+                xdr_destroy(*client_input);
+                (*client_input)->x_ops = nullptr;
+            }
+            if (*client_output != nullptr && (*client_output)->x_ops != nullptr) {
+                xdr_destroy(*client_output);
+                (*client_output)->x_ops = nullptr;
+            }
+            closeUdaClientSSL();                          // close_notify first, while the socket is still open
+            closeConnection(ClosedownType::CLOSE_SOCKETS);
+            socketId = -1;                                // nothing left to save back into the list
+        }
+    }
+#endif
+
     // Instance a new server if the Client has changed the host and/or port number
 
     if (environment->server_reconnect) {
@@ -616,6 +641,18 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     canceller.publish(client_socket);
 
     return 0;
+}
+
+void closeOtherConnections()
+{
+    // Close every open connection but the current one: they share the XDR streams, and over TLS the SSL object, that
+    // the current connection has just replaced.
+    for (int i = 0; i < client_socketlist.nsocks; i++) {
+        const int fh = client_socketlist.sockets[i].fh;
+        if (client_socketlist.sockets[i].status == 1 && fh >= 0 && fh != client_socket) {
+            closeClientSocket(&client_socketlist, fh);
+        }
+    }
 }
 
 void closeAllConnections()

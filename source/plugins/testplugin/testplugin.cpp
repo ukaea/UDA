@@ -20,6 +20,8 @@
 #include "testplugin.h"
 
 #include <chrono>
+#include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +29,11 @@
 #include <string>
 #include <thread>
 #ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 #endif
 #include <vector>
 
@@ -142,6 +148,10 @@ static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
@@ -346,6 +356,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
         err = do_puttest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "readtest")) {
+        err = do_readtest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "workerstart")) {
+        err = do_workerstart(plugin_interface);
     } else if (STR_IEQUALS(request->function, "array1dtest")) {
         err = do_array1dtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "baddimtest")) {
@@ -3931,9 +3945,130 @@ static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     return do_scalartest(plugin_interface);
 }
 
+#ifndef _WIN32
+// The thread of workerstart(): a thread of the plugin's own, which does not block SIGURG
+static pthread_t g_worker_thread;
+static bool g_worker_started = false;
+#endif
+
+// readtest(): a thread of the plugin blocks in read() on a pipe, is sent SIGURG (the session-abort signal), and the pipe
+// is then written: the read must complete (SA_RESTART), not fail with EINTR. Returns the scalar 10 if it did.
+static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+#ifndef _WIN32
+    int fds[2];
+    if (pipe(fds) != 0) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "readtest: pipe failed");
+    }
+    ssize_t got = -2;
+    int read_errno = 0;
+    std::thread reader([&] {
+        // A thread started during a put inherits the server's block on SIGURG; one started earlier (workerstart) does not
+        sigset_t urg;
+        sigemptyset(&urg);
+        sigaddset(&urg, SIGURG);
+        pthread_sigmask(SIG_UNBLOCK, &urg, nullptr);
+        char c;
+        got = read(fds[0], &c, 1);
+        read_errno = errno;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let it block in read()
+    pthread_kill(reader.native_handle(), SIGURG);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let the signal be handled
+    const char byte = 'x';
+    ssize_t written = write(fds[1], &byte, 1);
+    reader.join();
+    close(fds[0]);
+    close(fds[1]);
+    if (written != 1 || got != 1) {
+        const std::string message = fmt::format("readtest: read returned {} (errno {}) after SIGURG", got, read_errno);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, message.c_str());
+    }
+#endif
+    return do_scalartest(plugin_interface);
+}
+
+// workerstart(): start a thread of the plugin's own, once, that stays for the life of the server process. For the
+// session-abort tests: a later puttest(..., killworker=1) signals it.
+static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+#ifndef _WIN32
+    if (!g_worker_started) {
+        std::thread worker([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        });
+        g_worker_thread = worker.native_handle();
+        worker.detach();
+        g_worker_started = true;
+    }
+#endif
+    return do_scalartest(plugin_interface);
+}
+
+#ifndef _WIN32
+// Open <path> for writing for puttest, only if it is a file directly in the directory named by the server's UDA_PUT_DIR:
+// the plugin would otherwise let any client truncate any file the server user can write. The directory part of the path,
+// resolved with realpath (so ".." and symlinked directories lead nowhere), must be that directory itself; the name is
+// opened relative to the directory opened once (O_DIRECTORY | O_NOFOLLOW) without O_TRUNC (and O_NONBLOCK, so that a FIFO
+// without a reader fails with ENXIO instead of blocking), and refused unless it is a
+// regular file with a single link (a hard link could be a file elsewhere); only then is it truncated.
+// Returns nullptr with a reason.
+static FILE* puttest_open(const std::string& path, const char** reason)
+{
+    const char* put_dir = std::getenv("UDA_PUT_DIR");
+    if (put_dir == nullptr || *put_dir == '\0') {
+        *reason = "puttest is disabled: UDA_PUT_DIR is not set on the server";
+        return nullptr;
+    }
+    char root[PATH_MAX];
+    if (realpath(put_dir, root) == nullptr) {
+        *reason = "puttest: UDA_PUT_DIR is not a directory that can be resolved";
+        return nullptr;
+    }
+    const auto slash = path.rfind('/');
+    const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const std::string parent = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+    if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos) {
+        *reason = "puttest: the path does not name a file";
+        return nullptr;
+    }
+    char resolved[PATH_MAX];
+    if (realpath(parent.c_str(), resolved) == nullptr || std::string(resolved) != std::string(root)) {
+        *reason = "puttest: the path is not directly in UDA_PUT_DIR";
+        return nullptr;
+    }
+    const int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) {
+        *reason = "puttest: unable to open UDA_PUT_DIR";
+        return nullptr;
+    }
+    const int fd = openat(root_fd, name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    close(root_fd);
+    if (fd < 0) {
+        *reason = "puttest: unable to open the output file";
+        return nullptr;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1 || ftruncate(fd, 0) != 0) {
+        close(fd);
+        *reason = "puttest: the output file is not a plain file with a single link";
+        return nullptr;
+    }
+    FILE* file = fdopen(fd, "w");
+    if (file == nullptr) {
+        close(fd);
+        *reason = "puttest: unable to open the output file";
+    }
+    return file;
+}
+#endif
+
 // puttest(path=<file>, seconds=N): a put that takes N seconds to write <file> in two halves,
 // and records its process id in <file>.pid first, for the session-abort tests (an abort that
-// arrives during the put must leave <file> complete).
+// arrives during the put must leave <file> complete). With killworker, the thread started by
+// workerstart() is sent SIGURG between the halves: the server's abort must still wait for the put.
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     REQUEST_DATA* request = plugin_interface->request_data;
@@ -3943,20 +4078,31 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, request->nameValueList, path, String);
     FIND_INT_VALUE(request->nameValueList, seconds);
 
-#ifndef _WIN32
-    const std::string pid_path = std::string(path) + ".pid";
-    if (FILE* pid_file = fopen(pid_path.c_str(), "w")) {
+    FILE* file = nullptr;
+#ifdef _WIN32
+    UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest is not available on Windows");
+#else
+    const char* reason = nullptr;
+    file = puttest_open(path, &reason);
+    if (file == nullptr) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, reason != nullptr ? reason : "puttest: unable to open the output file");
+    }
+    if (FILE* pid_file = puttest_open(std::string(path) + ".pid", &reason)) {
         fprintf(pid_file, "%d\n", static_cast<int>(getpid()));
         fclose(pid_file);
     }
 #endif
-
-    FILE* file = fopen(path, "w");
-    if (file == nullptr) {
-        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest: unable to open the output file");
-    }
     fputs("first half\n", file);
     fflush(file);
+#ifndef _WIN32
+    if (findValue(&request->nameValueList, "killworker")) {
+        if (!g_worker_started) {
+            fclose(file);
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "puttest: killworker needs workerstart() first");
+        }
+        pthread_kill(g_worker_thread, SIGURG);
+    }
+#endif
     std::this_thread::sleep_for(std::chrono::seconds(seconds));
     fputs("second half\n", file);
     fclose(file);

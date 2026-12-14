@@ -724,10 +724,24 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             if ((err = startUdaClientSSL()) != 0) {
                 break;
             }
+            // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
+            // one kept from before) can no longer be used through them.
+            // A plain connection (TLS disabled for it) leaves the others alone: they stay usable by socket number.
+            if (!getUdaClientSSLDisabled()) {
+                closeOtherConnections();
+            }
         }
 #  elif !defined(FATCLIENT)
         // This client was not compiled with TLS support.  Fail early if TLS is requested
         // so the user gets a clear message instead of a cryptic XDR/socket error.
+        // A misspelt mode would read as off and send everything in the clear, so refuse it as a TLS build does.
+        if (!isValidTlsModeEnv("UDA_CLIENT_TLS_MODE")) {
+            const std::string msg = tlsModeErrorMessage("UDA_CLIENT_TLS_MODE");
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg.c_str());
+            err = UDA_TLS_ERR_CONFIG_INVALID;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg.c_str());
+            break;
+        }
         if (getClientTlsMode() != TlsMode::Off) {
             const char* var = tlsModeSourceVar("UDA_CLIENT_TLS_MODE", "UDA_CLIENT_SSL_AUTHENTICATE");
             const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)
@@ -1882,11 +1896,16 @@ CLIENT_BLOCK udaSaveProperties()
     cb.get_bytes = client_flags->get_bytes;
     cb.get_nodimdata = client_flags->get_nodimdata;
     cb.clientFlags = client_flags->flags;
+    cb.compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     cb.timeout = client_flags->user_timeout;
     cb.altRank = client_flags->alt_rank;
     return cb;
 }
 
+/**
+ * Restore the properties saved by udaSaveProperties(). The compression setting is taken from cb.compressDim, so a
+ * zeroed block (for example an unset CLIENT_BLOCK) switches noDimCompression on.
+ */
 void udaRestoreProperties(CLIENT_BLOCK cb)
 {         
     // Restore Properties to a prior saved state
@@ -1901,6 +1920,7 @@ void udaRestoreProperties(CLIENT_BLOCK cb)
     client_block.get_scalar = cb.get_scalar;
     client_block.get_bytes = cb.get_bytes;
     client_block.clientFlags = cb.clientFlags;
+    client_block.compressDim = cb.compressDim;
     client_block.altRank = cb.altRank;
 
     CLIENT_FLAGS* client_flags = udaClientFlags();
@@ -1916,6 +1936,7 @@ void udaRestoreProperties(CLIENT_BLOCK cb)
     client_flags->get_bytes = client_block.get_bytes;
     client_flags->get_nodimdata = client_block.get_nodimdata;
     client_flags->flags = client_block.clientFlags;
+    client_flags->no_dim_compression = client_block.compressDim == 0;
     client_flags->alt_rank = client_block.altRank;
 }
 

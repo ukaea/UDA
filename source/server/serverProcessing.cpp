@@ -56,7 +56,9 @@ int reduce_data(DATA_BLOCK* data_block)
     if (ddim->compressed) {
         bool reduce = true;
         if (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA) {
-            if (ddim->dim0 != (double)0.0 || ddim->diff == (double)0.0) {
+            // All values zero: the origin is zero and the step is zero or never used (a 1-element axis). A zero-start
+            // axis with a step, such as 0...9, is not all zero.
+            if (ddim->dim0 != (double)0.0 || (ddim->diff != (double)0.0 && ddim->dim_n > 1)) {
                 reduce = false;
             }
         } else {

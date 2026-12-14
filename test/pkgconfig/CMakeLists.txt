@@ -47,7 +47,13 @@ function( uda_pc_consumer MODULE SOURCE )
 
   string( REPLACE "-" "_" _NAME "pc_${MODULE}" )
   add_executable( ${_NAME} ${SOURCE} )
-  target_compile_features( ${_NAME} PRIVATE cxx_std_17 )
+  # The module names no -std (a C++20 consumer must not be pushed back to C++17), so a consumer of the C++ wrapper asks
+  # for the standard the module documents in its cxx_std variable, as a consumer that compiles by hand has to.
+  execute_process( COMMAND ${PKG_CONFIG_EXECUTABLE} --variable=cxx_std ${MODULE}
+    OUTPUT_VARIABLE _CXX_STD OUTPUT_STRIP_TRAILING_WHITESPACE )
+  if( _CXX_STD )
+    list( APPEND CFLAGS -std=c++${_CXX_STD} )
+  endif()
   target_compile_options( ${_NAME} PRIVATE ${CFLAGS} )
   target_link_libraries( ${_NAME} PRIVATE ${LINK_LIBS} )
   add_test( NAME ${_NAME} COMMAND ${_NAME} )
@@ -98,4 +104,14 @@ uda_pc_flags( uda-plugins${PC_SUFFIX} --libs _PLUGIN_LIBS )
 if( "${_PLUGIN_LIBS}" MATCHES "uda_plugins_legacy" )
   uda_pc_plugin( uda-plugins${PC_SUFFIX} pc_legacy_plugin ../../source/plugins/legacytest/legacytest_plugin.cpp )
 endif()
+endif()
+
+# A consumer that is itself C++20 and takes its flags from pkg_check_modules() (CMake's own pkg-config interface): the
+# uda-cpp module must not set -std, or it would pull the consumer back to C++17.
+if( NOT UDA_PC_STATIC )
+  pkg_check_modules( UDA_CPP_PC REQUIRED IMPORTED_TARGET uda-cpp${PC_SUFFIX} )
+  add_executable( pc_uda_cpp_cxx20 cxx20.cpp )
+  set_target_properties( pc_uda_cpp_cxx20 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF )
+  target_link_libraries( pc_uda_cpp_cxx20 PRIVATE PkgConfig::UDA_CPP_PC )
+  add_test( NAME pc_uda_cpp_cxx20 COMMAND pc_uda_cpp_cxx20 )
 endif()
