@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include <client/accAPI.h>
 #include <client/udaGetAPI.h>
 #include <clientserver/udaErrors.h>
 
@@ -91,4 +92,29 @@ TEST_CASE("each locally failing request of a collected batch has its own error",
     CHECK(items[1].error.index == 1);
     CHECK(items[1].error.code == UDA_INVALID_BATCH_ARGUMENT);
     CHECK(std::string(items[1].error.message).find("must be strings") != std::string::npos);
+}
+
+TEST_CASE("the original batch call reports its own failure, not the previous call's message", "[batch][client]")
+{
+    const std::string long_source_text(1100, 'x');
+    const char* signals[1] = {signal_name};
+    const char* long_sources[1] = {long_source_text.c_str()};
+    int handle = 0;
+
+    // A request the client cannot send: its error, readable through the accessors for the returned code
+    const int first = idamGetBatchAPI(signals, long_sources, 1, &handle);
+    REQUIRE(first < 0);
+    CHECK(getIdamErrorCode(first) == -first);
+    CHECK(std::string(getIdamErrorMsg(first)).find("too long") != std::string::npos);
+
+    // A different failure after it must not report the first one's message
+    const int second = idamGetBatchAPI(signals, long_sources, -1, &handle);
+    CHECK(second == -UDA_INVALID_BATCH_ARGUMENT);
+    CHECK(std::string(getIdamErrorMsg(second)) == "Invalid batch arguments");
+    CHECK(getIdamErrorCode(second) == UDA_INVALID_BATCH_ARGUMENT);
+
+    // And back again
+    const int third = idamGetBatchAPI(signals, long_sources, 1, &handle);
+    CHECK(third == first);
+    CHECK(std::string(getIdamErrorMsg(third)).find("too long") != std::string::npos);
 }
