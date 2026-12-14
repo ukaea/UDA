@@ -58,6 +58,7 @@ public:
         return *type_;
     }
 
+    // T must be the type the data is stored as (see type()): anything else fails the any_cast at run time
     template <typename T>
     std::vector<T> as() const
     {
