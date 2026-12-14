@@ -281,8 +281,18 @@ started by plugins. Buffered log output of that request may be lost.
 - Through SSH tunnels and TCP proxies (nginx, HAProxy) the urgent byte is not forwarded: the
   client returns but each aborted request leaves a server running until its plugin call ends, and
   retries add further servers.
-- Sessions aborted before the server has installed its handler (during start-up or the TLS
-  handshake) end with the normal start-up error status instead of 151.
+- Sessions aborted before the server has installed its handler (during start-up, the TLS
+  handshake or the client handshake) end with the normal start-up error status instead of 151.
+  The server installs the handler once the handshake has succeeded, and only for a client that can
+  abort a session (protocol version 11, UDA 2.10); for an older client a stray urgent byte is ignored.
+- A plugin's own threads are not a way round the server's deferral: if one of them takes the abort
+  signal, the server passes it to its own thread, which acts on it only after the request has been
+  read or a put has been answered.
+- `UDA_SERVER_SESSION_ABORT=0` (default `1`) turns session abort off: the server then ignores the
+  urgent byte. A client's cancel still returns at once, but the server carries on with the request
+  until the plugin returns or it finds the connection closed. Set it in `udaserver.cfg`
+  (`export UDA_SERVER_SESSION_ABORT=0`) or the service's environment. Any other value than a boolean (1/0, true/false, yes/no, on/off) is logged as a
+  warning and leaves session abort on.
 - A server also blocks the abort signal while it receives a request and, for a put, until it has
   sent the reply, so a put is never cut short and is reported as successful.
 - Security: the abort is TCP urgent data, not part of the TLS stream. An on-path attacker who can
