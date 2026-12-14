@@ -58,14 +58,22 @@ such an install. A CMake project can get them in one of two ways:
 
 ### C++ standard
 
-The C++ wrapper headers need C++17 or later. Below C++17 they stop with an error that names the
-requirement. The standalone wrapper's `UDA::cpp_static` and `UDA::cpp_shared` targets require
-`cxx_std_17`, so a project that links them needs no change. Every other consumer must select C++17
-itself: the `uda-cpp` and `uda-fat-cpp` pkg-config modules deliberately add no `-std` flag, so that a
-C++20 project stays on C++20. They publish the requirement as a variable:
-`pkg-config --variable=cxx_std uda-cpp` prints `17`. A compiler whose default is older than C++17,
-such as GCC 8 on Rocky Linux or RHEL 8, therefore needs `-std=c++17` (or later) on the build line, or
-`set(CMAKE_CXX_STANDARD 17)` in a CMake project that uses pkg-config. GCC 11 and later default to C++17.
+The C++ wrapper headers need C++17 or later. Below C++17 they stop with an error that says who sets
+the standard. Who that is depends on how the wrapper was installed:
+
+- **The UDA build and the Linux packages (deb, rpm)** install the wrapper with pkg-config modules
+  only. `uda-cpp` and `uda-fat-cpp` deliberately add no `-std` flag, so that a C++20 project stays on
+  C++20, and publish the minimum as a variable instead. Add it to the build line yourself:
+
+  ```sh
+  g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) main.cpp $(pkg-config --cflags --libs uda-cpp)
+  ```
+
+  A CMake project that uses these modules sets `CMAKE_CXX_STANDARD` to 17 or later. This matters on
+  a compiler whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8; GCC 11 and
+  later default to C++17.
+- **The standalone C++ wrapper build** installs the `UDACpp` CMake package. Its `UDA::cpp_static` and
+  `UDA::cpp_shared` targets require `cxx_std_17`, so a project that links them needs no change.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins` (`UDA_INSTALL_PKGCONFIG`, on by default).
