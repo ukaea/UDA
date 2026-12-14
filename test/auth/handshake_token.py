@@ -148,6 +148,20 @@ def integration(server, library, plugin):
         finally:
             rig.close()
 
+    # The token expires: the server answers the next request with 706 and closes, and the client must not write the
+    # request after that to the dead socket. It opens a new connection (which the expired token cannot get past).
+    with tempfile.TemporaryDirectory(prefix="uda-handshake-token-") as temporary:
+        rig = Rig(Path(temporary), server, library, plugin, lifetime=3, skew="0")
+        try:
+            assert rig.get()["error"] == 0, "the token is valid at the start"
+            time.sleep(4)
+            expired = rig.get()
+            assert abs(expired["error"]) == 706, f"expected 706 (token expired), got {expired}"
+            again = rig.get()
+            assert len(rig.servers) == 2, \
+                f"after the expiry reply the client should reconnect; connections: {len(rig.servers)}, reply {again}"
+        finally:
+            rig.close()
     print("ok")
     return 0
 

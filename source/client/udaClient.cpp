@@ -1220,6 +1220,9 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             err = server_block.idamerrorstack.idamerror[0].code;      // Problem on the Server Side!
             UDA_LOG(UDA_LOG_DEBUG, "Server Block passed Server Error State %d\n", err);
             serverside = 1;        // Most Server Side errors are benign so don't close the server
+            if (err == UDA_AUTH_ERR_TOKEN_EXPIRED) {
+                serverside = 0; // the server closes the connection after this reply: close ours too, so the next request reconnects
+            }
             if (extended_batch) {
                 // The BATCH_REPLY error reply carries the request the error is attributed to
                 bool desynchronised = false;
