@@ -123,21 +123,37 @@ git clone git@github.com:ukaea/UDA.git
 
 **Build configuration**
 
-Cmake configuration options
+CMake configuration options. The defaults are those set in the CMake files; options marked *(cache)*
+are cache variables rather than `option()` switches.
 
-|Option | Defaullt | Description |
+|Option | Default | Description |
 |------|-----------|-------------|
-|BUILD_SHARED_LIBS:BOOL | ON | Build shared libraries|
-|CMAKE_INSTALL_PREFIX:PATH | /usr/local | Install path prefix, prepended onto install directories.|
+|BUILD_SHARED_LIBS:BOOL | OFF | Build shared libraries. A build of the client and server together (`CLIENT_ONLY=OFF`, the default) needs `ON`: configuration stops otherwise.|
+|CMAKE_INSTALL_PREFIX:PATH | CMake's default (`/usr/local` on Unix) | Install path prefix, prepended onto install directories.|
 |UDA_INSTALL_LAYOUT:STRING | LEGACY | Installation layout. `LEGACY` preserves the prefix-local UDA tree; `SYSTEM` uses GNU system directories and places configuration under `/etc/uda`.|
 |UDA_INSTALL_PKGCONFIG:BOOL | ON on Unix; OFF on Windows | Install legacy Unix pkg-config compatibility metadata. CMake package exports are always installed.|
-|CMAKE_BUILD_TYPE:STRING | Debug | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
+|UDA_INSTALL_SYSTEMD_UNITDIR:PATH | lib/systemd/system | `SYSTEM` layout only. Systemd unit directory, relative to the install prefix or absolute.|
+|UDA_INSTALL_TMPFILESDIR:PATH | lib/tmpfiles.d | `SYSTEM` layout only. systemd-tmpfiles configuration directory.|
+|UDA_INSTALL_SYSUSERSDIR:PATH | lib/sysusers.d | `SYSTEM` layout only. systemd-sysusers configuration directory.|
+|UDA_SERVICE_USER:STRING | empty: `uda` for the `SYSTEM` layout, otherwise the user who configures the build | User the installed server services run as.|
+|CMAKE_BUILD_TYPE:STRING | empty (CMake's default) | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
 |UDA_SERVER_HOST:STRING | `hostname` | define hostname in server configuration files|
 |UDA_SERVER_PORT:STRING | 56565 | define port number in server configuration files|
-|CLIENT_ONLY:BOOL | ON | Only build UDA client|
+|CLIENT_ONLY:BOOL | OFF | Only build UDA client|
+|UDA_CLIENT_UNIT_TESTS:BOOL | OFF | Build the client-side unit tests in a `CLIENT_ONLY` build|
 |SERVER_ONLY:BOOL | OFF | Only build UDA server|
-|ENABLE_CAPNP:BOOL | ON | Enable Cap’n Proto serialisation|
+|ENABLE_SERVER2:BOOL | OFF | Build the experimental `uda_server2` (not for production)|
+|ENABLE_CAPNP:BOOL | OFF | Enable Cap’n Proto serialisation|
 |NO_MEMCACHE:BOOL | ON | Do not attempt to build with libmemcached support|
+|ENABLE_TLS:BOOL | OFF | Enable TLS transport encryption (needs OpenSSL 1.1.1 or later)|
+|ENABLE_OIDC_AUTH:BOOL | OFF | Enable OIDC bearer-token authentication. Turns on `ENABLE_TLS`, and needs libcurl, jwt-cpp and toml++. See [Authentication]({{ '/authentication' | relative_url }}).|
+|SSLAUTHENTICATION:BOOL | OFF | Legacy name, now the same as `ENABLE_OIDC_AUTH` (TLS plus OIDC). Before 2.10 it meant TLS only: use `ENABLE_TLS` for that.|
+|ENABLE_LANDLOCK:BOOL | OFF | Linux only, experimental. Enforce a Landlock filesystem policy in the server; see [Linux filesystem restrictions with Landlock](#linux-filesystem-restrictions-with-landlock).|
+|UDA_FETCH_DEPENDENCIES:BOOL | ON | Download pinned copies of the header-only dependencies (nlohmann/json, and with OIDC jwt-cpp and toml++) that the system does not provide. `OFF` requires system packages.|
+|UDA_NLOHMANN_JSON_VERSION, UDA_JWT_CPP_VERSION, UDA_TOMLPLUSPLUS_VERSION:STRING | 3.11.3, v0.7.2, v3.4.0 | Versions fetched when `UDA_FETCH_DEPENDENCIES` is on and the system has none.|
+|LOGGING_BACKEND:STRING | FILE | Logging backend, `FILE` or `SYSLOG`|
+|BUILD_PLUGINS | unset: bytes, ctortest, help, legacytest, template, testplugin and uda | Semicolon-separated list of the plugin directories under `source/plugins` to build. `ctortest` is a test plugin that is never installed.|
+|UDA_LEGACY_PLUGIN_API:BOOL | ON | Build `libuda_plugins_legacy`, the deprecated plugin API (to be removed in 3.0)|
 |NO_WRAPPERS:BOOL | OFF | Don't build any UDA client wrappers (this also skips the CLI, which needs the C++ wrapper)|
 |NO_CLI:BOOL | OFF | Don't build UDA CLI (it needs the C++ wrapper and is skipped when NO_WRAPPERS or NO_CXX_WRAPPER is set)|
 |UDA_CLI_BOOST_STATIC:BOOL | OFF | compile commandline interface with static boost libraries|
@@ -146,8 +162,8 @@ Cmake configuration options
 |FAT_IDL:BOOL | OFF | Build IDL wrapper using fat-client|
 |NO_JAVA_WRAPPER:BOOL | ON | Don't build Java wrapper|
 |NO_PYTHON_WRAPPER:BOOL | OFF | Don't build Python wrapper|
-
-
+|FAT_TESTS:BOOL *(cache)* | OFF | Build the tests that use the fat client (not in `CLIENT_ONLY` builds)|
+|UDA_TEST_TIMEOUT_SCALE:STRING *(cache)* | 1 | Integer multiplier for the timeouts of tests that start a server, for slow builds such as sanitizers|
 
 ```bash
 export UDA_ROOT=/usr/local
@@ -354,10 +370,13 @@ replace this list.
 ### Linux filesystem restrictions with Landlock
 
 UDA supports optional kernel-enforced filesystem restrictions through Landlock.
-Build with `-DENABLE_LANDLOCK=ON`. A Landlock build then enforces a policy that fails
+Landlock support is experimental in 2.10: enforcement has not been tested with real
+service paths. Build with `-DENABLE_LANDLOCK=ON`. A Landlock build then enforces a policy that fails
 closed: the server can only open paths in its read-only, read/write and execute
 lists, and the shipped `udaserver.cfg` provides a starter policy to which you add
-your data paths. Read access does not grant execution permission. Set
+your data paths. A `udaserver.cfg` kept from 2.9.3 has no policy, so the server
+cannot read even its plugin configuration, and on a kernel with Landlock ABI below 3
+the server drops every connection. Read access does not grant execution permission. Set
 `UDA_LANDLOCK=OFF` to disable enforcement.
 
 See [Server sandboxing]({{ '/server_sandboxing' | relative_url }}) for configuration, examples,
