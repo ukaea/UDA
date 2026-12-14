@@ -52,19 +52,25 @@ get_custom_param(std::string_view var_name, const std::vector<std::string>& acce
     return {};
 }
 
+// The one meaning of a boolean setting's text: true for 1, true, yes or on, false for 0, false, no or off, in any case.
+// Anything else, the empty string included, is not a boolean: callers decide what that means for their setting.
+inline std::optional<bool> parse_bool(std::string_view text) {
+    if (strings_match(text, truthy_values)) {
+        return true;
+    }
+    if (strings_match(text, falsey_values)) {
+        return false;
+    }
+    return std::nullopt;
+}
+
 inline bool evaluate_bool_param(std::string_view var_name, bool default_value=false) {
 
     const char* val = get_env(var_name);
     if (val == nullptr) {
         return default_value;
     }
-    if (strings_match(val, truthy_values)) {
-        return true;
-    }
-    if (strings_match(val, falsey_values)) {
-        return false;
-    }
-    return default_value;
+    return parse_bool(val).value_or(default_value);
 }
 
 } // namespace

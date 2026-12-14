@@ -43,13 +43,12 @@ uda::server::landlock::PathPolicy uda::server::landlock::policy_from_environment
     if (const char* setting = std::getenv("UDA_LANDLOCK")) {
         // Same spellings as other UDA switches, but reject anything else instead of falling back to the
         // default: a typo must not leave a server that cannot enforce Landlock running unconfined.
-        namespace env = uda::common::env_config;
-        if (env::strings_match(setting, env::truthy_values)) {
-            policy.enabled = true;
-        } else if (!env::strings_match(setting, env::falsey_values)) {
+        const auto parsed = uda::common::env_config::parse_bool(setting);
+        if (!parsed) {
             throw std::runtime_error(std::string{"UDA_LANDLOCK: expected on/off, true/false, yes/no or 1/0, got '"} +
                                      setting + "'");
         }
+        policy.enabled = *parsed;
     } else {
         policy.enabled = enabled_by_default || std::getenv(readonly_paths_var) != nullptr ||
                          std::getenv(readwrite_paths_var) != nullptr || std::getenv(execute_paths_var) != nullptr;

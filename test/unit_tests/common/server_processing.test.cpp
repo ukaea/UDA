@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <clientserver/compressDimInternal.h>
 #include <clientserver/udaTypes.h>
@@ -13,11 +14,11 @@ struct Scalarish {
     DATA_BLOCK db{};
     DIMS* dim;
 
-    Scalarish(int method, double dim0, double diff)
+    Scalarish(int method, double dim0, double diff, int dim_n = 10)
     {
         dim = static_cast<DIMS*>(calloc(1, sizeof(DIMS)));
         dim->data_type = UDA_TYPE_DOUBLE;
-        dim->dim_n = 10;
+        dim->dim_n = dim_n;
         dim->compressed = 1;
         dim->method = method;
         dim->dim0 = dim0;
@@ -35,29 +36,43 @@ TEST_CASE("get_scalar reduces only dimensions that are all zero", "[serverProces
     CLIENT_BLOCK client_block = {0};
     client_block.get_scalar = 1;
 
-    SECTION("method 0, dim0 zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR, 0.0, 1.0);
+    // GENERATE reruns the whole test case for each method (SECTIONs inside a plain loop would run for the first only)
+    const int method = GENERATE(UDA_DIM_METHOD_LINEAR, UDA_DIM_METHOD_LINEAR_FMA);
+    CAPTURE(method);
+
+    SECTION("origin and step zero: all zero, reduced") {
+        Scalarish s(method, 0.0, 0.0);
         serverProcessing(client_block, &s.db);
         CHECK(s.db.rank == 0);
         s.db.dims = nullptr;
         s.dim = nullptr;
     }
-    SECTION("method 0, dim0 not zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR, 5.0, 1.0);
+    SECTION("zero origin but a step: a varying axis (0, 1, 2 ...), kept") {
+        Scalarish s(method, 0.0, 1.0);
         serverProcessing(client_block, &s.db);
         CHECK(s.db.rank == 1);
     }
-    SECTION("method 4 is a linear model like method 0, not an unknown one that reduces") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 5.0, 1.0);
+    SECTION("non-zero origin, no step: constant but not zero, kept") {
+        Scalarish s(method, 5.0, 0.0);
         serverProcessing(client_block, &s.db);
         CHECK(s.db.rank == 1);
     }
-    SECTION("method 4, dim0 zero") {
-        Scalarish s(UDA_DIM_METHOD_LINEAR_FMA, 0.0, 1.0);
+    SECTION("one element, zero origin, any step: its only value is zero, reduced") {
+        Scalarish s(method, 0.0, 1.0, 1);
         serverProcessing(client_block, &s.db);
         CHECK(s.db.rank == 0);
         s.db.dims = nullptr;
         s.dim = nullptr;
+    }
+    SECTION("one element, non-zero origin, kept") {
+        Scalarish s(method, 5.0, 0.0, 1);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 1);
+    }
+    SECTION("non-zero origin and step, kept") {
+        Scalarish s(method, 5.0, 1.0);
+        serverProcessing(client_block, &s.db);
+        CHECK(s.db.rank == 1);
     }
 }
 

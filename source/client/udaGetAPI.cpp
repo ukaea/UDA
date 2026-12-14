@@ -30,6 +30,8 @@
 #include "startup.h"
 #include "udaClient.h"
 #include "connection.h"
+#include <memory>
+
 #include "interruptCancel.h"
 #include "accAPI.h"
 #include "getEnvironment.h"
@@ -56,15 +58,15 @@ void reset_cancel_after_fork()
 #endif
 
 // Cancellation is only effective while a get is in progress (see setGetScopeActive).
-struct GetScope {
-    GetScope()
+struct GetActive {
+    GetActive()
     {
         registerForkHandler();
         setGetScopeActive(1);
     }
-    ~GetScope() { setGetScopeActive(0); }
-    GetScope(const GetScope&) = delete;
-    GetScope& operator=(const GetScope&) = delete;
+    ~GetActive() { setGetScopeActive(0); }
+    GetActive(const GetActive&) = delete;
+    GetActive& operator=(const GetActive&) = delete;
 
     // Reset the cancel state in the child of fork() (pthread_atfork also covers Python's os.fork).
     // Registered on first use, not at library load, and never removed (no unregister).
@@ -75,6 +77,15 @@ struct GetScope {
         std::call_once(once, [] { pthread_atfork(nullptr, nullptr, reset_cancel_after_fork); });
 #endif
     }
+};
+
+// One get request: cancellation is possible (GetActive) and SIGINT cancels it (the interrupt scope). The members are
+// declared in this order so that they are entered in it and left in the reverse: the interrupt handler is installed
+// after the get is marked active and removed before it is marked inactive. Construct and destroy it while holding
+// udaLockThread().
+struct GetScope {
+    GetActive active;
+    uda::client::InterruptCancelScope interrupt_cancel;
 };
 
 } // namespace
@@ -306,7 +317,6 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
     int handle;
     {
         GetScope get_scope;
-        uda::client::InterruptCancelScope interrupt_cancel;
         err = idamClient(&request_block, &handle);
     }
     if (err < 0) {
@@ -427,7 +437,6 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
 
     {
         GetScope get_scope;
-        uda::client::InterruptCancelScope interrupt_cancel;
         err = idamClient(&request_block, handles);
     }
 
@@ -483,6 +492,19 @@ static int publishBatchError(const UDA_BATCH_ERROR& error, UDA_BATCH_ERROR* fail
 static UDA_BATCH_ERROR exchangeError(int index, int rc)
 {
     const auto* stack = getUdaServerErrorStack();
+    if (stack->nerrors != 0 && stack->idamerror[0].code != 0) {
+        return batchError(index, stack->idamerror[0].code, stack->idamerror[0].msg);
+    }
+    return batchError(index, rc, nullptr);
+}
+
+// The error a local check of a request (makeClientRequestData) recorded: those go to this client's own error stack, not
+// to the one of the last server reply that exchangeError reads, which would still hold an earlier call's error.
+static UDA_BATCH_ERROR localError(int index, int rc)
+{
+    auto stack = std::make_unique<UDA_ERROR_STACK>(); // tens of kB: not on the call stack
+    stack->nerrors = 0;
+    concatUdaError(stack.get());
     if (stack->nerrors != 0 && stack->idamerror[0].code != 0) {
         return batchError(index, stack->idamerror[0].code, stack->idamerror[0].msg);
     }
@@ -560,7 +582,7 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
             input_indices.push_back(i);
             continue;
         }
-        const UDA_BATCH_ERROR error = exchangeError(i, err);
+        const UDA_BATCH_ERROR error = localError(i, err);
         if (!collect) {
             return publishBatchError(error, failure);
         }
@@ -576,7 +598,6 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
         int rc;
         {
             GetScope get_scope;
-            uda::client::InterruptCancelScope interrupt_cancel;
             rc = idamClientBatch(&request_block, handles.values.data(), collect, &failed_index);
         }
         if (rc != 0) {

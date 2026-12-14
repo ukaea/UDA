@@ -158,7 +158,7 @@ def _probe_closed_port():
         host, port = sock.getsockname()
     # Nothing listens on the port now: connection refused
     _set_endpoint(host, port)
-    assert pyuda.Client.test_connection(timeout=5) is False
+    assert pyuda.Client.test_tcp_connection(timeout=5) is False
 
 
 def _query_version():
@@ -217,12 +217,9 @@ def _run_scenario(scenario, *args, env=None):
 
 
 @pytest.fixture
-def live_server_env():
-    host = os.environ.get('PYUDA_TEST_SERVER')
-    port = os.environ.get('PYUDA_TEST_PORT')
-    if not (host and port):
-        pytest.skip('set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server')
-    return dict(os.environ, UDA_HOST=host, UDA_PORT=port)
+def live_server_env(live_server):
+    host, port = live_server
+    return dict(os.environ, UDA_HOST=host, UDA_PORT=str(port))
 
 
 @_REQUIRES_FORK
@@ -256,7 +253,7 @@ def test_connection_probe_timeout(monkeypatch):
 
     monkeypatch.setattr(socket, 'create_connection', black_hole)
     with pytest.raises(TimeoutError, match='timed out after 2.00 seconds'):
-        pyuda.Client.test_connection(timeout=2)
+        pyuda.Client.test_tcp_connection(timeout=2)
 
 
 @pytest.mark.parametrize('scenario', ('query-version', 'query-info'))

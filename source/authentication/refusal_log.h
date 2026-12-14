@@ -98,8 +98,8 @@ struct RefusalRecord {
     int           client_version = 0;
     // TLS-specific — only populate for TLS stages
     TlsRefusalFields tls;
-    // OIDC-specific — only populate for OidcAuth stage
-    std::string   token_error;   // "missing" | "invalid" | "expired" | "bad_issuer" | ...
+    // OIDC-specific — only populate for OidcAuth stage. The record's token_error field is
+    // not stored: it follows from `reason` (see token_error_str).
     std::string   oidc_issuer;   // from server env config, if available
     std::string   oidc_sub_sha256;
     // Protocol / client block error detail
@@ -115,6 +115,12 @@ struct RefusalRecord {
 // documented log schema are generated from the same source as the log itself.
 const char* stage_str(RefusalStage s) noexcept;
 const char* reason_code_str(RefusalReason r) noexcept;
+
+// The short token_error tag a record carries for a refusal reason: "missing", "expired",
+// "bad_issuer", "bad_audience", "claim_policy", "config", "idp_unreachable" or "invalid".
+// Empty for the reasons that are not about a bearer token (TLS, a malformed client block),
+// for which the record has no token_error field.
+const char* token_error_str(RefusalReason r) noexcept;
 
 // Serialise one record to its JSON Lines form (without the trailing newline).
 // Exposed for testing; record_refused_request() writes exactly this.
@@ -146,7 +152,7 @@ inline void record_refused_request(const RefusalRecord&) noexcept {}
 #endif
 
 // A refusal of the client on the connected socket, with the fields every such record
-// carries. Callers add the stage-specific fields (token_error, decode_error, ...) and pass
+// carries. Callers add the stage-specific fields (decode_error, ...) and pass
 // it to record_refused_request.
 inline RefusalRecord client_refusal(RefusalStage stage, RefusalReason reason, int uda_error_code,
                                     std::string message, int client_version,

@@ -158,6 +158,50 @@ TEST_CASE("every stage and reason has a stable wire spelling", "[refusal_log]")
     }
 }
 
+TEST_CASE("every reason logs its documented token_error tag, or none", "[refusal_log]")
+{
+    // The tag follows from the reason alone. This table is the log schema (docs/authentication.md),
+    // so a change to a tag, or a new reason without one, has to be made here deliberately.
+    struct Row {
+        RefusalReason reason;
+        const char*   tag; // nullptr: the field is omitted
+    };
+    const Row rows[] = {
+        {RefusalReason::TlsServerCertConfigError, nullptr},
+        {RefusalReason::TlsCrlLoadFailed,         nullptr},
+        {RefusalReason::TlsClientCertExpired,     nullptr},
+        {RefusalReason::TlsClientCertNotYetValid, nullptr},
+        {RefusalReason::TlsClientCertUntrusted,   nullptr},
+        {RefusalReason::TlsClientCertRevoked,     nullptr},
+        {RefusalReason::TlsClientCertMissing,     nullptr},
+        {RefusalReason::TlsHandshakeFailed,       nullptr},
+        {RefusalReason::OidcTokenMissing,         "missing"},
+        {RefusalReason::OidcTokenExpired,         "expired"},
+        {RefusalReason::OidcTokenInvalid,         "invalid"},
+        {RefusalReason::OidcTokenBadIssuer,       "bad_issuer"},
+        {RefusalReason::OidcTokenBadAudience,     "bad_audience"},
+        {RefusalReason::OidcClaimPolicyFailed,    "claim_policy"},
+        {RefusalReason::OidcConfigInvalid,        "config"},
+        {RefusalReason::OidcDiscoveryFailed,      "config"},
+        {RefusalReason::OidcJwksFetchFailed,      "config"},
+        {RefusalReason::OidcIdpUnreachable,       "idp_unreachable"},
+        {RefusalReason::OidcTokenWithoutTls,      "config"},
+        {RefusalReason::ClientProtocolTooOld,     "missing"},
+        {RefusalReason::ClientBlockMalformed,     nullptr},
+    };
+    for (const auto& row : rows) {
+        CAPTURE(reason_code_str(row.reason));
+        RefusalRecord rec = minimal_record();
+        rec.reason        = row.reason;
+        const auto j      = parse_record(rec);
+        if (row.tag == nullptr) {
+            REQUIRE_FALSE(j.contains("token_error"));
+        } else {
+            REQUIRE(j["token_error"] == row.tag);
+        }
+    }
+}
+
 TEST_CASE("recording without an open log is a no-op, not a crash", "[refusal_log]")
 {
     close_refusal_log();

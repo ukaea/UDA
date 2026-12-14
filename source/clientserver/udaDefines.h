@@ -8,6 +8,20 @@ extern "C" {
 #endif
 
 //--------------------------------------------------------
+// Protocol versions
+
+// Both constants below are internal to UDA's wire-protocol handling. They are visible here only because this header is
+// installed; they are not a stable API and may change.
+
+// The protocol version this build speaks: the version a client or server starts a connection at.
+#define UDA_PROTOCOL_VERSION 11
+
+// The UDA 2.10 protocol, the first with the compressDim flag in the client block, the authentication block and the
+// extended batch reply. Features added then are gated on a peer's version being at least this
+// (docs/protocol/protocol-11.md); a peer below it is a legacy peer.
+#define UDA_PROTOCOL_2_10 11
+
+//--------------------------------------------------------
 // Size Definitions
 
 #define WORKDIR         tmp    // Location of the Work Directories

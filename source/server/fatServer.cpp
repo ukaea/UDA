@@ -10,6 +10,7 @@
 #include <clientserver/manageSockets.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/protocolXML.h>
 #include <clientserver/xdrlib.h>
 #include <clientserver/mkstemp.h>
@@ -45,8 +46,8 @@ unsigned int clientFlags = 0;
 int malloc_source = UDA_MALLOC_SOURCE_NONE;
 unsigned int private_flags = 0;
 
-int server_version = 11;
-static int protocol_version = 11;
+int server_version = UDA_PROTOCOL_VERSION;
+static int protocol_version = UDA_PROTOCOL_VERSION;
 
 SOCKETLIST socket_list;
 

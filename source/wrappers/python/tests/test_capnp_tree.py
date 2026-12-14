@@ -2,7 +2,8 @@
 Lifetime tests for Cap'n Proto result trees.
 
 Set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server with the TESTPLUGIN plugin
-(built with ENABLE_CAPNP) to enable them.
+(built with ENABLE_CAPNP) to enable them. With PYUDA_TEST_REQUIRE_CAPNP=ON a server that cannot return
+a capnp result fails the tests instead of skipping them.
 """
 
 import gc
@@ -17,19 +18,22 @@ REQUEST = 'TESTPLUGIN::capnp_nested()'
 
 
 @pytest.fixture(scope='module')
-def client():
-    host = os.environ.get('PYUDA_TEST_SERVER')
-    port = os.environ.get('PYUDA_TEST_PORT')
-    if not host or not port:
-        pytest.skip('set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server')
+def client(live_server):
+    host, port = live_server
     pyuda.Client.server = host
-    pyuda.Client.port = int(port)
+    pyuda.Client.port = port
     client = pyuda.Client()
+    # CI builds the server with capnp (PYUDA_TEST_REQUIRE_CAPNP=ON): there a failure is a failure, not a skip
+    require = os.environ.get('PYUDA_TEST_REQUIRE_CAPNP', '').upper() in ('ON', '1', 'TRUE')
     try:
         result = cpyuda.get_data(REQUEST, '')
     except cpyuda.UDAException as error:
+        if require:
+            pytest.fail('server cannot return a capnp result: %s' % error)
         pytest.skip('server cannot return a capnp result: %s' % error)
     if not result.is_capnp():
+        if require:
+            pytest.fail('server did not return a capnp result')
         pytest.skip('server did not return a capnp result')
     return client
 

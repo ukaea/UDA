@@ -12,6 +12,7 @@
 #include <fmt/format.h>
 
 #include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
 
 #include <common/uda_env_options.hpp>
 #include <plugins/pluginAbiCheck.h>
@@ -53,14 +54,15 @@ static bool lazy_load_enabled()
     if (value == nullptr || value[0] == '\0') {
         return false;
     }
-    if (strings_match(value, truthy_values)) {
+    const auto parsed = parse_bool(value);
+    if (parsed && *parsed) {
         if (getenv("UDA_PLUGIN_FAIL_ON_LOAD") != nullptr) {
             UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
                                   "that cannot be loaded is reported when it is first used\n");
         }
         return true;
     }
-    if (!strings_match(value, falsey_values)) {
+    if (!parsed) {
         UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_LAZY_LOAD=%s is not a true or false value: plugins are loaded at start\n",
                 value);
     }
@@ -352,8 +354,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                 // its first use (udaEnsurePluginLoaded), so a server that never calls it never pays for loading it
                 {
                     PLUGIN_DATA& entry = plugin_list->plugin[plugin_list->count];
-                    if (lazy_load && entry.external == UDA_PLUGIN_EXTERNAL && entry.plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
-                        entry.library[0] != '\0' && entry.symbol[0] != '\0') {
+                    if (lazy_load && udaIsExternalLoadable(&entry)) {
                         entry.status = UDA_PLUGIN_OPERATIONAL;
                         ++plugin_list->count;
                         break;

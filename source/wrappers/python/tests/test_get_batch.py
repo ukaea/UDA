@@ -26,13 +26,10 @@ BARE = "TESTPLUGIN::unknown_batch_function()"
 
 
 @pytest.fixture(scope="module")
-def client():
-    host = os.environ.get("PYUDA_TEST_SERVER")
-    port = os.environ.get("PYUDA_TEST_PORT")
-    if not host or not port:
-        pytest.skip("set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server")
+def client(live_server):
+    host, port = live_server
     pyuda.Client.server = host
-    pyuda.Client.port = int(port)
+    pyuda.Client.port = port
     return pyuda.Client()
 
 
@@ -45,6 +42,29 @@ def test_exports():
     assert issubclass(pyuda.BatchServerError, pyuda.BatchError)
     assert issubclass(pyuda.BatchClientError, pyuda.ClientException)
     assert not issubclass(pyuda.BatchServerError, pyuda.ClientException)
+
+
+def test_a_request_that_fails_locally_reports_its_own_error():
+    """The client's own checks (here, arguments too long to send) need no server. A request's error is its own, not the
+    one of an earlier failed call in the process."""
+    client = pyuda.Client()
+    long_source = "x" * 1100                   # SOURCE_ARG_TOO_LONG, 18001
+    long_signal = "S" * (10 * 1024 + 1)         # SIGNAL_ARG_TOO_LONG, 18000
+
+    for _ in range(2):
+        with pytest.raises(pyuda.BatchServerError) as other:
+            client.get_batch([long_signal], "", errors="raise")
+        assert other.value.code == 18000
+
+        items = client.get_batch([GOOD], long_source, errors="collect")
+        assert items[0].data is None
+        assert items[0].error.code == 18001
+        assert "too long" in str(items[0].error)
+
+        with pytest.raises(pyuda.BatchServerError) as raised:
+            client.get_batch([GOOD], long_source, errors="raise")
+        assert raised.value.code == 18001
+        assert "too long" in str(raised.value)
 
 
 def test_invalid_policy_is_rejected(client):
@@ -160,17 +180,14 @@ out = {}
 '''
 
 
-def _run(scenario, timeout=60):
-    host = os.environ.get("PYUDA_TEST_SERVER")
-    port = os.environ.get("PYUDA_TEST_PORT")
-    if not host or not port:
-        pytest.skip("set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server")
+def _run(scenario, timeout=60):  # the calling test needs the live_server fixture
     proc = subprocess.run([sys.executable, "-c", _PRELUDE + textwrap.dedent(scenario)],
                           capture_output=True, text=True, timeout=timeout)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+@pytest.mark.usefixtures("live_server")
 @pytest.mark.skipif(os.name == "nt", reason="uses a per-connection server")
 @pytest.mark.parametrize("errors", ["raise", "collect"])
 def test_cancel_mid_batch_fails_the_whole_call(errors):

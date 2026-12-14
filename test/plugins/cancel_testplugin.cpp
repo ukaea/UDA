@@ -20,6 +20,7 @@
 #  include <sys/socket.h>
 #  include <signal.h>
 #  include <sys/wait.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -437,6 +438,188 @@ TEST_CASE( "An abort during a put leaves the file intact", "[plugins][TESTPLUGIN
 
     std::remove(path.c_str());
     std::remove(pid_path.c_str());
+}
+
+// A plugin's own thread may be the one that takes the abort signal (the kernel delivers it to any thread that does not
+// block it). The server's deferral is on its own thread only, so the handler must hand the signal over to it: a put in
+// progress is finished and answered, as when the main thread takes the signal.
+TEST_CASE( "An abort taken by a plugin thread during a put leaves the file intact", "[plugins][TESTPLUGIN][cancel][put][thread]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    // A thread of the plugin, started during a get
+    const int worker = idamGetAPI("TESTPLUGIN::workerstart()", "");
+    REQUIRE( worker >= 0 );
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_putthread_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+
+    // The plugin signals its own thread with SIGURG between the two halves of the file
+    const std::string instruction = "TESTPLUGIN::puttest(path=" + path + ", seconds=2, killworker=1)";
+    const int put_handle = idamPutAPI(instruction.c_str(), nullptr);
+    REQUIRE( put_handle >= 0 );     // the server replied before acting on the abort
+
+    std::ifstream written(path);
+    std::stringstream content;
+    content << written.rdbuf();
+    REQUIRE( content.str() == "first half\nsecond half\n" );
+
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    // The forwarded abort then ends the server.
+    REQUIRE( wait_until([&] { return kill(static_cast<pid_t>(server_pid), 0) != 0; }, 5) );
+    get_scalar();
+    REQUIRE( get_scalar() == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
+// The abort signal handler returns on a plugin thread (it forwards the signal), so a system call blocked in such a thread
+// must be restarted, not fail with EINTR: a thread blocked in read() on a pipe gets SIGURG and still completes.
+TEST_CASE( "A plugin thread's blocked read survives the abort signal", "[plugins][TESTPLUGIN][cancel][restart]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    // As a put, so that the abort is held until the reply (a get is not protected from an abort)
+    const int handle = idamPutAPI("TESTPLUGIN::readtest()", nullptr);
+    REQUIRE( handle >= 0 );
+    // The forwarded abort then ends the server; the client reconnects.
+    get_scalar();
+    REQUIRE( get_scalar() == 10 );
+}
+
+// With UDA_SERVER_SESSION_ABORT=0 (run_cancel_tests.sh --no-abort) the server has no abort handler: a stray urgent
+// byte (here signalled directly, during a get) is ignored and the request completes on the same server.
+TEST_CASE( "A stray abort is ignored when session abort is off", "[plugins][TESTPLUGIN][noabort]" )
+{
+#include "setup.inc"
+
+    const char* setting = std::getenv("UDA_SERVER_SESSION_ABORT");
+    if (setting == nullptr || std::string(setting) != "0") {
+        SUCCEED("needs UDA_SERVER_SESSION_ABORT=0: see run_cancel_tests.sh --no-abort");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/uda_noabort_" + std::to_string(getpid());
+    const std::string pid_path = path + ".pid";
+    std::remove(pid_path.c_str());
+
+    int handle = -1;
+    std::thread request([&]() {
+        std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=2)"; // as a get
+        handle = idamGetAPI(signal.c_str(), "");
+    });
+    long server_pid = 0;
+    REQUIRE( wait_until([&] { std::ifstream f(pid_path); return static_cast<bool>(f >> server_pid) && server_pid > 0; }, 10) );
+    REQUIRE( kill(static_cast<pid_t>(server_pid), SIGURG) == 0 );
+    request.join();
+    REQUIRE( handle >= 0 );                                   // the request completed
+    REQUIRE( kill(static_cast<pid_t>(server_pid), 0) == 0 );   // on a server that is still there
+    REQUIRE( get_scalar() == 10 );
+
+    std::remove(path.c_str());
+    std::remove(pid_path.c_str());
+}
+
+// puttest writes only under the server's UDA_PUT_DIR: a path outside it (directly, through "..", through a symlinked
+// directory, or as a symlink in place of the file) is refused and nothing is written.
+TEST_CASE( "puttest refuses a path outside UDA_PUT_DIR", "[plugins][TESTPLUGIN][cancel][putdir]" )
+{
+#include "setup.inc"
+
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    if (dir == nullptr) {
+        SUCCEED("needs UDA_PUT_DIR (set by run_cancel_tests.sh, for the client and the server)");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+
+    const std::string put_dir = dir;
+    const std::string outside = "/tmp/uda_putdir_outside_" + std::to_string(getpid());
+    const std::string link_dir = put_dir + "/uda_putdir_link_" + std::to_string(getpid());
+    const std::string link_file = put_dir + "/uda_putdir_file_" + std::to_string(getpid());
+    std::remove(outside.c_str());
+    std::remove(link_dir.c_str());
+    std::remove(link_file.c_str());
+    REQUIRE( symlink("/tmp", link_dir.c_str()) == 0 );
+    REQUIRE( symlink(outside.c_str(), link_file.c_str()) == 0 );
+    const std::string base = outside.substr(outside.rfind('/') + 1);
+
+    const auto refused = [&](const std::string& path) {
+        const std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=0)";
+        return idamGetAPI(signal.c_str(), "") < 0;
+    };
+    CHECK( refused(outside) );                                 // plainly elsewhere
+    CHECK( refused(put_dir + "/../" + base) );                 // ".." out of the directory
+    CHECK( refused(link_dir + "/" + base) );                   // a symlinked directory leading out
+    CHECK( refused(link_file) );                               // a symlink in place of the file
+    CHECK( refused("/etc/uda_putdir_must_not_exist") );
+    struct stat st;
+    CHECK( stat(outside.c_str(), &st) != 0 );                  // nothing was created
+
+    // Only direct children: not a file in a subdirectory, and not a file with a second hard link
+    const std::string sub_dir = put_dir + "/uda_putdir_sub_" + std::to_string(getpid());
+    REQUIRE( mkdir(sub_dir.c_str(), 0700) == 0 );
+    const std::string in_sub = sub_dir + "/file";
+    CHECK( refused(in_sub) );
+    CHECK( stat(in_sub.c_str(), &st) != 0 );
+    const std::string hard_a = put_dir + "/uda_putdir_hard_a_" + std::to_string(getpid());
+    const std::string hard_b = put_dir + "/uda_putdir_hard_b_" + std::to_string(getpid());
+    { std::ofstream keep(hard_a); keep << "keep me\n"; }
+    REQUIRE( link(hard_a.c_str(), hard_b.c_str()) == 0 );
+    CHECK( refused(hard_b) );
+    { std::ifstream f(hard_a); std::stringstream c; c << f.rdbuf(); CHECK( c.str() == "keep me\n" ); }   // not truncated
+    std::remove(hard_a.c_str());
+    std::remove(hard_b.c_str());
+    rmdir(sub_dir.c_str());
+
+    // A FIFO without a reader is refused at once (O_NONBLOCK: ENXIO), not waited on for ever
+    const std::string fifo = put_dir + "/uda_putdir_fifo_" + std::to_string(getpid());
+    REQUIRE( mkfifo(fifo.c_str(), 0600) == 0 );
+    const auto started = std::chrono::steady_clock::now();
+    CHECK( refused(fifo) );
+    CHECK( std::chrono::steady_clock::now() - started < std::chrono::seconds(5) );
+    std::remove(fifo.c_str());
+
+    // and a path under it still works
+    const std::string inside = put_dir + "/uda_putdir_inside_" + std::to_string(getpid());
+    const std::string signal = "TESTPLUGIN::puttest(path=" + inside + ", seconds=0)";
+    CHECK( idamGetAPI(signal.c_str(), "") >= 0 );
+    CHECK( stat(inside.c_str(), &st) == 0 );
+
+    std::remove(link_dir.c_str());
+    std::remove(link_file.c_str());
+    std::remove(inside.c_str());
+    std::remove((inside + ".pid").c_str());
+    std::remove(outside.c_str());
+}
+
+// A server without UDA_PUT_DIR refuses puttest altogether (run_cancel_tests.sh --no-put-dir starts such servers).
+TEST_CASE( "puttest is refused when the server has no UDA_PUT_DIR", "[plugins][TESTPLUGIN][putdir-unset]" )
+{
+#include "setup.inc"
+
+    const char* unset = std::getenv("UDA_PUT_DIR_UNSET_ON_SERVER");
+    const char* dir = std::getenv("UDA_PUT_DIR");
+    if (unset == nullptr || std::string(unset) != "1" || dir == nullptr) {
+        SUCCEED("needs servers without UDA_PUT_DIR: see run_cancel_tests.sh --no-put-dir");
+        return;
+    }
+    REQUIRE( get_scalar() == 10 );
+    const std::string path = std::string(dir) + "/uda_putdir_unset_" + std::to_string(getpid());
+    std::remove(path.c_str());
+    const std::string signal = "TESTPLUGIN::puttest(path=" + path + ", seconds=0)";
+    CHECK( idamGetAPI(signal.c_str(), "") < 0 );
+    struct stat st;
+    CHECK( stat(path.c_str(), &st) != 0 );
+    CHECK( stat((path + ".pid").c_str(), &st) != 0 );
 }
 
 // The server exits in the middle of a get (here: a stray abort, signalled directly). The failed get

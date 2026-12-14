@@ -230,6 +230,9 @@ uda::cache::UdaCache* uda::cache::open_cache()
 
 void uda::cache::free_cache() // Will be called by the idamFreeAll function
 {
+    if (global_cache == nullptr) {
+        return;
+    }
     memcached_free(&global_cache->memcache);
     free(global_cache);
     global_cache = nullptr;
@@ -241,6 +244,10 @@ uda::cache::cache_write(uda::cache::UdaCache* cache, const REQUEST_DATA* request
                         ENVIRONMENT environment, int protocolVersion, uint32_t flags,
                         LOGSTRUCTLIST* log_struct_list, unsigned int private_flags, int malloc_source)
 {
+    if (cache == nullptr) {
+        return -1;      // no cache is open (none configured, or the server does not cache under authentication)
+    }
+
 #ifdef CACHEDEV
     if (!data_block->cachePermission) {
         // Test permission for the Client to cache this structure.
@@ -279,6 +286,10 @@ DATA_BLOCK* uda::cache::cache_read(uda::cache::UdaCache* cache, const REQUEST_DA
                                    uint32_t flags, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
                                    int malloc_source)
 {
+    if (cache == nullptr) {
+        return nullptr; // no cache is open (none configured, or the server does not cache under authentication)
+    }
+
     auto key = generate_cache_key(request_data, environment, flags, private_flags);
     if (key.empty()) {
         return nullptr;

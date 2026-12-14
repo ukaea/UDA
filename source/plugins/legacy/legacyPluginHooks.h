@@ -64,6 +64,35 @@ inline UdaLegacyHooks udaLegacyFindHooks(void* handle)
     }
     return hooks;
 }
+
+// The bracket around one plugin call: begin() on construction, end() on destruction, so the legacy library is never left
+// pointing at this frame even if the plugin throws. Nothing happens for a plugin without the hooks. Used by every call
+// path (udaInvokePlugin(), udaDispatchPlugin()); each supplies its own log routing.
+class UdaLegacyBracket {
+public:
+    // log_function / log_context / log_level are passed to begin(); a null log_function keeps the sink in use.
+    // error_stack is the stack of the interface the plugin is called with: end() appends the legacy records to it.
+    UdaLegacyBracket(void* plugin_handle, UDA_ERROR_STACK* error_stack, UDA_LOG_SINK_FUNCTION log_function,
+                     void* log_context, int log_level)
+        : _hooks(udaLegacyFindHooks(plugin_handle)), _error_stack(error_stack)
+    {
+        if (_hooks.begin != nullptr) {
+            _hooks.begin(log_function, log_context, log_level);
+        }
+    }
+    ~UdaLegacyBracket()
+    {
+        if (_hooks.end != nullptr) {
+            _hooks.end(_error_stack);
+        }
+    }
+    UdaLegacyBracket(const UdaLegacyBracket&) = delete;
+    UdaLegacyBracket& operator=(const UdaLegacyBracket&) = delete;
+
+private:
+    UdaLegacyHooks _hooks;
+    UDA_ERROR_STACK* _error_stack;
+};
 #endif
 
 #endif // UDA_PLUGINS_LEGACY_LEGACYPLUGINHOOKS_H

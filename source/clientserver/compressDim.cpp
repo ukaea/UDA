@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <clientserver/udaTypes.h>
+#include <clientserver/udaDefines.h>
 
 #include "udaErrors.h"
 
@@ -484,7 +485,7 @@ int compressDimForProtocol(DIMS* ddim, int protocolVersion)
         return 1;
     }
 
-    const bool legacy_client = protocolVersion < 11;
+    const bool legacy_client = protocolVersion < UDA_PROTOCOL_2_10;
     if (legacy_client
         && (ddim->data_type == UDA_TYPE_LONG64 || ddim->data_type == UDA_TYPE_UNSIGNED_LONG64)) {
         return 1; // legacy clients cannot decompress 64-bit dimensions
@@ -498,7 +499,7 @@ int compressDimForProtocol(DIMS* ddim, int protocolVersion)
 
 int compressDim(DIMS* ddim)
 {
-    return compressDimForProtocol(ddim, 11);
+    return compressDimForProtocol(ddim, UDA_PROTOCOL_2_10);
 }
 
 int uncompressDim(DIMS* ddim)
@@ -610,7 +611,7 @@ DimSendState* beginDimSend(DATA_BLOCK* data_block, int protocolVersion, int* err
         // Already compressed (by a plugin, or received compressed and forwarded): send the model as it is only if
         // the client asked for compression and the receiving decoder reproduces it exactly.
         bool expand = !compress_requested;
-        if (!expand && protocolVersion < 11 && ddim->dim_n > 0) {
+        if (!expand && protocolVersion < UDA_PROTOCOL_2_10 && ddim->dim_n > 0) {
             expand = validateDim(ddim) != 0 || !legacy_peer_reproduces(ddim);
         }
         if (!expand) {

@@ -22,6 +22,7 @@ endif()
 
 add_subdirectory( common )
 add_subdirectory( authentication )
+add_subdirectory( client )
 add_subdirectory( clientserver )
 add_subdirectory( plugins )
 add_subdirectory( wrappers )

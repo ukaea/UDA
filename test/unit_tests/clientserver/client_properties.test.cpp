@@ -137,3 +137,26 @@ TEST_CASE("resetIdamPrivateFlag clears only the bits it is given", "[client][fla
     resetIdamPrivateFlag(PRIVATEFLAG_FULLRESET);
     REQUIRE(*flags == 0);
 }
+
+TEST_CASE("noDimCompression survives udaSaveProperties and udaRestoreProperties", "[client_properties]")
+{
+    udaResetProperties();
+    REQUIRE(udaGetProperty("noDimCompression") == 0);
+
+    SECTION("saved off, set meanwhile, restored off") {
+        const CLIENT_BLOCK saved = udaSaveProperties();
+        udaSetProperty("noDimCompression");
+        REQUIRE(udaGetProperty("noDimCompression") == 1);
+        udaRestoreProperties(saved);
+        CHECK(udaGetProperty("noDimCompression") == 0);
+    }
+    SECTION("saved on, reset meanwhile, restored on") {
+        udaSetProperty("noDimCompression");
+        const CLIENT_BLOCK saved = udaSaveProperties();
+        udaResetProperties();
+        REQUIRE(udaGetProperty("noDimCompression") == 0);
+        udaRestoreProperties(saved);
+        CHECK(udaGetProperty("noDimCompression") == 1);
+    }
+    udaResetProperties();
+}

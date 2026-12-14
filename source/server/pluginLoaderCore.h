@@ -11,6 +11,20 @@
 
 #include "pluginLoader.h"
 
+#include <plugins/udaPlugin.h>
+
+#ifdef __cplusplus
+// An external function, file or server plugin with a library and a symbol: one that is loaded from a shared library
+// (a device plugin is not). The one definition of "external and loadable" for registering it without loading it
+// (initPluginList.cpp), finding one that is still to be loaded (udaEnsurePluginLoadedAt) and finding one that failed to
+// load (is_unloadable in udaPlugin.cpp).
+inline bool udaIsExternalLoadable(const PLUGIN_DATA* plugin)
+{
+    return plugin->external == UDA_PLUGIN_EXTERNAL && plugin->plugin_class != UDA_PLUGIN_CLASS_DEVICE &&
+           plugin->library[0] != '\0' && plugin->symbol[0] != '\0';
+}
+#endif
+
 // Open `library` (under UDA_PLUGIN_DIR if that is set) unless *handle is already open, and find `symbol` in it: the
 // shared core of getPluginAddress() and udaEnsurePluginLoaded(). *handle is a handle opened here or passed in (one
 // handle may serve several plugins of a library). Returns 0, UDA_PLUGIN_ABI_REFUSED (plugins/pluginAbiCheck.h) if the

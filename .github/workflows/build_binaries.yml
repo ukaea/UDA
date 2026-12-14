@@ -30,7 +30,6 @@ jobs:
         distro:
           - rocky8
           - ubuntu24.04
-          # - manylinux2_28
 
     steps:
       - name: Checkout source
@@ -55,37 +54,37 @@ jobs:
 
       - name: extract binaries from container
         run: |
-          mkdir -p build_artifacts/${{ matrix.distro }}/pkg
+          shopt -s nullglob
+          dir=build_artifacts/${{ matrix.distro }}
+          mkdir -p $dir/pkg
           id=`docker create uda-${{ matrix.distro }}:${{ steps.version.outputs.version }}`
-          docker cp $id:/uda/build build_artifacts/${{ matrix.distro }}
-
-          mv build_artifacts/${{ matrix.distro }}/build/*.deb build_artifacts/${{ matrix.distro }}/pkg || true
-          mv build_artifacts/${{ matrix.distro }}/build/*.rpm build_artifacts/${{ matrix.distro }}/pkg || true
-          mv build_artifacts/${{ matrix.distro }}/build/*.tar.gz build_artifacts/${{ matrix.distro }}/pkg || true
+          docker cp $id:/uda/build $dir
           docker rm $id
 
-      - name: Upload TGZ for ${{ matrix.distro }}
+          # Each distro builds the tarball and its own native package. CPack names every tarball
+          # uda-install-X.Y.Z.tar.gz, so the legs would collide in the release: put the distro in the name.
+          case ${{ matrix.distro }} in
+            rocky*) native=rpm ;;
+            ubuntu*) native=deb ;;
+            *) echo "no native package format known for ${{ matrix.distro }}"; exit 1 ;;
+          esac
+          tarballs=($dir/build/*.tar.gz)
+          natives=($dir/build/*.$native)
+          if [ ${#tarballs[@]} -eq 0 ] || [ ${#natives[@]} -eq 0 ]; then
+            echo "expected a .tar.gz and a .$native in the container build, found: $(ls $dir/build)"
+            exit 1
+          fi
+          for tarball in "${tarballs[@]}"; do
+            mv "$tarball" "$dir/pkg/$(basename "$tarball" .tar.gz)-${{ matrix.distro }}.tar.gz"
+          done
+          mv "${natives[@]}" $dir/pkg
+
+      - name: Upload packages for ${{ matrix.distro }}
         uses: actions/upload-artifact@v7
         with:
           name: uda-${{ steps.version.outputs.version }}-${{ matrix.distro }}
-          path: build_artifacts/${{ matrix.distro }}/pkg/*.tar.gz
-          if-no-files-found: ignore
-          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
-
-      - name: Upload RPM for ${{ matrix.distro }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: uda-${{ steps.version.outputs.version }}-${{ matrix.distro }}-rpm
-          path: build_artifacts/${{ matrix.distro }}/pkg/*.rpm
-          if-no-files-found: ignore
-          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
-
-      - name: Upload DEB for ${{ matrix.distro }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: uda-${{ steps.version.outputs.version }}-${{ matrix.distro }}-deb
-          path: build_artifacts/${{ matrix.distro }}/pkg/*deb
-          if-no-files-found: ignore
+          path: build_artifacts/${{ matrix.distro }}/pkg/
+          if-no-files-found: error
           retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
 
   upload-release:

@@ -14,17 +14,16 @@
 #include <plugins/pluginAbiCheck.h>
 #include <plugins/udaPlugin.h>
 
+#include "oldAbiHint.h"
+
 
 namespace {
 
-// A plugin that is registered as an external, operational function, file or server plugin but has not been loaded.
-// initPluginList.cpp registers the same entries without loading them when UDA_PLUGIN_LAZY_LOAD is set: keep the two in
-// step.
+// A plugin that is registered as an external, operational function, file or server plugin but has not been loaded
+// (initPluginList.cpp registers such entries without loading them when UDA_PLUGIN_LAZY_LOAD is set).
 bool registered_not_loaded(const PLUGIN_DATA* plugin)
 {
-    return plugin->external == UDA_PLUGIN_EXTERNAL && plugin->status == UDA_PLUGIN_OPERATIONAL &&
-           plugin->plugin_class != UDA_PLUGIN_CLASS_DEVICE && plugin->library[0] != '\0' &&
-           plugin->symbol[0] != '\0' && plugin->idamPlugin == nullptr;
+    return udaIsExternalLoadable(plugin) && plugin->status == UDA_PLUGIN_OPERATIONAL && plugin->idamPlugin == nullptr;
 }
 
 // Final path component of a library name, so messages sent to clients do not reveal the server's directory layout
@@ -73,6 +72,11 @@ int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, 
             const char* errmsg = dlerror();
             UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library,
                          errmsg != nullptr ? errmsg : "unknown dlopen error");
+            if (uda_names_pre_2_10_library(errmsg, full_path.c_str())) {
+                UDA_DIAG_LOG(diag, UDA_LOG_ERROR,
+                             "%s needs a UDA library of an older ABI (libuda_*.so.2 or .2.dylib): it was built "
+                             "against an older UDA; rebuild it against this one\n", library);
+            }
             if (report_errors) {
                 // dlerror() text can name server paths and dependency libraries: it is logged, not sent to clients
                 udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, location, 999,

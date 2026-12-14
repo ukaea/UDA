@@ -86,6 +86,8 @@ if( TARGET plugins-shared AND TARGET server-shared AND TARGET client-shared AND 
   target_link_libraries( test_lazy_plugins PRIVATE Catch2::Catch2WithMain plugins-shared server-shared client-shared ${CMAKE_DL_LIBS} )
   add_dependencies( test_lazy_plugins help_plugin legacytest_plugin testplugin_plugin )
   add_test( NAME TestLazyPlugins COMMAND test_lazy_plugins )
+  # The test skips itself under macOS AddressSanitizer (uda-r3c.52); Catch2 exits 4 when every test case is skipped.
+  set_tests_properties( TestLazyPlugins PROPERTIES SKIP_RETURN_CODE 4 )
   if( TARGET plugins-legacy-shared AND NOT APPLE )
     # LEGACYTEST needs libuda_plugins_legacy, which this test does not link. On ELF the executable's DT_RUNPATH (which is
     # how it finds libuda_plugins) is not used to resolve the NEEDED libraries of a dlopen()ed plugin, and uda_plugin()

@@ -1,11 +1,9 @@
 #pragma once
 
-#include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <string>
-#include <string_view>
 
+#include <common/uda_env_options.hpp>
 
 enum class TlsMode {
     Off,
@@ -18,14 +16,6 @@ enum class PeerCertPolicy {
     Required,
 };
 
-inline std::string normalise_tls_mode(std::string_view mode)
-{
-    std::string value(mode);
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
-}
-
 // Parse a TLS mode string. An unrecognised value yields Off; whether the value was valid
 // in the first place is answered by isValidTlsModeEnv, and reported by the boundary.
 //
@@ -35,7 +25,7 @@ inline std::string normalise_tls_mode(std::string_view mode)
 // (startUdaServerSSL, initUdaClientSSL) do both, together.
 inline TlsMode parseTlsMode(const char* value) noexcept
 {
-    const std::string mode = normalise_tls_mode(value == nullptr ? "" : value);
+    const std::string mode = uda::common::env_config::to_lower(value == nullptr ? "" : value);
     if (mode == "off") {
         return TlsMode::Off;
     }
@@ -59,13 +49,7 @@ inline TlsMode getTlsMode(const char* mode_var, const char* legacy_auth_var)
         return parseTlsMode(mode);
     }
 
-    const char* legacy = std::getenv(legacy_auth_var);
-    const std::string legacy_value = legacy == nullptr ? "" : normalise_tls_mode(legacy);
-    if (legacy_value == "1" || legacy_value == "true" || legacy_value == "yes" || legacy_value == "on") {
-        return TlsMode::Mutual;
-    }
-
-    return TlsMode::Off;
+    return uda::common::env_config::evaluate_bool_param(legacy_auth_var, false) ? TlsMode::Mutual : TlsMode::Off;
 }
 
 // The variable that decided the TLS mode, by getTlsMode's precedence: the mode variable when
@@ -111,7 +95,7 @@ inline bool isValidTlsModeEnv(const char* var_name)
         return true;
     }
 
-    const std::string mode = normalise_tls_mode(value);
+    const std::string mode = uda::common::env_config::to_lower(value);
     return mode == "off" || mode == "server" || mode == "mutual";
 }
 
@@ -120,8 +104,6 @@ inline bool isValidTlsModeEnv(const char* var_name)
 // Disable with =0 to skip hostname verification (logs a warning).
 inline bool clientTlsVerifyHostname()
 {
-    const char* v = std::getenv("UDA_CLIENT_TLS_VERIFY_HOSTNAME");
-    if (!v) return true; // secure default
-    const std::string s = normalise_tls_mode(v);
-    return s != "0" && s != "false" && s != "no" && s != "off";
+    // Anything that is not a recognised false value keeps verification on.
+    return uda::common::env_config::evaluate_bool_param("UDA_CLIENT_TLS_VERIFY_HOSTNAME", true);
 }

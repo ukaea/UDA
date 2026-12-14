@@ -13,10 +13,16 @@ from six import with_metaclass
 import logging
 import math
 from progress.bar import Bar
-from collections import namedtuple
+from collections import deque, namedtuple
 from collections.abc import Iterable
+import json
+import os
+import queue
 import socket
+import subprocess
 import sys
+import threading
+import time
 try:
     from enum import Enum
 except ImportError:
@@ -27,6 +33,25 @@ from warnings import warn
 # The outcome of one request of get_batch(errors="collect"): exactly one of data and error is not None.
 # The request's metadata, if the get_meta property is set, is data.meta.
 BatchItem = namedtuple("BatchItem", "data error")
+
+# Client.test_connection: the longest to wait for the helper interpreter to start and import pyuda
+_TEST_CONNECTION_START_TIMEOUT = 60
+
+# The program run by Client.test_connection in a fresh interpreter (argv: sys.path as JSON, host, port). It runs with -I
+# (no current directory or user site on the path, no PYTHON* variables), so the path is set from the caller's before
+# anything is imported.
+_TEST_CONNECTION_SCRIPT = (
+    "import json, sys\n"
+    "sys.path[:] = json.loads(sys.argv[1])\n"
+    "import cpyuda, pyuda\n"
+    "pyuda.Client.server = sys.argv[2]\n"
+    "pyuda.Client.port = int(sys.argv[3])\n"
+    "print('ready', flush=True)\n"
+    "try:\n"
+    "    print('answer', bool(cpyuda.get_data('help::help()', '').is_string()), flush=True)\n"
+    "except BaseException:\n"
+    "    print('answer', False, flush=True)\n"
+)
 
 
 class ClientMeta(type):
@@ -292,10 +317,94 @@ class Client(with_metaclass(ClientMeta, object)):
 
     @classmethod
     def test_connection(cls, timeout=1):
+        """Check that the configured server answers a UDA request (``help::help()``) within ``timeout`` seconds.
+
+        The request is made by a fresh Python interpreter, so this neither uses nor changes the native client of the
+        calling process and is safe before or after forking. The time it takes to start that interpreter and import
+        pyuda is not counted against ``timeout`` (starting is limited separately to 60 seconds); ``timeout`` covers
+        connecting to the server and its reply, which includes TLS and authentication if the server needs them.
+        Returns True if the server answered and False if the request failed (protocol or authentication failure, a
+        server without the HELP plugin). Raises TimeoutError if there was no reply in time. The native client keeps
+        retrying a refused connection for several seconds, so a server that is down normally shows as a TimeoutError
+        here: use test_tcp_connection() for a quick reachability check.
+
+        Needs a Python interpreter to run: in a frozen application (PyInstaller and the like) or an embedded host
+        where sys.executable is not Python it returns False with a warning (embedded hosts such as uWSGI or
+        mod_wsgi are not supported). The helper runs isolated (-I), so user-site .pth hooks such as those of
+        ``pip install --user -e`` are not processed; the caller's sys.path is passed to it instead.
+        """
+        if getattr(sys, "frozen", False):
+            warn("Client.test_connection is not supported in a frozen application (sys.executable is the application)")
+            return False
+        if not sys.executable:
+            warn("Client.test_connection needs a Python interpreter to run (sys.executable is empty)")
+            return False
+        # The helper's sys.path is the caller's, so a pyuda made importable at run time (sys.path.insert) is found; an
+        # empty entry means the caller's current directory. It is not reordered: a directory moved ahead of the
+        # standard library could let a file there shadow a stdlib module in the helper but not here.
+        path = [entry or os.getcwd() for entry in sys.path]
+        # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
+        # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
+        # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
+        try:
+            proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
+                                     str(cls.server), str(cls.port)],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, env=dict(os.environ))
+        except OSError as ex:
+            warn("Client.test_connection could not start %r: %s" % (sys.executable, ex))
+            return False
+        tail = deque(maxlen=20)
+        lines = queue.Queue()
+
+        def pump():
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith(("ready", "answer")):
+                    lines.put(line)
+                else:
+                    tail.append(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+
+        def wait_for(expected, limit):
+            deadline = time.monotonic() + limit
+            while True:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if line is None:
+                    return None
+                if line.startswith(expected):
+                    return line
+
+        try:
+            try:
+                if wait_for("ready", _TEST_CONNECTION_START_TIMEOUT) is None:
+                    # the interpreter could not start or import pyuda
+                    warn("Client.test_connection: the helper interpreter exited before connecting: %s"
+                         % " | ".join(tail))
+                    return False
+            except queue.Empty:
+                raise TimeoutError("Connection test could not start a Python interpreter in %d seconds"
+                                   % _TEST_CONNECTION_START_TIMEOUT) from None
+            try:
+                answer = wait_for("answer", timeout)
+            except queue.Empty:
+                raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+            return answer == "answer True"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+
+    @classmethod
+    def test_tcp_connection(cls, timeout=1):
         """Check that the configured server accepts TCP connections within ``timeout`` seconds.
 
         This only tests that the server is reachable: it does not exercise the UDA protocol, TLS or
-        authentication. Returns False if the connection fails and raises TimeoutError if it times out.
+        authentication, and it does not use the native client. Returns False if the connection fails and raises
+        TimeoutError if it times out. See also test_connection().
         """
         try:
             with socket.create_connection((cls.server, cls.port), timeout=timeout):

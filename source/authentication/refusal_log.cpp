@@ -161,6 +161,36 @@ const char* reason_code_str(RefusalReason r) noexcept
     return "UNKNOWN";
 }
 
+// One table gives the token_error tag of every reason, so a caller cannot pair a reason
+// with a tag that disagrees with it. The tags are part of the documented log schema.
+const char* token_error_str(RefusalReason r) noexcept
+{
+    switch (r) {
+        case RefusalReason::OidcTokenMissing:
+        case RefusalReason::ClientProtocolTooOld:     return "missing";
+        case RefusalReason::OidcTokenExpired:         return "expired";
+        case RefusalReason::OidcTokenBadIssuer:       return "bad_issuer";
+        case RefusalReason::OidcTokenBadAudience:     return "bad_audience";
+        case RefusalReason::OidcClaimPolicyFailed:    return "claim_policy";
+        case RefusalReason::OidcConfigInvalid:
+        case RefusalReason::OidcDiscoveryFailed:
+        case RefusalReason::OidcJwksFetchFailed:
+        case RefusalReason::OidcTokenWithoutTls:      return "config";
+        case RefusalReason::OidcIdpUnreachable:       return "idp_unreachable";
+        case RefusalReason::OidcTokenInvalid:         return "invalid";
+        case RefusalReason::TlsServerCertConfigError:
+        case RefusalReason::TlsCrlLoadFailed:
+        case RefusalReason::TlsClientCertExpired:
+        case RefusalReason::TlsClientCertNotYetValid:
+        case RefusalReason::TlsClientCertUntrusted:
+        case RefusalReason::TlsClientCertRevoked:
+        case RefusalReason::TlsClientCertMissing:
+        case RefusalReason::TlsHandshakeFailed:
+        case RefusalReason::ClientBlockMalformed:     return "";
+    }
+    return "";
+}
+
 // ---------------------------------------------------------------------------
 // Record serialisation
 
@@ -249,7 +279,7 @@ std::string format_refusal_record(const RefusalRecord& rec)
     put(j, "client_cert_fingerprint_sha256", rec.tls.client_cert_fingerprint_sha256);
 
     // OIDC fields — only present on OidcAuth stage
-    put(j, "token_error",     rec.token_error);
+    put(j, "token_error",     token_error_str(rec.reason));
     put(j, "oidc_issuer",     rec.oidc_issuer);
     put(j, "oidc_sub_sha256", rec.oidc_sub_sha256);
 
