@@ -32,6 +32,11 @@ case "$__saved_opts" in *u*) set -u ;; esac
 unset __saved_opts
 
 # Test overrides. These come after the cfg, because the cfg exports its own values.
+# TESTPLUGIN::authorise() is a test plugin: the installed default registry does not register it. Point at the test
+# registry when it exists (it ships beside udaPlugins.conf), so this works before and after that split.
+if [ -f "${UDA_PLUGIN_CONFIG%udaPlugins.conf}udaPlugins.test.conf" ]; then
+    export UDA_PLUGIN_CONFIG="${UDA_PLUGIN_CONFIG%udaPlugins.conf}udaPlugins.test.conf"
+fi
 export UDA_LOG=${UDA_E2E_LOGDIR:-/tmp/uda-e2e-logs}
 export UDA_LOG_LEVEL=DEBUG
 export UDA_LOG_MODE=a

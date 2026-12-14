@@ -265,7 +265,7 @@ export UDA_TESTPLUGIN_AUTHZ_URL=http://127.0.0.1:8765        # PDP base URL
 # UDA_TESTPLUGIN_AUTHZ_PATH defaults to /access/v1; UDA_TESTPLUGIN_AUTHZ_CLAIM defaults to email
 ```
 
-The plugin function is `TESTPLUGIN::authorise()`.
+The plugin function is `TESTPLUGIN::authorise()`. TESTPLUGIN is a test plugin: the default plugin registry does not register it, so `server_env.sh` points `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf` (beside `udaPlugins.conf`) when that file exists.
 
 ## Admin console
 
