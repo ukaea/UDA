@@ -348,7 +348,7 @@ UDA 2.9.3 turned it on for any value, including `0` and an empty value: a config
 must now set `1`.
 
 With `UDA_PLUGIN_LAZY_LOAD` on, it has no effect at start: libraries are not loaded then, and a plugin that cannot be
-loaded is reported when it is first used. The server logs a warning if both are set.
+loaded is reported when it is first used. The server logs a warning if both are on.
 
 **Example**
 ```sh
