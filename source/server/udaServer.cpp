@@ -39,6 +39,7 @@
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
 
+#include "auth_block_scrub.h"
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
@@ -727,8 +728,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     // initClientBlock zeroes the authentication block. Release the previous request's
     // decoded payload first — otherwise each request orphans up to
     // MAX_AUTH_PAYLOAD_LENGTH for the lifetime of the connection.
-    free(client_block->authenticationBlock.payload);
-    client_block->authenticationBlock.payload = nullptr;
+    uda::server::scrub_authentication_block(client_block);
 
     initClientBlock(client_block, 0, "");
 
@@ -757,6 +757,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         *fatal = 1;
         return err;
     }
+
+    // A token block here is dropped, not read (discard mode is on): leave the block empty for plugins
+    uda::server::scrub_authentication_block(client_block);
 
     // From here on any reply, an error reply included, is in the layout the client asked for. The client sets the
     // batch flags only if the peers use protocol version 11 or later, and a server cannot be older than its client.
@@ -1469,6 +1472,12 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     initClientBlock(client_block, 0, "");
 
+    // The handshake is the only message whose bearer token is read, and only by a server that verifies tokens: any
+    // other server drops the payload without storing it. However the handshake ends, the block is scrubbed and later
+    // copies are dropped, so plugins never see the token (see auth_block_scrub.h).
+    udaDiscardAuthenticationPayload(!uda::server::serverAuthConfigured());
+    uda::server::AuthBlockScrubGuard auth_block_scrub{client_block};
+
     // Receive the client block, respecting earlier protocol versions
 
     UDA_LOG(UDA_LOG_DEBUG, "Waiting for Initial Client Block\n");
@@ -1558,16 +1567,6 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         concatUdaError(&server_block->idamerrorstack);
     }
 #endif
-
-    // Whether or not this server authenticates, the handshake is the only place that reads the client's bearer token:
-    // with authentication on, the session runs on the claims just verified; with it off, there is nothing to verify
-    // it against. Free what was decoded and drop the copy each later request carries without decoding it, so the
-    // token never reaches the client block that plugins read (a plugin on a server without authentication could
-    // otherwise log or forward a replayable credential).
-    free(client_block->authenticationBlock.payload);
-    client_block->authenticationBlock.payload = nullptr;
-    client_block->authenticationBlock.payload_length = 0;
-    udaDiscardAuthenticationPayload(true);
 
     // Send the server block (with any auth errors included so the client knows why)
 

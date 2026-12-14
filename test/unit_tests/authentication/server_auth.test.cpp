@@ -234,3 +234,45 @@ TEST_CASE("an explicit UDA_ALLOW_TOKEN_WITHOUT_TLS=0 keeps the refusal", "[serve
     REQUIRE( result.error_code == UDA_TLS_ERR_CONFIG_INVALID );
 }
 
+
+// ---------------------------------------------------------------------------
+// What the server keeps of the bearer token (server/auth_block_scrub.h)
+// ---------------------------------------------------------------------------
+
+#include <server/auth_block_scrub.h>
+
+TEST_CASE("scrub_authentication_block empties the block and clears the flag", "[server_auth][scrub]")
+{
+    CLIENT_BLOCK cb{};
+    cb.clientFlags = CLIENTFLAG_AUTHENTICATE | CLIENTFLAG_CLOSEDOWN;
+    cb.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
+    cb.authenticationBlock.payload_length = 5;
+    cb.authenticationBlock.payload = static_cast<unsigned char*>(calloc(6, 1));
+    memcpy(cb.authenticationBlock.payload, "token", 5);
+
+    scrub_authentication_block(&cb);
+
+    CHECK(cb.authenticationBlock.payload == nullptr);
+    CHECK(cb.authenticationBlock.payload_length == 0);
+    CHECK(cb.authenticationBlock.authentication_type == 0);
+    CHECK((cb.clientFlags & CLIENTFLAG_AUTHENTICATE) == 0);
+    CHECK((cb.clientFlags & CLIENTFLAG_CLOSEDOWN) != 0); // other flags are left alone
+}
+
+TEST_CASE("scrub_authentication_block of an empty block is harmless", "[server_auth][scrub]")
+{
+    CLIENT_BLOCK cb{};
+    scrub_authentication_block(&cb);
+    CHECK(cb.authenticationBlock.payload == nullptr);
+}
+
+TEST_CASE("serverAuthConfigured is false for an unset or empty UDA_SERVER_AUTHENTICATION", "[server_auth][scrub]")
+{
+    unsetenv("UDA_SERVER_AUTHENTICATION");
+    CHECK_FALSE(serverAuthConfigured());
+    setenv("UDA_SERVER_AUTHENTICATION", "", 1);
+    CHECK_FALSE(serverAuthConfigured());
+    setenv("UDA_SERVER_AUTHENTICATION", "OIDC", 1);
+    CHECK(serverAuthConfigured());
+    unsetenv("UDA_SERVER_AUTHENTICATION");
+}

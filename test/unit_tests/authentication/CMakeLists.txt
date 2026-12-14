@@ -109,6 +109,7 @@ add_executable( test_server_auth server_auth.test.cpp ${AUTH_TEST_LOGGING_OBJECT
 target_include_directories( test_server_auth PRIVATE
     ${CMAKE_SOURCE_DIR}/source
 )
+target_compile_definitions( test_server_auth PRIVATE -DOIDCAUTHENTICATION )
 target_link_libraries( test_server_auth PRIVATE
     nlohmann_json::nlohmann_json
     jwt-cpp::jwt-cpp
