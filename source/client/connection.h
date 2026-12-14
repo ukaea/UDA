@@ -32,6 +32,9 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 LIBRARY_API void closeAllConnections();
 void closeConnection(ClosedownType type);
 
+// Close all open connections except the current one (used when a new TLS connection replaces the shared TLS and XDR state)
+void closeOtherConnections();
+
 int clientWriteout(void* iohandle, char* buf, int count);
 int clientReadin(void* iohandle, char* buf, int count);
 

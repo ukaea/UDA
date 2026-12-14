@@ -724,10 +724,24 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             if ((err = startUdaClientSSL()) != 0) {
                 break;
             }
+            // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
+            // one kept from before) can no longer be used through them.
+            // A plain connection (TLS disabled for it) leaves the others alone: they stay usable by socket number.
+            if (!getUdaClientSSLDisabled()) {
+                closeOtherConnections();
+            }
         }
 #  elif !defined(FATCLIENT)
         // This client was not compiled with TLS support.  Fail early if TLS is requested
         // so the user gets a clear message instead of a cryptic XDR/socket error.
+        // A misspelt mode would read as off and send everything in the clear, so refuse it as a TLS build does.
+        if (!isValidTlsModeEnv("UDA_CLIENT_TLS_MODE")) {
+            const std::string msg = tlsModeErrorMessage("UDA_CLIENT_TLS_MODE");
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg.c_str());
+            err = UDA_TLS_ERR_CONFIG_INVALID;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg.c_str());
+            break;
+        }
         if (getClientTlsMode() != TlsMode::Off) {
             const char* var = tlsModeSourceVar("UDA_CLIENT_TLS_MODE", "UDA_CLIENT_SSL_AUTHENTICATE");
             const std::string msg = std::string("TLS requested by ") + var + "=" + std::getenv(var)

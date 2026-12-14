@@ -45,3 +45,9 @@ add_executable( test_landlock_config landlock_config.test.cpp ${CMAKE_SOURCE_DIR
 target_include_directories( test_landlock_config PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_link_libraries( test_landlock_config PRIVATE Catch2::Catch2WithMain )
 add_test( NAME TestLandlockConfig COMMAND test_landlock_config )
+
+# The server cache is not used when authentication is on (cache/memcache.hpp); header-only decision.
+add_executable( test_cache_policy cache_policy.test.cpp )
+target_include_directories( test_cache_policy PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_policy PRIVATE Catch2::Catch2WithMain )
+add_test( NAME TestCachePolicy COMMAND test_cache_policy )
