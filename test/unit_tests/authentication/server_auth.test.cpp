@@ -404,3 +404,14 @@ TEST_CASE("every client message ends with its reason code and names nothing of t
         CHECK( m.find("UDA_SERVER") == std::string::npos ); // no server settings
     }
 }
+
+TEST_CASE("wipe overwrites a string's bytes", "[server_auth][scrub]")
+{
+    std::string token = "header.payload.signature";
+    const char* where = token.data();
+    wipe(token);
+    CHECK(token.size() == 24);
+    for (std::size_t i = 0; i < token.size(); ++i) {
+        CHECK(where[i] == '\0');
+    }
+}

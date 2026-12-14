@@ -724,10 +724,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     int err = 0;
 
-    // The client re-sends the CLIENT_BLOCK, bearer token included, on every request, and
-    // initClientBlock zeroes the authentication block. Release the previous request's
-    // decoded payload first — otherwise each request orphans up to
-    // MAX_AUTH_PAYLOAD_LENGTH for the lifetime of the connection.
+    // Normally the block is already empty here (the handshake scrubbed it and later token blocks are dropped
+    // undecoded), and initClientBlock zeroes it. Scrub it first anyway, so that nothing a decode left behind is orphaned.
     uda::server::scrub_authentication_block(client_block);
 
     initClientBlock(client_block, 0, "");

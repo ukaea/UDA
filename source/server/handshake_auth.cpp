@@ -1,4 +1,5 @@
 #include "handshake_auth.h"
+#include "auth_block_scrub.h"
 
 #include <authentication/auth_error.h>
 #include <authentication/auth_log.h>
@@ -144,7 +145,12 @@ AuthGateResult check_oidc_client_auth(
         }
     }
 
-    const std::string token{reinterpret_cast<const char*>(raw_payload), raw_len};
+    std::string token{reinterpret_cast<const char*>(raw_payload), raw_len};
+    // Our copy of the token is zeroed on every way out of this function
+    struct WipeToken {
+        std::string& text;
+        ~WipeToken() { wipe(text); }
+    } wipe_token{token};
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: token validation started (payload_length=%u)\n", raw_len);
 
     // A bearer token on a connection without TLS has been readable by anything on the

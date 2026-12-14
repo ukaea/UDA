@@ -2,11 +2,14 @@
 
 // What the server keeps of the client's bearer token.
 //
-// Token bytes exist in server memory only between the handshake's decode and the end of the authentication gate, and
-// only when authentication is configured. In every other case the payload is read into a scratch buffer and dropped
-// (udaDiscardAuthenticationPayload), so that the client block plugins read never holds a replayable credential.
+// The client block that plugins read never holds the token. The server decodes it only at the handshake and only when
+// authentication is configured, and overwrites it when the gate has answered. In every other case the payload is read
+// into a scratch buffer, zeroed and dropped (udaDiscardAuthenticationPayload). This is about what the server hands on:
+// it does not promise that no copy exists anywhere in the process, since the token verifier (jwt-cpp) and the C library
+// keep their own copies while a token is being checked, and those are not zeroed.
 
 #include <cstdlib>
+#include <string>
 
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaStructs.h>
@@ -24,6 +27,15 @@ inline bool serverAuthConfigured()
 #else
     return false;
 #endif
+}
+
+// Overwrite a string's bytes (not optimised away), for a copy of the token made to verify it.
+inline void wipe(std::string& text)
+{
+    volatile char* bytes = text.empty() ? nullptr : &text[0];
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        bytes[i] = 0;
+    }
 }
 
 // Overwrite and free the decoded token, clear the block and the flag that announces it.
