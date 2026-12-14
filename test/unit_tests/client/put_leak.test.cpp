@@ -34,7 +34,7 @@ static size_t heap_in_use()
 
 namespace {
 
-constexpr int puts = 100;
+constexpr int calls = 100;
 // All the puts together: a leaked request block is about 50 kB each, 5 MB for 100. What is left is allocator noise.
 constexpr size_t allowed_growth = 100 * 1024;
 
@@ -69,7 +69,7 @@ template <typename F> size_t growth_over_puts(F put)
     REQUIRE(put() < 0); // nothing is listening
     put();
     const size_t before = heap_in_use();
-    for (int i = 0; i < puts; ++i) {
+    for (int i = 0; i < calls; ++i) {
         put();
         closeUdaError(); // a failed call leaves its error record on the client's stack (about 2 kB) until it is closed
     }
@@ -111,4 +111,24 @@ TEST_CASE("a get whose request cannot be built does not leak", "[get][client]")
     int handles[2];
     auto bad_batch = [&] { return idamGetBatchAPI(signals, sources, 2, handles); };
     CHECK(growth_over_puts(bad_batch) < allowed_growth);
+}
+
+TEST_CASE("a client that only ever fails to build a get does not grow, with no closeUdaError", "[get][client]")
+{
+    const std::string too_long(11000, 'x');
+    const char* signals[2] = {"HELP::help()", too_long.c_str()};
+    const char* sources[2] = {"", ""};
+    int handles[2];
+    for (int round = 0; round < 2; ++round) {
+        const bool batch = round == 1;
+        auto fail = [&] { return batch ? idamGetBatchAPI(signals, sources, 2, handles) : idamGetAPI(too_long.c_str(), ""); };
+        fail();
+        fail();
+        const size_t before = heap_in_use();
+        for (int i = 0; i < calls; ++i) {
+            fail();     // the error stack is not closed: each call must clear what the one before left
+        }
+        const size_t after = heap_in_use();
+        CHECK((after > before ? after - before : 0) < 10 * 1024);
+    }
 }

@@ -295,6 +295,7 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
         startup = false;
     }
 
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
     if ((err = makeClientRequestBlock(&data_object, &data_source, 1, &request_block)) != 0) {
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
@@ -417,6 +418,7 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     }
 
     int err = 0;
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
     if ((err = makeClientRequestBlock(signals, sources, count, &request_block)) != 0) {
         if (udaNumErrors() == 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
