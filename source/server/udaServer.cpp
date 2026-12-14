@@ -1556,14 +1556,13 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     // rather than silently serving every client unauthenticated (fail closed, as
     // startupServer does for UDA_SERVER_TLS_MODE without SSLAUTHENTICATION).
     if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
-        char msg[512];
-        snprintf(msg, sizeof(msg),
-                 "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
-                 "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
-                 auth_env);
-        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
+        // The detail is for the operator; the client is told only that the server is misconfigured.
+        UDA_LOG(UDA_LOG_ERROR,
+                "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+                "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.\n",
+                auth_env);
         auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
-        UDA_ADD_ERROR(auth_err, msg);
+        UDA_ADD_ERROR(auth_err, "Server authentication is misconfigured; contact the administrator");
         concatUdaError(&server_block->idamerrorstack);
     }
 #endif

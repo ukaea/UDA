@@ -150,6 +150,13 @@ std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits:
     }
 }
 
+// The sub of a token whose signature has been verified, or "" when it has none or is not a string.
+std::string verified_sub(const PayloadType& claims)
+{
+    const auto it = claims.find("sub");
+    return (it != claims.end() && it->is_string()) ? it->get<std::string>() : std::string();
+}
+
 } // namespace
 
 // -------------------------------------------------------------------------
@@ -611,7 +618,7 @@ static PayloadType authenticate_impl(const std::string& token,
         const auto it = payload.find("azp");
         if (it == payload.end() || !it->is_string() || it->get_ref<const std::string&>() != cfg.client_id) {
             throw AuthError(AuthErrorCode::ClaimPolicyFailed,
-                "Token claim 'azp' does not match configured client_id (legacy policy)");
+                "Token claim 'azp' does not match configured client_id (legacy policy)", verified_sub(payload));
         }
     }
 
@@ -621,7 +628,7 @@ static PayloadType authenticate_impl(const std::string& token,
         std::string policy_error;
         if (!policy.check(payload, policy_error)) {
             throw AuthError(AuthErrorCode::ClaimPolicyFailed,
-                "Token claim policy check failed: " + policy_error);
+                "Token claim policy check failed: " + policy_error, verified_sub(payload));
         }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: required_claims policy passed\n");
     }

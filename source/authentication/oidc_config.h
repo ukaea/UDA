@@ -43,8 +43,7 @@ namespace authentication {
 //   UDA_SERVER_KEYCLOAK_CLIENT_ID    -> UDA_SERVER_OIDC_CLIENT_ID
 //
 // Process-wide settings, environment only whichever way the providers are configured:
-//   UDA_SERVER_AUTHENTICATION=OIDC   turns on bearer-token validation ("OAUTH" is accepted
-//                                    as an undocumented alias)
+//   UDA_SERVER_AUTHENTICATION=OIDC   turns on bearer-token validation (OIDC is the only value)
 //   UDA_SERVER_OIDC_ALLOW_HTTP=1     permit non-HTTPS JWKS/discovery URLs (testing only)
 //   UDA_SERVER_OIDC_JWKS_CACHE_TTL   JWKS cache lifetime in seconds
 //

@@ -101,7 +101,7 @@ struct RefusalRecord {
     // OIDC-specific — only populate for OidcAuth stage. The record's token_error field is
     // not stored: it follows from `reason` (see token_error_str).
     std::string   oidc_issuer;   // from server env config, if available
-    std::string   oidc_sub_sha256;
+    std::string   oidc_sub;      // the token's sub, only once its signature has been verified
     // Protocol / client block error detail
     std::string   decode_error;
 };
@@ -121,6 +121,11 @@ const char* reason_code_str(RefusalReason r) noexcept;
 // Empty for the reasons that are not about a bearer token (TLS, a malformed client block),
 // for which the record has no token_error field.
 const char* token_error_str(RefusalReason r) noexcept;
+
+// What the client is told when it is refused: a fixed sentence per reason, ending " [reason=<reason_code_str>]". It
+// names no configuration, path, policy or issuer: an unauthenticated peer must not learn those. The detail goes to the
+// auth log and the refusal record, and the reason code lets an operator match the two.
+std::string client_message(RefusalReason r);
 
 // Serialise one record to its JSON Lines form (without the trailing newline).
 // Exposed for testing; record_refused_request() writes exactly this.

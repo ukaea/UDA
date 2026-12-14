@@ -12,7 +12,7 @@ TEST_CASE("the server cache is allowed only when authentication is off", "[cache
 {
     CHECK(cache_allowed_with_authentication(nullptr));
     CHECK(cache_allowed_with_authentication(""));
-    for (const char* mode : {"OIDC", "oidc", "OAUTH", "anything"}) {
+    for (const char* mode : {"OIDC", "oidc", "anything"}) {
         INFO(mode);
         CHECK_FALSE(cache_allowed_with_authentication(mode));
     }

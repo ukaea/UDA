@@ -441,7 +441,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | `reason_code` | yes | see below |
 | `server_pid` | yes | the per-connection server process |
 | `uda_error_code` | | the numeric code from the table above |
-| `message` | | human-readable detail |
+| `message` | | the operator's detail. The client is told a fixed, generic sentence ending ` [reason=<reason_code>]`, never this text: it can name configuration paths, policy and the issuer |
 | `peer_ip`, `peer_port` | | the refused client |
 | `client_username`, `client_version` | | from the client block, when decoded |
 | `tls_mode`, `tls_version`, `tls_cipher` | | TLS stages |
@@ -451,6 +451,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | `client_cert_verify_result` | | X509_V_* code; omitted when not applicable |
 | `token_error` | | `missing`, `expired`, `bad_issuer`, `bad_audience`, `claim_policy`, `config`, `idp_unreachable`, `invalid` |
 | `oidc_issuer` | | the issuer the server was configured with |
+| `oidc_sub` | | the token's `sub`, in plain text, only when its signature was verified (a claim policy failure). Absent for a token that did not verify: its `sub` is whatever the sender chose |
 | `decode_error` | | client block / protocol detail |
 
 `reason_code` vocabulary, stable across releases:
