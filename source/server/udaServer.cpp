@@ -335,13 +335,11 @@ int udaServer(CLIENT_BLOCK client_block)
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
     if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
-        const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
-        if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
-            !uda::common::env_config::strings_match(setting, uda::common::env_config::falsey_values)) {
-            UDA_LOG(UDA_LOG_WARN, "UDA_SERVER_SESSION_ABORT=%s is not a boolean (1/0, true/false, yes/no, on/off): session abort stays enabled\n",
-                    setting);
-        }
-        if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
+        // Unset (or empty) leaves it on; a value that is not a boolean turns it off, with a warning.
+        const bool abort_enabled = uda::common::env_config::env_bool(
+            "UDA_SERVER_SESSION_ABORT", true, false,
+            [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+        if (abort_enabled) {
             enable_session_abort();
         } else {
             UDA_LOG(UDA_LOG_INFO, "Session abort disabled by UDA_SERVER_SESSION_ABORT\n");

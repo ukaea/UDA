@@ -7,6 +7,8 @@
 #include <cctype>
 #include <vector>
 #include <optional>
+#include <functional>
+#include <utility>
 
 namespace uda::common::env_config {
 
@@ -71,6 +73,75 @@ inline bool evaluate_bool_param(std::string_view var_name, bool default_value=fa
         return default_value;
     }
     return parse_bool(val).value_or(default_value);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Environment settings with a defined meaning for every state of the variable.
+//
+// A setting has three states, and each call says what the setting is in each of the two the environment cannot
+// decide for itself:
+//   - set to a recognised value:  that value applies;
+//   - UNSET (absent or empty):    unset_value applies, silently;
+//   - INVALID (set, unrecognised): invalid_value applies, and one warning names the variable, the text found and the
+//     value applied. A setting whose invalid value is dangerous to guess should not use this (see UDA_LANDLOCK, which
+//     refuses to start).
+// Defaults live with the caller, in code. The warning goes to the sink passed in, so each library can use its own
+// logger (UDA_LOG is per library, and stderr is not safe for a server run from inetd); with no sink the warning is
+// dropped.
+using WarnFn = std::function<void(const std::string&)>;
+
+inline const char* get_setting(std::string_view var_name) {
+    const char* value = get_env(var_name);
+    return (value == nullptr || value[0] == '\0') ? nullptr : value;
+}
+
+inline std::string invalid_setting_message(std::string_view var_name, std::string_view value,
+                                           std::string_view expected, std::string_view applied) {
+    return std::string(var_name) + "=" + std::string(value) + " is not " + std::string(expected) + ": using " +
+           std::string(applied);
+}
+
+inline bool env_bool(std::string_view var_name, bool unset_value, bool invalid_value, const WarnFn& warn = {}) {
+    const char* value = get_setting(var_name);
+    if (value == nullptr) {
+        return unset_value;
+    }
+    if (const auto parsed = parse_bool(value)) {
+        return *parsed;
+    }
+    if (warn) {
+        warn(invalid_setting_message(var_name, value, "a boolean (1/0, true/false, yes/no, on/off)",
+                                     invalid_value ? "on" : "off"));
+    }
+    return invalid_value;
+}
+
+// Choice among named values (matched in any case). The table is {text, value} in the order shown in the warning.
+template <typename T>
+T env_enum(std::string_view var_name, const std::vector<std::pair<std::string, T>>& choices, T unset_value,
+           T invalid_value, const WarnFn& warn = {}) {
+    const char* value = get_setting(var_name);
+    if (value == nullptr) {
+        return unset_value;
+    }
+    const std::string lower = to_lower(value);
+    for (const auto& choice : choices) {
+        if (lower == to_lower(choice.first)) {
+            return choice.second;
+        }
+    }
+    if (warn) {
+        std::string expected = "one of";
+        std::string applied = "the default";
+        for (const auto& choice : choices) {
+            expected += " " + choice.first;
+            if (choice.second == invalid_value) {
+                applied = choice.first;
+            }
+        }
+        warn(invalid_setting_message(var_name, value, expected, applied));
+    }
+    return invalid_value;
 }
 
 } // namespace

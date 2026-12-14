@@ -49,24 +49,14 @@ bool reservePluginList(PLUGINLIST* plugin_list, std::size_t required)
 // loads at start and is logged. Called once, as the list is initialised.
 static bool lazy_load_enabled()
 {
-    using namespace uda::common::env_config;
-    const char* value = get_env("UDA_PLUGIN_LAZY_LOAD");
-    if (value == nullptr || value[0] == '\0') {
-        return false;
+    const bool lazy = uda::common::env_config::env_bool(
+        "UDA_PLUGIN_LAZY_LOAD", false, false,
+        [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+    if (lazy && getenv("UDA_PLUGIN_FAIL_ON_LOAD") != nullptr) {
+        UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
+                              "that cannot be loaded is reported when it is first used\n");
     }
-    const auto parsed = parse_bool(value);
-    if (parsed && *parsed) {
-        if (getenv("UDA_PLUGIN_FAIL_ON_LOAD") != nullptr) {
-            UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
-                                  "that cannot be loaded is reported when it is first used\n");
-        }
-        return true;
-    }
-    if (!parsed) {
-        UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_LAZY_LOAD=%s is not a true or false value: plugins are loaded at start\n",
-                value);
-    }
-    return false;
+    return lazy;
 }
 
 void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)

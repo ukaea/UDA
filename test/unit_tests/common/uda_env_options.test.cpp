@@ -148,3 +148,84 @@ SCENARIO( "parse_bool separates true, false and not-a-boolean", "[uda-env]" )
         REQUIRE( ! uda_env::parse_bool(text).has_value() );
     }
 }
+
+SCENARIO( "env_bool gives each state of a setting one defined meaning", "[uda-env]" )
+{
+    const std::string name = "UDA_ENV_TEST_ENV_BOOL";
+    unsetenv(name.c_str());
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    GIVEN( "the variable is unset" )
+    {
+        THEN( "the unset value applies, without a warning" )
+        {
+            REQUIRE( uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( ! uda_env::env_bool(name, false, true, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is empty" )
+    {
+        EnvFixture env(name, "");
+        THEN( "it counts as unset" )
+        {
+            REQUIRE( uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is a recognised boolean" )
+    {
+        EnvFixture env(name, "Off");
+        THEN( "its value applies whatever the defaults are" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, true, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is not a boolean" )
+    {
+        EnvFixture env(name, "banana");
+        THEN( "the invalid value applies and one warning names the variable, the text and the value applied" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( warnings.size() == 1 );
+            REQUIRE( warnings[0].find(name) != std::string::npos );
+            REQUIRE( warnings[0].find("banana") != std::string::npos );
+            REQUIRE( warnings[0].find("using off") != std::string::npos );
+
+            REQUIRE( uda_env::env_bool(name, false, true, warn) );
+            REQUIRE( warnings.size() == 2 );
+            REQUIRE( warnings[1].find("using on") != std::string::npos );
+        }
+        THEN( "no sink is needed" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, false) );
+        }
+    }
+}
+
+SCENARIO( "env_enum matches named choices", "[uda-env]" )
+{
+    enum class Mode { Off, Server, Mutual };
+    const std::vector<std::pair<std::string, Mode>> choices = {{"off", Mode::Off}, {"server", Mode::Server}, {"mutual", Mode::Mutual}};
+    const std::string name = "UDA_ENV_TEST_ENV_ENUM";
+    unsetenv(name.c_str());
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( uda_env::env_enum(name, choices, Mode::Server, Mode::Off, warn) == Mode::Server );
+    REQUIRE( warnings.empty() );
+    {
+        EnvFixture env(name, "MUTUAL");
+        REQUIRE( uda_env::env_enum(name, choices, Mode::Off, Mode::Off, warn) == Mode::Mutual );
+        REQUIRE( warnings.empty() );
+    }
+    {
+        EnvFixture env(name, "bogus");
+        REQUIRE( uda_env::env_enum(name, choices, Mode::Server, Mode::Off, warn) == Mode::Off );
+        REQUIRE( warnings.size() == 1 );
+        REQUIRE( warnings[0].find("bogus") != std::string::npos );
+        REQUIRE( warnings[0].find("using off") != std::string::npos );
+    }
+}
