@@ -204,7 +204,38 @@ struct BatchReply {
     bool collect = false;                  // Report a failed request in its data block instead of failing the call
     int failed_index = -1;                 // The request a failed reply is attributed to; -1 if none
     std::vector<METADATA_BLOCK> metadata;  // Metadata of each request, when the client asked for it
+    // Where each structured result's type definition sits in the request's type list, or -1. A block holds a pointer
+    // into that list, and a later request of the same call that adds a type can move the list before the reply is
+    // sent (see rebindStructureTypes).
+    std::vector<std::ptrdiff_t> type_index;
 };
+
+// The position of a structured block's type definition in the type list, or -1 if it has none there.
+static std::ptrdiff_t structureTypeIndex(const DATA_BLOCK* data_block, const USERDEFINEDTYPELIST* types)
+{
+    if (data_block->opaque_type != UDA_OPAQUE_TYPE_STRUCTURES || data_block->opaque_block == nullptr ||
+        types == nullptr || types->userdefinedtype == nullptr) {
+        return -1;
+    }
+    auto* udt = static_cast<const USERDEFINEDTYPE*>(data_block->opaque_block);
+    if (udt < types->userdefinedtype || udt >= types->userdefinedtype + types->listCount) {
+        return -1;
+    }
+    return udt - types->userdefinedtype;
+}
+
+// Point each structured block at its type definition as the list is now. Adding a type to the list (a plugin does so
+// for each request) may reallocate it, which leaves the pointer an earlier request of the same call stored dangling.
+static void rebindStructureTypes(const BatchReply& reply, DATA_BLOCK_LIST* data_block_list,
+                                 const USERDEFINEDTYPELIST* types)
+{
+    for (std::size_t i = 0; i < reply.type_index.size() && i < static_cast<std::size_t>(data_block_list->count);
+         ++i) {
+        if (reply.type_index[i] >= 0 && reply.type_index[i] < types->listCount) {
+            data_block_list->data[i].opaque_block = &types->userdefinedtype[reply.type_index[i]];
+        }
+    }
+}
 
 static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
@@ -632,6 +663,7 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
         int err = fetchBatchItem(request, data_block, metadata, *client_block, actions_desc, actions_sig, cache,
                                  log_struct_list, private_flags, user_defined_type_list, auth_payload);
         if (err == 0) {
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
         if (!reply.collect) {
@@ -1047,6 +1079,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
     }
 
+    reply.type_index.assign(request_block->num_requests, -1);
+
     if (reply.extended) {
         if (client_block->get_meta) {
             reply.metadata.assign(request_block->num_requests, METADATA_BLOCK{});
@@ -1088,6 +1122,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                                       CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         if (cache_block != nullptr) {
             data_block_list->data[i] = *cache_block;
+            reply.type_index[i] = structureTypeIndex(&data_block_list->data[i], user_defined_type_list);
             continue;
         }
 
@@ -1110,7 +1145,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
                         CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         }
+        reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
     }
+
+    // A request that came after a structured one may have moved the type list: server-side processing below reads
+    // the definitions
+    rebindStructureTypes(reply, data_block_list, user_defined_type_list);
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         request_block->requests[i].function[0] = '\0';
@@ -1232,6 +1272,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
                             total_datablock_size, server_timeout, request_types.get(), auth_payload,
                             auth_session, abort_deferral);
+        rebindStructureTypes(reply, data_block_list, request_types.get());
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
