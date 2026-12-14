@@ -7,6 +7,7 @@
 #include <string>
 
 #include <client/udaGetAPI.h>
+#include <clientserver/errorLog.h>
 #include <client/udaPutAPI.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaStructs.h>
@@ -34,9 +35,8 @@ static size_t heap_in_use()
 namespace {
 
 constexpr int puts = 100;
-// All the puts together: a leaked request block is about 50 kB each, 5 MB for 100; what a failing call keeps (an error
-// record) is a few kB each
-constexpr size_t allowed_growth = 1024 * 1024;
+// All the puts together: a leaked request block is about 50 kB each, 5 MB for 100. What is left is allocator noise.
+constexpr size_t allowed_growth = 100 * 1024;
 
 struct Env {
     Env()
@@ -71,6 +71,7 @@ template <typename F> size_t growth_over_puts(F put)
     const size_t before = heap_in_use();
     for (int i = 0; i < puts; ++i) {
         put();
+        closeUdaError(); // a failed call leaves its error record on the client's stack (about 2 kB) until it is closed
     }
     const size_t after = heap_in_use();
     return after > before ? after - before : 0;
