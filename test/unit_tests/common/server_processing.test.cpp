@@ -93,3 +93,28 @@ TEST_CASE("get_dimdble casts a linear dimension, including method 4, to double",
         CHECK(s.dim->diff == 0.25);
     }
 }
+
+TEST_CASE("prepareDimsForClient empties a block that has a rank but no dimensions", "[serverProcessing]")
+{
+    // A plugin that fails part way can leave rank set with dims never allocated; reportToClient still prepares it.
+    for (unsigned int rank : {1u, 2u, 3u}) {
+        DATA_BLOCK db{};
+        db.rank = rank;
+        db.dims = nullptr;
+        db.data_n = 10;
+
+        const int err = prepareDimsForClient(&db);
+
+        REQUIRE(err != 0);
+        REQUIRE(db.data_n == 0);
+        REQUIRE(db.rank == 0);
+    }
+}
+
+TEST_CASE("prepareDimsForClient accepts a rank 0 block without dimensions", "[serverProcessing]")
+{
+    DATA_BLOCK db{};
+    db.rank = 0;
+    db.dims = nullptr;
+    REQUIRE(prepareDimsForClient(&db) == 0);
+}

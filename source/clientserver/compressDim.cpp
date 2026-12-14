@@ -556,6 +556,14 @@ int prepareDimsForClient(DATA_BLOCK* data_block)
         return 0;
     }
 
+    // A request that failed part way can leave a rank with no dimensions allocated: send an empty block, not a
+    // null dereference.
+    if (data_block->rank > 0 && data_block->dims == nullptr) {
+        data_block->data_n = 0;
+        data_block->rank = 0;
+        return UNCOMPRESS_INVALID_MODEL;
+    }
+
     for (unsigned int i = 0; i < data_block->rank; i++) {
         if (int err = validateDim(&data_block->dims[i])) {
             // The protocol layer writes the data header before the dimensions, so a model found invalid later would
