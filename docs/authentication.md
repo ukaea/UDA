@@ -610,6 +610,13 @@ Caveats worth stating plainly:
   fingerprint against each request is a natural extension when provenance work needs it,
   and would be the point at which a server could report the token actually in scope.
 
+## Client caches
+
+A client with `UDA_AUTH_TOKEN` set does not read or write its file or memcached caches, whatever the `fileCache`
+and `cache` properties say (the properties still read back as set). A cache is keyed by request, not by identity,
+so data one identity was allowed to read would be served to the next process that asks. The client logs
+"client cache disabled because UDA_AUTH_TOKEN is set" once, at INFO.
+
 ## Client compatibility
 
 The authentication block was introduced with UDA protocol version 11.

@@ -40,7 +40,27 @@ for _ in $(seq 40); do (echo > /dev/tcp/127.0.0.1/"$PORT") 2>/dev/null && break;
 # Not a real token: a server without authentication never reads it. 3 dot-separated parts, like a JWT.
 TOKEN="aaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccc"
 env UDA_CLIENT_TLS_MODE=server UDA_CLIENT_TLS_CA_CERT="$WORK/ca.pem" UDA_AUTH_TOKEN="$TOKEN" \
-    UDA_HOST=localhost UDA_PORT="$PORT" "$BUILD/test/plugins/plugin_test_token"
+    UDA_HOST=localhost UDA_PORT="$PORT" "$BUILD/test/plugins/plugin_test_token" "[authtoken]"
 RC=$?
 [ $RC = 0 ] && echo "RESULT token not kept by an unauthenticated server: PASS" || echo "RESULT token not kept by an unauthenticated server: FAIL"
+
+# With a token set the client does not use its file cache; without one it does (the control, so that an empty
+# directory means something).
+CACHE_RC=0
+mkdir -p "$WORK/cache_tok" "$WORK/cache_ctl"
+env UDA_CLIENT_TLS_MODE=server UDA_CLIENT_TLS_CA_CERT="$WORK/ca.pem" UDA_AUTH_TOKEN="$TOKEN" UDA_CACHE_DIR="$WORK/cache_tok" \
+    UDA_CACHE_TABLE="$WORK/cache_tok/table" UDA_HOST=localhost UDA_PORT="$PORT" \
+    "$BUILD/test/plugins/plugin_test_token" "[cache]" || CACHE_RC=1
+env UDA_CLIENT_TLS_MODE=server UDA_CLIENT_TLS_CA_CERT="$WORK/ca.pem" UDA_CACHE_DIR="$WORK/cache_ctl" \
+    UDA_CACHE_TABLE="$WORK/cache_ctl/table" UDA_HOST=localhost UDA_PORT="$PORT" \
+    "$BUILD/test/plugins/plugin_test_token" "[cache]" || CACHE_RC=1
+N_TOK=$(ls "$WORK/cache_tok" | wc -l | tr -d ' ')
+N_CTL=$(ls "$WORK/cache_ctl" | wc -l | tr -d ' ')
+echo "cache files: with token $N_TOK, without $N_CTL"
+if [ "$CACHE_RC" = 0 ] && [ "$N_TOK" = 0 ] && [ "$N_CTL" -gt 0 ]; then
+    echo "RESULT no client cache while a token is set: PASS"
+else
+    echo "RESULT no client cache while a token is set: FAIL"
+    RC=1
+fi
 exit $RC

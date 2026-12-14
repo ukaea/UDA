@@ -98,6 +98,25 @@ void setLogMallocList(LOGMALLOCLIST* logmalloclist_in)
 extern SOCKETLIST socket_list;
 #endif
 
+// With a bearer token set, the client does not use its caches. A cache is keyed by request, not by identity, so data
+// one identity was allowed to read would be served from disk to the next process that asks, token or no token. The
+// property flags are left as the user set them (getters still report them); only the use of the caches is switched off.
+#ifndef FATCLIENT
+static bool clientCacheAllowed()
+{
+    const char* token = getenv("UDA_AUTH_TOKEN");
+    if (token == nullptr || token[0] == '\0') {
+        return true;
+    }
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        UDA_LOG(UDA_LOG_INFO, "client cache disabled because UDA_AUTH_TOKEN is set\n");
+    }
+    return false;
+}
+#endif
+
 void updateClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags, unsigned int private_flags)
 {
     // other structure elements are set when the structure is initialised
@@ -600,7 +619,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         static uda::cache::UdaCache* cache;
 
         int num_cached = 0;
-        for (int i = 0; i < request_block->num_requests; ++i) {
+        for (int i = 0; clientCacheAllowed() && i < request_block->num_requests; ++i) {
             auto request = &request_block->requests[i];
             DATA_BLOCK* data_block = &cached_data_block_list.data[i];
             int rc = check_file_cache(request, &data_block, g_log_malloc_list, g_user_defined_type_list,
@@ -1250,13 +1269,13 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                     continue;
                 }
 
-                if (client_flags->flags & CLIENTFLAG_FILECACHE) {
+                if ((client_flags->flags & CLIENTFLAG_FILECACHE) && clientCacheAllowed()) {
                     REQUEST_BLOCK item_request{1, &request_block->requests[i]};
                     udaFileCacheWrite(data_block, &item_request, g_log_malloc_list, g_user_defined_type_list,
                                       environment->protocol_version, &log_struct_list, *private_flags, malloc_source);
                 }
 #  ifndef NOLIBMEMCACHED
-                if (cache != nullptr && (client_flags->flags & CLIENTFLAG_CACHE)) {
+                if (cache != nullptr && (client_flags->flags & CLIENTFLAG_CACHE) && clientCacheAllowed()) {
                     cache_write(cache, &request_block->requests[i], data_block, g_log_malloc_list,
                                 g_user_defined_type_list, *environment, environment->protocol_version,
                                 client_flags->flags, &log_struct_list, *private_flags, malloc_source);
@@ -1327,7 +1346,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
             //------------------------------------------------------------------------------
             // Cache the data if the server has passed permission and the application (client) has enabled caching
-            if (client_flags->flags & CLIENTFLAG_FILECACHE) {
+            if ((client_flags->flags & CLIENTFLAG_FILECACHE) && clientCacheAllowed()) {
                 udaFileCacheWrite(data_block, request_block, g_log_malloc_list, g_user_defined_type_list, environment->protocol_version,
                                   &log_struct_list, *private_flags, malloc_source);
             }
@@ -1337,7 +1356,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             if (cache != nullptr && clientFlags & CLIENTFLAG_CACHE
                 && data_block.cachePermission == UDA_PLUGIN_OK_TO_CACHE) {
 #    else
-            if (cache != nullptr && client_flags->flags & CLIENTFLAG_CACHE) {
+            if (cache != nullptr && client_flags->flags & CLIENTFLAG_CACHE && clientCacheAllowed()) {
 #    endif
                 cache_write(cache, &request_block->requests[i], data_block, g_log_malloc_list, g_user_defined_type_list,
                             *environment, environment->protocol_version, client_flags->flags, &log_struct_list,
