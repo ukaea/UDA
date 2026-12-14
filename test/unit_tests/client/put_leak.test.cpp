@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <string>
 
+#include <client/udaGetAPI.h>
 #include <client/udaPutAPI.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaStructs.h>
@@ -33,8 +34,9 @@ static size_t heap_in_use()
 namespace {
 
 constexpr int puts = 100;
-// A leaked request block is about 33 kB; the heap is allowed a little unrelated growth (connection state, logs)
-constexpr size_t allowed_growth = 200 * 1024; // all puts together, against about 3 MB leaked
+// All the puts together: a leaked request block is about 50 kB each, 5 MB for 100; what a failing call keeps (an error
+// record) is a few kB each
+constexpr size_t allowed_growth = 1024 * 1024;
 
 struct Env {
     Env()
@@ -43,7 +45,8 @@ struct Env {
         setenv("UDA_PORT", "1", 1); // refused
         setenv("UDA_MAX_SOCKET_DELAY", "0", 1);
         setenv("UDA_MAX_SOCKET_ATTEMPTS", "1", 1);
-        setenv("UDA_LOG_LEVEL", "NONE", 1);
+        setenv("UDA_LOG_LEVEL", "ERROR", 1);
+        setenv("UDA_LOG", "/tmp/", 1);
     }
 } env;
 
@@ -87,11 +90,24 @@ TEST_CASE("idamPutListAPI does not leak its request block", "[put][client]")
 
 TEST_CASE("a put whose instruction cannot be built does not leak", "[put][client]")
 {
-    const std::string too_long(2000, 'x'); // longer than a signal may be
+    const std::string too_long(11000, 'x'); // longer than a signal may be (MAXMETA)
     auto bad = [&] {
         PUTDATA_BLOCK block;
         initIdamPutDataBlock(&block);
         return idamPutAPI(too_long.c_str(), &block);
     };
     CHECK(growth_over_puts(bad) < allowed_growth);
+}
+
+TEST_CASE("a get whose request cannot be built does not leak", "[get][client]")
+{
+    const std::string too_long(11000, 'x'); // longer than a signal may be (MAXMETA)
+    auto bad_get = [&] { return idamGetAPI(too_long.c_str(), ""); };
+    CHECK(growth_over_puts(bad_get) < allowed_growth);
+
+    const char* signals[2] = {"HELP::help()", too_long.c_str()}; // the second fails after the first was built
+    const char* sources[2] = {"", ""};
+    int handles[2];
+    auto bad_batch = [&] { return idamGetBatchAPI(signals, sources, 2, handles); };
+    CHECK(growth_over_puts(bad_batch) < allowed_growth);
 }

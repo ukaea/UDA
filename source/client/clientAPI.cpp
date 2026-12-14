@@ -60,6 +60,7 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
@@ -128,6 +129,7 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
