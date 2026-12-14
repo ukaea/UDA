@@ -26,13 +26,10 @@ BARE = "TESTPLUGIN::unknown_batch_function()"
 
 
 @pytest.fixture(scope="module")
-def client():
-    host = os.environ.get("PYUDA_TEST_SERVER")
-    port = os.environ.get("PYUDA_TEST_PORT")
-    if not host or not port:
-        pytest.skip("set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server")
+def client(live_server):
+    host, port = live_server
     pyuda.Client.server = host
-    pyuda.Client.port = int(port)
+    pyuda.Client.port = port
     return pyuda.Client()
 
 
@@ -160,17 +157,14 @@ out = {}
 '''
 
 
-def _run(scenario, timeout=60):
-    host = os.environ.get("PYUDA_TEST_SERVER")
-    port = os.environ.get("PYUDA_TEST_PORT")
-    if not host or not port:
-        pytest.skip("set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server")
+def _run(scenario, timeout=60):  # the calling test needs the live_server fixture
     proc = subprocess.run([sys.executable, "-c", _PRELUDE + textwrap.dedent(scenario)],
                           capture_output=True, text=True, timeout=timeout)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+@pytest.mark.usefixtures("live_server")
 @pytest.mark.skipif(os.name == "nt", reason="uses a per-connection server")
 @pytest.mark.parametrize("errors", ["raise", "collect"])
 def test_cancel_mid_batch_fails_the_whole_call(errors):

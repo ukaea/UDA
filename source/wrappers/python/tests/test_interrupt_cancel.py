@@ -55,11 +55,7 @@ def report():
 '''
 
 
-def _run(scenario, timeout=60, **env):
-    host = os.environ.get('PYUDA_TEST_SERVER')
-    port = os.environ.get('PYUDA_TEST_PORT')
-    if not host or not port:
-        pytest.skip('set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server')
+def _run(scenario, timeout=60, **env):  # the calling test needs the live_server fixture
     child_env = dict(os.environ, **env)
     proc = subprocess.run([sys.executable, '-c', _PRELUDE + textwrap.dedent(scenario)],
                           capture_output=True, text=True, timeout=timeout, env=child_env)
@@ -97,6 +93,7 @@ def test_environment_invalid_value_warns_and_uses_default():
     assert 'PYUDA_INTERRUPT_CANCEL' in proc.stderr
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_main_thread_default_handler_interrupts_promptly():
     out = _run('''
@@ -117,6 +114,7 @@ def test_main_thread_default_handler_interrupts_promptly():
     assert out['next'] == 'value=10'
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 @pytest.mark.parametrize('cancellable', [False, True])
 def test_worker_thread_request_is_not_aborted(cancellable):
@@ -142,6 +140,7 @@ def test_worker_thread_request_is_not_aborted(cancellable):
     assert out['elapsed'] >= 2.5
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_worker_thread_request_is_aborted_when_opted_in():
     out = _run('''
@@ -165,6 +164,7 @@ def test_worker_thread_request_is_aborted_when_opted_in():
     assert out['elapsed'] < 10
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_custom_handler_lets_the_request_complete():
     # An application's own SIGINT handler (e.g. "stop after this request") keeps
@@ -182,6 +182,7 @@ def test_custom_handler_lets_the_request_complete():
     assert out['handler_calls'] == 1
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_custom_handler_request_is_aborted_when_opted_in():
     out = _run('''
@@ -198,6 +199,7 @@ def test_custom_handler_request_is_aborted_when_opted_in():
     assert out['handler_calls'] == 1
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_ignored_sigint_leaves_request_alone():
     out = _run('''
@@ -212,6 +214,7 @@ def test_ignored_sigint_leaves_request_alone():
     assert out['still_ignored']
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 @pytest.mark.parametrize('mode', [None, '0', 'off'])
 def test_disabled_waits_for_the_request(mode):
@@ -231,6 +234,7 @@ def test_disabled_waits_for_the_request(mode):
     assert out['elapsed'] >= 2.5
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_cancel_in_forked_child_does_not_touch_parent_session():
     # The child inherits the parent's connection: cancel() there must not abort
@@ -250,6 +254,7 @@ def test_cancel_in_forked_child_does_not_touch_parent_session():
     assert out['after'] == 'value=10'
 
 
+@pytest.mark.usefixtures('live_server')
 @_POSIX
 def test_fork_during_request_cannot_abort_parent_session():
     # The worker's request installs the C SIGINT handler (interruptible=True) and is

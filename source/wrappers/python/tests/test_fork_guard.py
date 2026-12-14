@@ -217,12 +217,9 @@ def _run_scenario(scenario, *args, env=None):
 
 
 @pytest.fixture
-def live_server_env():
-    host = os.environ.get('PYUDA_TEST_SERVER')
-    port = os.environ.get('PYUDA_TEST_PORT')
-    if not (host and port):
-        pytest.skip('set PYUDA_TEST_SERVER and PYUDA_TEST_PORT to a running UDA server')
-    return dict(os.environ, UDA_HOST=host, UDA_PORT=port)
+def live_server_env(live_server):
+    host, port = live_server
+    return dict(os.environ, UDA_HOST=host, UDA_PORT=str(port))
 
 
 @_REQUIRES_FORK

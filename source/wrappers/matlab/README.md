@@ -157,7 +157,7 @@ wrapper paths configured.
 
 | Suite | Needs | Run in CI |
 | --- | --- | --- |
-| `test_python_adapter.py`, `test_portable_fixtures.py` | installed `pyuda` and NumPy | `cmake.yml` (Ubuntu) |
+| `test_portable_fixtures.py` | installed `pyuda` and NumPy | `cmake.yml` (Ubuntu) |
 | `test_core.m` | MATLAB and the Python environment above; no server | `test_core` job of the toolbox workflow |
 | `test_local_server.m` | MATLAB and a UDA server with HELP and TESTPLUGIN | no |
 | `test_mast_server.m` | MATLAB and a MAST server; site-specific | no |

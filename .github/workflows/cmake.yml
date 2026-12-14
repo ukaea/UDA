@@ -373,6 +373,20 @@ jobs:
           UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest &&
           uda_cli --help && uda_cli --request "help::help()"
 
+      # The pyuda pytest suites (batch policies, interrupt/cancel, fork guard, capnp trees, client properties). The
+      # live ones need the server above, which systemd starts per connection (the cancel tests need that), so they
+      # run here and not with the unit tests. Without PYUDA_TEST_SERVER the live tests skip, so the variables matter.
+      - name: Run pyuda tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
+        timeout-minutes: 15
+        env:
+          # With a capnp server a capnp failure must fail the capnp tree tests, not skip them
+          PYUDA_TEST_REQUIRE_CAPNP: ${{ matrix.capnp }}
+        run: >
+          source ${{github.workspace}}/venv/bin/activate &&
+          pip3 install "pytest>=8,<9" &&
+          PYUDA_TEST_SERVER=localhost PYUDA_TEST_PORT=56565 python3 -m pytest source/wrappers/python/tests
+
       # A library that writes to stdout while it loads, loaded at first use by a server that has the client's socket as
       # its stdout (inetd style, via inetd_shim.py): the output must be captured. The systemd server below cannot show
       # this, as udaserver.sh sends its stdout to a log file.

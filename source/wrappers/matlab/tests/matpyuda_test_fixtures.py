@@ -102,11 +102,28 @@ class TextResult(Result):
 
 
 def fake_get_data_batch(signals, sources, collect=None, cancellable=False):
-    """Stand-in for the native batch call; pyuda's own get_batch does the rest."""
+    """Stand-in for the native batch call; pyuda's own get_batch does the rest.
+
+    The signature is spelled out, not **kwargs, and test_portable_fixtures compares it with the real
+    cpyuda.get_data_batch (mock's autospec cannot introspect a Cython function), so a change to the real call
+    fails loudly instead of being swallowed here.
+    """
     return [
         Result(np.int64(10)) if signal == "scalar" else TextResult(f"{signal}|{source}")
         for signal, source in zip(signals, sources)
     ]
+
+
+def batch_returning(results):
+    """A fake of the native batch call, with the real signature, that returns `results` and records its calls."""
+    calls = []
+
+    def fake(signals, sources, collect=None, cancellable=False):
+        calls.append((signals, sources, collect, cancellable))
+        return results
+
+    fake.calls = calls
+    return fake
 
 
 class BatchClient(Client):
