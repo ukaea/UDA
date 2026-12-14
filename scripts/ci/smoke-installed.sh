@@ -182,7 +182,7 @@ if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manif
     done
     # Opt-in with install_plugin, on a copy of the installed configuration
     install_plugin_script=$(grep '/bin/install_plugin$' "$build_dir/install_manifest.txt" | sed -n '1p')
-    if [[ $found_test_plugin == 1 && -n "$install_plugin_script" ]]; then
+    if [[ $found_test_plugin == 1 && -n "$install_plugin_script" ]] && command -v python3 >/dev/null; then
       cp "$conf_dir"/udaPlugins*.conf "$work/"
       python3 "$install_plugin_script" --config-dir "$work" install TESTPLUGIN
       grep -q '^TESTPLUGIN,' "$work/udaPlugins.conf" || { echo "error: install_plugin did not register TESTPLUGIN" >&2; exit 1; }
