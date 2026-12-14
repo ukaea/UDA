@@ -74,10 +74,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A malformed dimension model fails the request with error 44 or 45 instead of returning bad data.
 - `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
   is kept.
-- Subsets: `[0:10:3]` returns four points; rank-2 subsets along dimension 0 return correct values; value
-  bounds are compared in double precision, and `!=` and `!~=` are no longer swapped; a zero stride or an
-  out-of-range start is an error; an out-of-range end is clamped; a malformed subset fails the request.
-  Value subsets in signal-database XML now apply where they used to fail.
+- Subsets: `[0:10:3]` returns four values with a four-point dimension (2.9.3 gave a three-point
+  dimension); rank-2 subsets along dimension 0 return correct values; value subsets are applied (every
+  one failed with "No Data" in 2.9.3), compared in double precision, with `!=` dropping exact matches and
+  `!~=` the nearest value; a zero stride or an out-of-range start is an error; an out-of-range end is
+  clamped; a malformed subset fails the request. Value subsets in signal-database XML now apply where they
+  used to fail.
 - `UDA_DOWNLOADABLE_PATHS` matches whole path components: `/data` no longer allows `/data2`.
 
 **pyuda.**
