@@ -361,7 +361,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                 err = udaGetData(&depth, request, client_block, &data_block, &data_source, &signal_rec,
                                  &signal_desc, &actions_desc, &actions_sig, pluginlist, logmalloclist,
                                  userdefinedtypelist, socket_list, protocolVersion,
-                                 uda::authentication::no_claims()); // a protocol <= 6 client cannot carry a token
+                                 nullptr); // a protocol <= 6 client cannot carry a token, so no claims
             }
 
             UDA_LOG(UDA_LOG_DEBUG,

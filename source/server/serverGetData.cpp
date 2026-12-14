@@ -35,13 +35,13 @@ static int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_blo
 static int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block, DATA_BLOCK* data_block,
                      DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                      const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
-                     USERDEFINEDTYPELIST* userdefinedtypelist, const uda::authentication::PayloadType& auth_payload);
+                     USERDEFINEDTYPELIST* userdefinedtypelist, const AUTH_PAYLOAD* auth_payload);
 
 int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block,
                DATA_BLOCK* data_block, DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                ACTIONS* actions_desc, ACTIONS* actions_sig, const PLUGINLIST* pluginlist,
                LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist, SOCKETLIST* socket_list,
-               int protocolVersion, const uda::authentication::PayloadType& auth_payload)
+               int protocolVersion, const AUTH_PAYLOAD* auth_payload)
 {
     int isDerived = 0, compId = -1, serverside = 0;
 
@@ -916,7 +916,7 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
 int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
               DATA_BLOCK* data_block, DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
               const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
-              USERDEFINEDTYPELIST* userdefinedtypelist, const uda::authentication::PayloadType& auth_payload)
+              USERDEFINEDTYPELIST* userdefinedtypelist, const AUTH_PAYLOAD* auth_payload)
 {
     // If err = 0 then standard signal data read
     // If err > 0 then an error occured
@@ -1096,8 +1096,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
         idam_plugin_interface.pluginList = pluginlist;
         idam_plugin_interface.userdefinedtypelist = userdefinedtypelist;
         idam_plugin_interface.logmalloclist = logmalloclist;
-        const AUTH_PAYLOAD auth_payload_struct{ .auth_payload = &auth_payload };
-        idam_plugin_interface.auth_payload = &auth_payload_struct;
+        idam_plugin_interface.auth_payload = auth_payload;
 
         int plugin_id;
 
