@@ -14,6 +14,8 @@
 #include <plugins/pluginAbiCheck.h>
 #include <plugins/udaPlugin.h>
 
+#include "oldAbiHint.h"
+
 
 namespace {
 
@@ -70,6 +72,11 @@ int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, 
             const char* errmsg = dlerror();
             UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library,
                          errmsg != nullptr ? errmsg : "unknown dlopen error");
+            if (uda_names_pre_2_10_library(errmsg, full_path.c_str())) {
+                UDA_DIAG_LOG(diag, UDA_LOG_ERROR,
+                             "%s needs a UDA library of an older ABI (libuda_*.so.2 or .2.dylib): it was built "
+                             "against an older UDA; rebuild it against this one\n", library);
+            }
             if (report_errors) {
                 // dlerror() text can name server paths and dependency libraries: it is logged, not sent to clients
                 udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, location, 999,

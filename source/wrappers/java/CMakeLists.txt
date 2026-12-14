@@ -50,4 +50,4 @@ endif()
 install_jar( ${JAR_NAME} ${UDA_INSTALL_JAVA_DIR} )
 
 set_target_properties( ${LIB_NAME} PROPERTIES C_STANDARD 99 )
-uda_install_library( ${LIB_NAME} ${LIB_NAME} RUNTIME_COMPONENT java )
+uda_install_library( ${LIB_NAME} ${LIB_NAME} RUNTIME_COMPONENT java NOT_ABI )

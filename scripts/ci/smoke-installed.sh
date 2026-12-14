@@ -98,6 +98,14 @@ run_build_and_test() {
   fi
 }
 
+# Consumers are built as they would be on a compiler whose default is C++14 (GCC 8 on Rocky 8), with no standard of
+# their own: the C++ wrapper must bring C++17 with it through its CMake targets, and pkg-config consumers add the
+# -std the module documents (cxx_std), since its Cflags name none.
+cxx14_args=()
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  cxx14_args=(-DCMAKE_CXX_FLAGS=-std=gnu++14)
+fi
+
 # Fail early, and say what is installed, if the core package is not where it was expected.
 if ! find "$core_prefix" -name UDAConfig.cmake 2>/dev/null | grep -q .; then
   echo "error: no UDAConfig.cmake under $core_prefix; installed tree:" >&2
@@ -114,7 +122,7 @@ cmake --install "$work/cpp-wrapper" --config "$config"
 
 # Each installed target is consumed by its own executable.
 cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer" \
-  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" ${cmake_args[@]+"${cmake_args[@]}"}
+  -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
 run_build_and_test "$work/consumer"
 
 shared_only_args=(
@@ -126,8 +134,16 @@ shared_only_args=(
 )
 cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer-shared" \
   -DCMAKE_BUILD_TYPE="$config" "-DCMAKE_PREFIX_PATH=$cpp_prefix;$core_prefix" \
-  -DUDA_TEST_SHARED_ONLY=ON ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
+  -DUDA_TEST_SHARED_ONLY=ON ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
 run_build_and_test "$work/consumer-shared"
+
+# Since 2.10 the ABI version is part of the shared libraries' names (libuda_X.so.2.10): an old-style .so.2 name must not
+# be installed, or an application built against 2.9 would load it and run against the new structure layout.
+if find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \) | grep -q .; then
+  echo "error: libraries with the pre-2.10 ABI name are installed under $core_prefix:" >&2
+  find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \) >&2
+  exit 1
+fi
 
 # Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
 # against it. A library whose install rule has no component lands in the default one and is lost here.
@@ -135,8 +151,8 @@ component_has() {
   local component=$1 library=$2 prefix="$work/component-$1"
   [[ -d "$prefix" ]] || cmake --install "$build_dir" --config "$config" --component "$component" --prefix "$prefix" >/dev/null
   # The versioned file is required, so a component holding only the unversioned symlink fails:
-  # libuda_X.so.2, libuda_X.2.dylib or (lib)uda_X.dll
-  if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|\.dll)$"; then
+  # libuda_X.so.<abi>.<n>, libuda_X.<abi>.dylib or (lib)uda_X-<abi>.dll (<abi> is the SOVERSION, 2.10 for 2.10)
+  if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|(-[0-9]+(\.[0-9]+)*)?\.dll)$"; then
     echo "error: component $component installs no shared uda_$library; it installs:" >&2
     find "$prefix" -type f -o -type l >&2 || true
     exit 1
@@ -155,7 +171,7 @@ fi
 # A shared libuda_plugins in the package means the plugin SDK must be installed with it. Client-only and static
 # builds install neither, so there is nothing to check for them.
 sdk_file=$(find "$core_prefix" -name UDAPluginTargets.cmake -print -quit)
-if find "$core_prefix" \( -name 'libuda_plugins.so*' -o -name 'libuda_plugins*.dylib' -o -name '*uda_plugins.dll' \) | grep -q .; then
+if find "$core_prefix" \( -name 'libuda_plugins.so*' -o -name 'libuda_plugins*.dylib' -o -name '*uda_plugins*.dll' \) | grep -q .; then
   if [[ -z "$sdk_file" ]]; then
     echo "error: shared libuda_plugins is installed under $core_prefix but UDAPluginTargets.cmake is not" >&2
     exit 1
@@ -217,6 +233,24 @@ for linkage in shared shared-only static; do
   fi
   PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" \
     cmake -G "$generator" -S "$root/test/pkgconfig" -B "$work/pkgconfig-$linkage" \
-      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cmake_args[@]+"${cmake_args[@]}"}
+      -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
   run_build_and_test "$work/pkgconfig-$linkage"
 done
+
+# A consumer that asks for C++14 explicitly must be told why it fails, not left with an error from deep in a header.
+# (The module names no -std; a stray one is dropped so that the explicit one decides.)
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  pc_path=$(pkgconfig_dir "$core_prefix")
+  cxx14_flags=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" pkg-config --cflags uda-cpp | sed -E 's/(^| )-std=[^ ]*//g')
+  printf '#include <UDA.hpp>\nint main() { return 0; }\n' >"$work/cxx14.cpp"
+  # shellcheck disable=SC2086
+  if "${CXX:-c++}" -std=c++14 $cxx14_flags -fsyntax-only "$work/cxx14.cpp" 2>"$work/cxx14.err"; then
+    echo "error: the C++ wrapper headers compiled with -std=c++14" >&2
+    exit 1
+  fi
+  if ! grep -q 'requires C++17' "$work/cxx14.err"; then
+    echo "error: a -std=c++14 consumer did not get the C++17 requirement message:" >&2
+    cat "$work/cxx14.err" >&2
+    exit 1
+  fi
+fi

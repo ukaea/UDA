@@ -1,5 +1,29 @@
 include( GNUInstallDirs )
 
+# The ABI version of every shared UDA library that exposes the public client/server structures (CLIENT_BLOCK,
+# DATA_BLOCK and what embeds them): the SOVERSION on Linux and macOS, the DLL name suffix on Windows.
+#
+# Convention: it is the product version in which the ABI last changed. Bump it only when the ABI changes, to the
+# product version that changed it, and never because the product version moved. It is a literal on purpose: it must
+# not be derived from PROJECT_VERSION. The libraries' VERSION stays the product version.
+#
+# 2.10: CLIENT_BLOCK gained authenticationBlock, which moves every DATA_BLOCK field after client_block, so a binary
+# built against 2.9 (SOVERSION 2) must be refused by the loader rather than run against the new layout.
+set( UDA_SOVERSION "2.10" )
+
+# The VERSION of a shared library: the product version, but never below the ABI version. A development build between
+# releases (2.9.3.post95) has a product version below the SOVERSION, and on macOS a library whose current version
+# (2.9.3) is below its compatibility version (2.10.0) is malformed: the dependents record "2.10.0 or later" and an
+# older dyld refuses them. This also makes the Linux file libuda_client.so.2.10.0, as for the 2.10.0 release itself.
+function( uda_library_version OUTVAR PRODUCT_VERSION )
+  set( _abi "${UDA_SOVERSION}.0" )
+  if( PRODUCT_VERSION VERSION_LESS _abi )
+    set( ${OUTVAR} "${_abi}" PARENT_SCOPE )
+  else()
+    set( ${OUTVAR} "${PRODUCT_VERSION}" PARENT_SCOPE )
+  endif()
+endfunction()
+
 # Windows library naming. A static archive and the import library of a shared library would both be
 # named *.lib, so static archives carry a _static suffix there. Unix archives keep their names
 # (libuda_client.a), which pkg-config and existing link lines rely on.

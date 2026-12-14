@@ -68,12 +68,19 @@ installs into the UDA prefix should therefore set `CMAKE_INSTALL_PREFIX` to that
 ## Library names
 
 On Unix, static archives and shared libraries have the usual names: `libuda_client.a` and
-`libuda_client.so` (or `.dylib`).
+`libuda_client.so` (or `.dylib`). The shared libraries carry an ABI version, `UDA_SOVERSION`
+(`cmake/UDAInstallDirs.cmake`): the SONAME is `libuda_client.so.2.10` (macOS `libuda_client.2.10.dylib`,
+compatibility version 2.10.0), the product version in which the ABI last changed. It changes only when the
+ABI does, so applications built against an older ABI are refused by the loader instead of misbehaving.
 
 On Windows a static archive and the import library of a shared library would both be
 `*.lib`, so static archives carry a `_static` suffix (`uda_client_static.lib`). The shared
 import library is `uda_client.lib` (MSVC) or `libuda_client.a` (MinGW). The DLLs are installed
-to `bin/`, next to the executables that load them.
+to `bin/`, next to the executables that load them; their names carry the ABI version
+(`uda_client-2.10.dll` with MSVC, `libuda_client-2.10.dll` with MinGW, the only Windows toolchain in UDA's CI), which the
+import library records, so a binary built for another ABI does not find the DLL. Link by the import library's name as
+before. The dotted name defeats `LoadLibrary`'s automatic `.dll` suffix: a program that loads the library itself must
+pass the full file name, `LoadLibrary("uda_client-2.10.dll")`, not `"uda_client-2.10"`.
 
 ## Export macros
 

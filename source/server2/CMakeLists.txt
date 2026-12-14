@@ -193,17 +193,19 @@ install(
 )
 
 if( BUILD_SHARED_LIBS )
+  uda_library_version( _server2_version ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH} )
   set_target_properties( server2-shared
       PROPERTIES
         OUTPUT_NAME ${PROJECT_NAME}_server2
-        VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
+        VERSION ${_server2_version}
+        SOVERSION ${UDA_SOVERSION}
   )
   if( WIN32 )
     set_target_properties( server2-shared
       PROPERTIES
         COMPILE_FLAGS -DLIBRARY_EXPORTS
         IMPORT_SUFFIX ${IMPLIB_SUFFIX}
+        RUNTIME_OUTPUT_NAME ${PROJECT_NAME}_server2-${UDA_SOVERSION}   # the ABI version in the DLL name, see UDALibrary.cmake
     )
   endif()
 
