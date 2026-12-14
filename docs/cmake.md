@@ -45,10 +45,10 @@ The C++ wrapper package requires the same UDA version as the core package.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins` (`UDA_INSTALL_PKGCONFIG`, on by default).
-The `-shared` variants, such as `uda-client-shared`, work without the private
-dependency metadata needed by archives. For a static consumer, stage the
-development component alone and query the original module name with
-`pkg-config --static`.
+The plain modules list the link flags of the archives' dependencies (OpenSSL, fmt, libxml2) in `Libs.private`, which
+`pkg-config --static` adds; they name no private requirement, so no consumer needs the `.pc` files or headers of those
+libraries. The `-shared` variants, such as `uda-client-shared`, carry no private flags. For a static consumer, stage the
+development component alone and query the original module name with `pkg-config --static`.
 
 `test/consumer`, `test/pkgconfig` and `test/plugin_consumer` check these interfaces.
 `scripts/ci/smoke-installed.sh` runs them against an installed package.

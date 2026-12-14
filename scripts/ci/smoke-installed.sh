@@ -158,6 +158,27 @@ if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
   fi
 fi
 
+# No installed header may include nlohmann/json: a consumer of the installed headers has no reason to have it. (The claims
+# reach a plugin through the opaque AUTH_PAYLOAD; authentication/claims.h is not installed.) And the host header
+# server/pluginInterface.h is C: it must compile as C.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manifest.txt" ]]; then
+  nlohmann_headers=$(grep -E '\.(h|hpp)$' "$build_dir/install_manifest.txt" | xargs grep -l 'nlohmann' 2>/dev/null || true)
+  if [[ -n "$nlohmann_headers" ]]; then
+    echo "error: installed headers include or name nlohmann/json:" >&2
+    echo "$nlohmann_headers" >&2
+    exit 1
+  fi
+  plugin_interface_h=$(grep '/server/pluginInterface\.h$' "$build_dir/install_manifest.txt" | sed -n '1p')
+  if [[ -n "$plugin_interface_h" ]]; then
+    include_dir=$(dirname "$(dirname "$plugin_interface_h")")
+    tirpc_flags=$(pkg-config --cflags libtirpc 2>/dev/null || true)
+    printf '#include <server/pluginInterface.h>\nint main(void) { (void)udaInvokePlugin; return 0; }\n' > "$work/pi.c"
+    # shellcheck disable=SC2086
+    ${CC:-cc} -std=c99 -Wall -Werror -fsyntax-only "-I$include_dir" $tirpc_flags "$work/pi.c" \
+      || { echo "error: the installed server/pluginInterface.h does not compile as C" >&2; exit 1; }
+  fi
+fi
+
 # The test plugins (TESTPLUGIN, TEMPLATEPLUGIN, LEGACYTEST) are installed but not registered by default: udaPlugins.conf
 # must not name them, udaPlugins.test.conf (the opt-in) must, and "install_plugin install" must be able to add one.
 if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manifest.txt" ]]; then

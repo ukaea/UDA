@@ -110,8 +110,8 @@ The paths are those of a package built with the `SYSTEM` layout and prefix `/usr
 - **Upgrading a kept `udaPlugins.conf`.** A `udaPlugins.conf` you edited is kept on upgrade (the new one is written as
   `udaPlugins.conf.rpmnew`, or offered as `.dpkg-dist`), and it keeps its old lines. Merge the new file in: the test
   plugins are no longer registered by default (remove their entries), and the registration of other bundled plugins
-  changed. Column 5 is the plugin interface version: `HELP`, `BYTES` and `UDA` are now version 2, and a line left at the old
-  version registers the plugin as a version 1 plugin.
+  changed. The sixth field (index 5, the interface version) of `HELP`, `BYTES` and `UDA` is now 2, and a line left at the old
+  value registers the plugin as a version 1 plugin.
 
 ### Supported distributions
 
