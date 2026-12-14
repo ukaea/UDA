@@ -121,25 +121,37 @@ inline bool session_abort_enabled(const WarnFn& warn = {}) {
 
 // UDA_PLUGIN_FAIL_ON_LOAD: a plugin that cannot be loaded is an error for the request that needs it. Off when unset,
 // empty or false (0, false, no, off); on when true, and on for any other text, with a warning: a strictness switch
-// fails strict. It is read once per process (a server loads many plugin libraries), so an invalid value warns once.
-// reset_plugin_fail_on_load() makes the next call read it again (for tests).
+// fails strict. It is read once per process (a server loads many plugin libraries). An invalid value warns once, at the
+// first call that has a sink, whichever call read it first. reset_plugin_fail_on_load() makes the next call read it
+// again (for tests).
 namespace detail {
+struct FailOnLoad {
+    bool read = false;
+    bool value = false;
+    std::string invalid_message;    // set when the text was invalid, until a sink has been given it
+};
 inline std::mutex& fail_on_load_mutex() { static std::mutex mutex; return mutex; }
-inline std::optional<bool>& fail_on_load_cache() { static std::optional<bool> cached; return cached; }
+inline FailOnLoad& fail_on_load_state() { static FailOnLoad state; return state; }
 }
 
 inline bool plugin_fail_on_load(const WarnFn& warn = {}) {
     std::lock_guard<std::mutex> lock(detail::fail_on_load_mutex());
-    auto& cached = detail::fail_on_load_cache();
-    if (!cached) {
-        cached = env_bool("UDA_PLUGIN_FAIL_ON_LOAD", false, true, warn);
+    auto& state = detail::fail_on_load_state();
+    if (!state.read) {
+        state.value = env_bool("UDA_PLUGIN_FAIL_ON_LOAD", false, true,
+                               [&state](const std::string& message) { state.invalid_message = message; });
+        state.read = true;
     }
-    return *cached;
+    if (warn && !state.invalid_message.empty()) {
+        warn(state.invalid_message);
+        state.invalid_message.clear();
+    }
+    return state.value;
 }
 
 inline void reset_plugin_fail_on_load() {
     std::lock_guard<std::mutex> lock(detail::fail_on_load_mutex());
-    detail::fail_on_load_cache().reset();
+    detail::fail_on_load_state() = {};
 }
 
 } // namespace

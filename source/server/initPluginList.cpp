@@ -52,7 +52,8 @@ static bool lazy_load_enabled()
     const bool lazy = uda::common::env_config::env_bool(
         "UDA_PLUGIN_LAZY_LOAD", false, false,
         [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
-    if (lazy && uda::common::env_config::plugin_fail_on_load()) {
+    if (lazy && uda::common::env_config::plugin_fail_on_load(
+                    [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); })) {
         UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
                               "that cannot be loaded is reported when it is first used\n");
     }

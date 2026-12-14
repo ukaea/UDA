@@ -281,3 +281,21 @@ SCENARIO( "UDA_SERVER_SESSION_ABORT: on when unset, a boolean when valid, off wi
         REQUIRE( warnings[0].find("using off") != std::string::npos );
     }
 }
+
+SCENARIO( "UDA_PLUGIN_FAIL_ON_LOAD warns at the first call with a sink, even if a call without one read it first", "[uda-env]" )
+{
+    const char* name = "UDA_PLUGIN_FAIL_ON_LOAD";
+    EnvFixture env(name, "perhaps");
+    uda_env::reset_plugin_fail_on_load();
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( uda_env::plugin_fail_on_load() );          // e.g. the lazy-load check, which has no sink
+    REQUIRE( warnings.empty() );
+    REQUIRE( uda_env::plugin_fail_on_load(warn) );      // a later caller with a sink gets the warning
+    REQUIRE( warnings.size() == 1 );
+    REQUIRE( warnings[0].find("perhaps") != std::string::npos );
+    REQUIRE( uda_env::plugin_fail_on_load(warn) );
+    REQUIRE( warnings.size() == 1 );
+    uda_env::reset_plugin_fail_on_load();
+}
