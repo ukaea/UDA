@@ -24,12 +24,18 @@ if( TARGET testplugin_plugin )
   # Needs the per-connection server set up by test/cancel/run_cancel_tests.sh: only SessionCancel_* runs it.
   set_tests_properties( plugin_test_cancel PROPERTIES DISABLED TRUE )
 
+  BUILD_TEST( plugin_test_token token_testplugin.cpp )
+  # Needs the TLS server and UDA_AUTH_TOKEN set up by test/auth/run_token_discard_test.sh: only AuthTokenNotKept runs it.
+  set_tests_properties( plugin_test_token PROPERTIES DISABLED TRUE )
+
   # Server-side session abort: runs the server per connection (inetd style) and checks exit statuses.
   find_package( Python3 COMPONENTS Interpreter )
   if( NOT WIN32 AND Python3_FOUND AND TARGET server-exe )
     add_test( NAME SessionCancel_plain COMMAND ${CMAKE_SOURCE_DIR}/test/cancel/run_cancel_tests.sh ${CMAKE_BINARY_DIR} )
     set_tests_properties( SessionCancel_plain PROPERTIES TIMEOUT 400 )
     if( ENABLE_TLS )
+      add_test( NAME AuthTokenNotKept COMMAND ${CMAKE_SOURCE_DIR}/test/auth/run_token_discard_test.sh ${CMAKE_BINARY_DIR} )
+      set_tests_properties( AuthTokenNotKept PROPERTIES TIMEOUT 120 )
       add_test( NAME SessionCancel_tls COMMAND ${CMAKE_SOURCE_DIR}/test/cancel/run_cancel_tests.sh ${CMAKE_BINARY_DIR} --tls )
       set_tests_properties( SessionCancel_tls PROPERTIES TIMEOUT 400 )
     endif()

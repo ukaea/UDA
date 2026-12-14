@@ -169,6 +169,7 @@ static int do_call_legacy_log(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_subset_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_authtoken(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 #ifdef CAPNP_ENABLED
 static int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -390,6 +391,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_call_plugin_test_stride(plugin_interface);
     } else if (STR_IEQUALS(request->function, "emptytest")) {
         err = do_emptytest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "authtoken")) {
+        err = do_authtoken(plugin_interface);
 #ifdef TESTUDT
                 } else if (STR_IEQUALS(request_block->function, "test40")) {
                     err = do_testudt(plugin_interface);
@@ -4171,6 +4174,24 @@ int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
+    return 0;
+}
+
+// The length of the bearer token the plugin can read from the client block, 0 if it finds none: a server without
+// authentication must not hand the client's token to plugins
+int do_authtoken(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const AUTHENTICATION_BLOCK& auth = plugin_interface->client_block->authenticationBlock;
+
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+
+    auto p = (int*)malloc(sizeof(int));
+    *p = (auth.payload != nullptr) ? (int)auth.payload_length : 0;
+    data_block->data = (char*)p;
+    data_block->data_n = 1;
+    data_block->data_type = UDA_TYPE_INT;
+
     return 0;
 }
 

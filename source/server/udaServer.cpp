@@ -1541,14 +1541,6 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                          "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
             }
         }
-        // Free the XDR-decoded payload regardless of auth outcome. From here the token has
-        // served its purpose: the session runs on the claims just verified, and later
-        // copies arriving with each request are dropped without being decoded at all.
-        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_BEARER) {
-            free(client_block->authenticationBlock.payload);
-            client_block->authenticationBlock.payload = nullptr;
-        }
-        udaDiscardAuthenticationPayload(true);
     }
 #else
     // Built without OIDC support: if the operator asked for token authentication, refuse
@@ -1566,6 +1558,16 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         concatUdaError(&server_block->idamerrorstack);
     }
 #endif
+
+    // Whether or not this server authenticates, the handshake is the only place that reads the client's bearer token:
+    // with authentication on, the session runs on the claims just verified; with it off, there is nothing to verify
+    // it against. Free what was decoded and drop the copy each later request carries without decoding it, so the
+    // token never reaches the client block that plugins read (a plugin on a server without authentication could
+    // otherwise log or forward a replayable credential).
+    free(client_block->authenticationBlock.payload);
+    client_block->authenticationBlock.payload = nullptr;
+    client_block->authenticationBlock.payload_length = 0;
+    udaDiscardAuthenticationPayload(true);
 
     // Send the server block (with any auth errors included so the client knows why)
 
