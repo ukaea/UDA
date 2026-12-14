@@ -14,34 +14,7 @@
 #include <plugins/pluginAbiCheck.h>
 #include <plugins/udaPlugin.h>
 
-namespace {
-
-// A dlopen() failure that names one of UDA's own libraries by its pre-2.10 SONAME (libuda_client.so.2, or
-// libuda_client.2.dylib on macOS) means the plugin was built against an older UDA: since 2.10 the ABI version is part
-// of the name (libuda_client.so.2.10), and the old name is no longer installed.
-bool names_pre_2_10_uda_library(const char* errmsg)
-{
-    if (errmsg == nullptr) {
-        return false;
-    }
-    const std::string msg = errmsg;
-    for (const char* lib : {"libuda_", "libfatuda_"}) {
-        for (auto pos = msg.find(lib); pos != std::string::npos; pos = msg.find(lib, pos + 1)) {
-            const auto end = msg.find_first_of(": \n", pos);
-            const std::string name = msg.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-            const auto so = name.find(".so.2");
-            if (so != std::string::npos && (name.size() == so + 5 || name[so + 5] != '.')) {
-                return true;
-            }
-            if (name.size() > 8 && name.compare(name.size() - 8, 8, ".2.dylib") == 0) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-} // namespace
+#include "oldAbiHint.h"
 
 
 namespace {
@@ -102,7 +75,7 @@ int udaLoadPluginSymbol(void** handle, const char* library, const char* symbol, 
             const char* errmsg = dlerror();
             UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library,
                          errmsg != nullptr ? errmsg : "unknown dlopen error");
-            if (names_pre_2_10_uda_library(errmsg)) {
+            if (uda_names_pre_2_10_library(errmsg, full_path.c_str())) {
                 UDA_DIAG_LOG(diag, UDA_LOG_ERROR,
                              "%s needs a UDA library of an older ABI (libuda_*.so.2 or .2.dylib): it was built "
                              "against an older UDA; rebuild it against this one\n", library);

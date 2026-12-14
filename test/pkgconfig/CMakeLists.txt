@@ -108,12 +108,7 @@ endif()
 
 # A consumer that is itself C++20 and takes its flags from pkg_check_modules() (CMake's own pkg-config interface): the
 # uda-cpp module must not set -std, or it would pull the consumer back to C++17.
-try_compile( _CXX20_REPORTED ${CMAKE_BINARY_DIR}/cxx20_probe SOURCES ${CMAKE_CURRENT_LIST_DIR}/cxx20_probe.cpp
-  CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF )
-if( NOT _CXX20_REPORTED )
-  message( STATUS "pc_uda_cpp_cxx20 skipped: this compiler does not report C++20 (__cplusplus >= 202002L) when asked for it" )
-endif()
-if( NOT UDA_PC_STATIC AND _CXX20_REPORTED )
+if( NOT UDA_PC_STATIC )
   pkg_check_modules( UDA_CPP_PC REQUIRED IMPORTED_TARGET uda-cpp${PC_SUFFIX} )
   add_executable( pc_uda_cpp_cxx20 cxx20.cpp )
   set_target_properties( pc_uda_cpp_cxx20 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF )

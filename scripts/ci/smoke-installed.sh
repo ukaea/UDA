@@ -137,6 +137,14 @@ cmake -G "$generator" -S "$root/test/consumer" -B "$work/consumer-shared" \
   -DUDA_TEST_SHARED_ONLY=ON ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"} "${shared_only_args[@]}"
 run_build_and_test "$work/consumer-shared"
 
+# Since 2.10 the ABI version is part of the shared libraries' names (libuda_X.so.2.10): an old-style .so.2 name must not
+# be installed, or an application built against 2.9 would load it and run against the new structure layout.
+if find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \) | grep -q .; then
+  echo "error: libraries with the pre-2.10 ABI name are installed under $core_prefix:" >&2
+  find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \) >&2
+  exit 1
+fi
+
 # Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
 # against it. A library whose install rule has no component lands in the default one and is lost here.
 component_has() {

@@ -77,8 +77,10 @@ On Windows a static archive and the import library of a shared library would bot
 `*.lib`, so static archives carry a `_static` suffix (`uda_client_static.lib`). The shared
 import library is `uda_client.lib` (MSVC) or `libuda_client.a` (MinGW). The DLLs are installed
 to `bin/`, next to the executables that load them; their names carry the ABI version
-(`uda_client-2.10.dll`), which the import library records, so a binary built for another ABI does not find
-the DLL. Link by the import library's name as before.
+(`uda_client-2.10.dll` with MSVC, `libuda_client-2.10.dll` with MinGW, the only Windows toolchain in UDA's CI), which the
+import library records, so a binary built for another ABI does not find the DLL. Link by the import library's name as
+before. The dotted name defeats `LoadLibrary`'s automatic `.dll` suffix: a program that loads the library itself must
+pass the full file name, `LoadLibrary("uda_client-2.10.dll")`, not `"uda_client-2.10"`.
 
 ## Export macros
 
