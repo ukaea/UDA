@@ -1358,3 +1358,40 @@ TEST_CASE("failures before the signature is verified carry no sub", "[oidc_verif
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Embedded NUL in claims (RC4, item 7): C plugins and the claim matcher would disagree about "admin\0x"
+
+TEST_CASE("a signed token with a NUL in a claim value is refused", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("role", json(std::string("admin\0x", 7)));
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+}
+
+TEST_CASE("a NUL in a nested claim value or in a claim name is refused too", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    {
+        TokenBuilder tb;
+        tb.raw_claims.emplace_back("realm_access", json{{"roles", json::array({"ok", std::string("ad\0min", 6)})}});
+        require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+    }
+    {
+        TokenBuilder tb;
+        tb.raw_claims.emplace_back(std::string("ro\0le", 5), json("x"));
+        require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+    }
+}
+
+TEST_CASE("claims without a NUL are unaffected", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("role", json("admin"));
+    tb.raw_claims.emplace_back("nested", json{{"a", json::array({"b", "c"})}});
+    REQUIRE_NOTHROW( authenticate(tb.build(k), make_cfg(), make_jwks_fetcher(k.jwks_json)) );
+}

@@ -397,7 +397,7 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
     } else if (STR_IEQUALS(request->function, "authtoken")) {
         err = do_authtoken(plugin_interface);
 #ifdef OIDCAUTHENTICATION
-    } else if (STR_IEQUALS(request->function, "authorise") || STR_IEQUALS(request->function, "authorize")) {
+    } else if (STR_IEQUALS(request->function, "authorise")) {
         err = testplugin_authorise(plugin_interface);
 #endif
 #ifdef TESTUDT

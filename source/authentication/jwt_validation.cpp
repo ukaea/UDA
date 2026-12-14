@@ -150,6 +150,29 @@ std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits:
     }
 }
 
+// True when any string in the claims, a value or an object key at any depth, contains a NUL. C plugins read claim text
+// as C strings, so "admin\0x" would be "admin" to them and "admin\0x" to the claim matcher.
+bool contains_nul(const json& value)
+{
+    if (value.is_string()) {
+        return value.get_ref<const std::string&>().find('\0') != std::string::npos;
+    }
+    if (value.is_object()) {
+        for (const auto& [name, member] : value.items()) {
+            if (name.find('\0') != std::string::npos || contains_nul(member)) {
+                return true;
+            }
+        }
+    } else if (value.is_array()) {
+        for (const auto& element : value) {
+            if (contains_nul(element)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 // -------------------------------------------------------------------------
@@ -601,6 +624,10 @@ static PayloadType authenticate_impl(const std::string& token,
 
     const detail::TokenVerifier ctx(cfg, fetcher, cache);
     PayloadType payload = ctx.verify_token(token);
+
+    if (contains_nul(payload)) {
+        throw AuthError(AuthErrorCode::TokenInvalid, "token claims contain a NUL character");
+    }
 
     // Legacy Keycloak azp == client_id check when no explicit required_claims is set
     const bool has_legacy_azp = cfg.legacy_keycloak_config && !cfg.client_id.empty();
