@@ -333,7 +333,7 @@ int udaServer(CLIENT_BLOCK client_block)
 
     // Only a client that can abort its session (protocol 11, UDA 2.10) sends the urgent byte, and only once the
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
-    if (!err && !server_closedown && client_block.version >= 11) {
+    if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
         const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
         if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
