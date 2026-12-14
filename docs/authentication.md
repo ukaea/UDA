@@ -585,11 +585,13 @@ That is the whole rule. The detail behind it:
   overwrites and frees it as soon as the gate has answered, and never decodes it otherwise: a server without
   `UDA_SERVER_AUTHENTICATION` drops the payload as it reads it. Plugins see an empty authentication block, never
   the token.
-- **The token sent with later requests is ignored, not examined.** The client re-sends the
-  client block, token included, with every request, because the wire format is fixed by
-  the protocol version. From the handshake onwards the server reads those bytes and drops
-  them without decoding: nothing is allocated, nothing is parsed, and no later token is
-  ever trusted.
+- **The client sends the token once per connection, in the handshake.** Every later request on the connection has
+  `CLIENTFLAG_AUTHENTICATE` cleared and carries no token bytes. A new connection (age timeout, cancel, a server that
+  died, a switch of endpoint) is a new handshake, which attaches whatever `UDA_AUTH_TOKEN` is then. A fat client has
+  no handshake and attaches nothing: OIDC needs the client/server build.
+- **A token that arrives later anyway is dropped, not examined.** A server that receives the flag after the
+  handshake (an older 2.10 build, or another implementation) reads the bytes into a scratch buffer and discards
+  them, silently: nothing is stored, parsed or trusted.
 - **Expiry is enforced before each request is served**, using the expiry from the token
   verified at the handshake, and the same clock skew allowance used to verify it. Once it
   passes, the server refuses with error **706** and closes the connection. The client
@@ -598,12 +600,20 @@ That is the whole rule. The detail behind it:
 - **A connection may therefore end at any time**, when its token expires. Clients that
   hold long-lived connections should expect 706 and reconnect with a fresh token.
 
+### Older servers
+
+A 2.10 client with `UDA_AUTH_TOKEN` set sends the token once to a 2.9.3 server: the handshake is sent at protocol 11
+before the server's version is known. The 2.9.3 server skips the fields it does not know, so the token is ignored,
+and from then on the negotiated version is 10 and no message carries it. The client refuses to send the token over an
+unencrypted connection unless `UDA_ALLOW_TOKEN_WITHOUT_TLS=1`.
+
 ### Changing token mid-session is not supported
 
 A client cannot change identity on an existing connection. A different token sent on a
 connection that is already established is ignored — not honoured, and not rejected.
 
-**To use a new token, open a new connection.** That is the client's responsibility: UDA
+**To use a new token, open a new connection.** Setting `UDA_AUTH_TOKEN` partway through a session takes effect at
+the next connection, since the client reads it only when it sends a handshake. That is the client's responsibility: UDA
 has no mechanism for a server to answer a request while also saying "by the way, the token
 you just sent was ignored", and inventing one for this case is not worth the protocol
 surface.

@@ -37,6 +37,9 @@ per-feature protocol constants: a feature that needs "version 11" tests `protoco
 | 9 | `compressDim` (int) | 11 (present) | unconditional at v>=11. Absent below 11: receiver keeps the default (`COMPRESS_DIM`, compression on). Set to 0 by the `noDimCompression` property; the server then sends every dimension array uncompressed |
 | 10 | AUTHENTICATION_BLOCK: `authentication_type`, `payload_length`, `payload` | 11 (present) | only if `clientFlags & CLIENTFLAG_AUTHENTICATE` |
 
+The AUTHENTICATION_BLOCK may be present only in the first CLIENT_BLOCK of a connection, the handshake. A client
+clears `CLIENTFLAG_AUTHENTICATE` on every later CLIENT_BLOCK, so no token bytes follow the handshake.
+
 What a server does with the AUTHENTICATION_BLOCK payload: the block is always consumed from the stream, so the
 layout never depends on server configuration. Only the handshake's CLIENT_BLOCK is decoded into memory, and only by a
 server that verifies tokens (built with OIDC, `UDA_SERVER_AUTHENTICATION` set). Any other server reads the payload into

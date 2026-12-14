@@ -43,6 +43,18 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared )
   endif()
 endif()
 
+if( NOT WIN32 AND ENABLE_OIDC_AUTH AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # The token crosses the network once per connection, and a reconnect after the server dies attaches it again.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME AuthHandshakeToken
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/auth/handshake_token.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( AuthHandshakeToken PROPERTIES TIMEOUT 180 )
+  endif()
+endif()
+
 if( NOT WIN32 AND ENABLE_OIDC_AUTH AND NOT NO_MEMCACHE AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
   # With authentication on the server must not answer one session from the cache another session filled.
   find_package( Python3 COMPONENTS Interpreter QUIET )

@@ -98,6 +98,80 @@ void setLogMallocList(LOGMALLOCLIST* logmalloclist_in)
 extern SOCKETLIST socket_list;
 #endif
 
+#ifndef FATCLIENT
+// The bearer token goes to the server in the handshake, the first CLIENT_BLOCK of a connection, and nowhere else. The
+// server verifies it there; every later CLIENT_BLOCK has CLIENTFLAG_AUTHENTICATE cleared, so the token crosses the
+// network once per connection, and a new connection (age timeout, cancel, a dead server, a switch of endpoint) is a new
+// handshake that attaches whatever UDA_AUTH_TOKEN is then. Returns 0 when the block is attached or there is no token,
+// otherwise an error code, with the error pushed.
+static int attachHandshakeToken(CLIENT_BLOCK* client_block)
+{
+    const char* token = getenv("UDA_AUTH_TOKEN");
+    if (token == nullptr) {
+        AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN not set, no bearer token will be sent\n");
+        return 0;
+    }
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN is set\n");
+
+    // The protocol caps the token size. Without this check an oversized token fails
+    // inside XDR encoding as an unexplained "Protocol 10 Error".
+    if (strlen(token) > UDA_MAX_AUTH_PAYLOAD_LENGTH) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "UDA_AUTH_TOKEN is %zu bytes, larger than the %u-byte maximum the UDA protocol "
+                 "carries; request a smaller token (fewer groups or roles in its claims)",
+                 strlen(token), UDA_MAX_AUTH_PAYLOAD_LENGTH);
+        AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_AUTH_ERR_TOKEN_INVALID, msg);
+        return UDA_AUTH_ERR_TOKEN_INVALID;
+    }
+
+    // A bearer token on an unencrypted connection is readable by anything on the
+    // path, and replayable by anyone who reads it, so it is not sent. Local
+    // development against a plain-TCP server opts in with
+    // UDA_ALLOW_TOKEN_WITHOUT_TLS=1. Judge by the mode TLS setup actually resolved
+    // (an SSL:// host means mutual TLS even with UDA_CLIENT_TLS_MODE unset), not by
+    // the environment alone.
+#  if defined(SSLAUTHENTICATION)
+    const bool cleartext = getUdaClientSSLDisabled();
+#  else
+    const bool cleartext = true;
+#  endif
+    if (cleartext) {
+        if (!uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
+            const char* msg = "UDA_AUTH_TOKEN is set but the connection is not encrypted (TLS mode off); "
+                              "the token was not sent. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
+                              "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local development only";
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg);
+            return UDA_TLS_ERR_CONFIG_INVALID;
+        }
+        AUTH_LOG(UDA_LOG_WARN,
+                 "Auth: sending a bearer token over an unencrypted connection because "
+                 "UDA_ALLOW_TOKEN_WITHOUT_TLS is set — do not use this in production\n");
+    }
+
+    client_block->clientFlags |= CLIENTFLAG_AUTHENTICATE;
+    client_block->authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
+    g_auth_token = token;
+    // XDR only reads the payload when sending, so a non-owning pointer is enough.
+    client_block->authenticationBlock.payload =
+        reinterpret_cast<unsigned char*>(const_cast<char*>(g_auth_token.c_str()));
+    client_block->authenticationBlock.payload_length = static_cast<unsigned int>(g_auth_token.size());
+    AUTH_LOG(UDA_LOG_DEBUG, "Auth: attached authentication block type=bearer payload_length=%u\n",
+             client_block->authenticationBlock.payload_length);
+    return 0;
+}
+
+// Called straight after the handshake is sent, whether or not it succeeded: no later message carries the token.
+static void detachToken(CLIENT_BLOCK* client_block)
+{
+    client_block->clientFlags &= ~static_cast<unsigned int>(CLIENTFLAG_AUTHENTICATE);
+    client_block->authenticationBlock = AUTHENTICATION_BLOCK{};
+    g_auth_token.clear();
+}
+#endif // FATCLIENT
+
 // With a bearer token set, the client does not use its caches. A cache is keyed by request, not by identity, so data
 // one identity was allowed to read would be served from disk to the next process that asks, token or no token. The
 // property flags are left as the user set them (getters still report them); only the use of the caches is switched off.
@@ -124,7 +198,8 @@ void updateClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags, unsi
     // ****** LEGACY ******
 
     str->timeout = client_flags->user_timeout;
-    str->clientFlags = client_flags->flags;
+    // Never the token flag: only the handshake carries a token (see attachHandshakeToken)
+    str->clientFlags = client_flags->flags & ~static_cast<unsigned int>(CLIENTFLAG_AUTHENTICATE);
     str->altRank = client_flags->alt_rank;
     str->compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     str->get_datadble = client_flags->get_datadble;
@@ -825,70 +900,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
         printClientBlock(client_block);
 
-        //------------------------------------------------------------------------------
-        // User Authentication at startup
-
-        const char* token = getenv("UDA_AUTH_TOKEN");
-#ifndef FATCLIENT
-        // The protocol caps the token size. Without this check an oversized token fails
-        // inside XDR encoding as an unexplained "Protocol 10 Error".
-        if (token != nullptr && strlen(token) > UDA_MAX_AUTH_PAYLOAD_LENGTH) {
-            err = UDA_AUTH_ERR_TOKEN_INVALID;
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                "UDA_AUTH_TOKEN is %zu bytes, larger than the %u-byte maximum the UDA protocol "
-                "carries; request a smaller token (fewer groups or roles in its claims)",
-                strlen(token), UDA_MAX_AUTH_PAYLOAD_LENGTH);
-            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
-            break;
-        }
-#endif
-        if (token != nullptr) {
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN is set\n");
-
-            // A bearer token on an unencrypted connection is readable by anything on the
-            // path, and replayable by anyone who reads it, so it is not sent. Local
-            // development against a plain-TCP server opts in with
-            // UDA_ALLOW_TOKEN_WITHOUT_TLS=1. Judge by the mode TLS setup actually resolved
-            // (an SSL:// host means mutual TLS even with UDA_CLIENT_TLS_MODE unset), not by
-            // the environment alone.
-#  if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            const bool cleartext = getUdaClientSSLDisabled();
-#  elif !defined(FATCLIENT)
-            const bool cleartext = true;
-#  else
-            const bool cleartext = false; // no network connection in a fat client
-#  endif
-            if (cleartext) {
-                if (!uda::common::env_config::evaluate_bool_param("UDA_ALLOW_TOKEN_WITHOUT_TLS", false)) {
-                    err = UDA_TLS_ERR_CONFIG_INVALID;
-                    const char* msg =
-                        "UDA_AUTH_TOKEN is set but the connection is not encrypted (TLS mode off); "
-                        "the token was not sent. Set UDA_CLIENT_TLS_MODE=server or mutual, or set "
-                        "UDA_ALLOW_TOKEN_WITHOUT_TLS=1 for local development only";
-                    AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", msg);
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, msg);
-                    break;
-                }
-                AUTH_LOG(UDA_LOG_WARN,
-                    "Auth: sending a bearer token over an unencrypted connection because "
-                    "UDA_ALLOW_TOKEN_WITHOUT_TLS is set — do not use this in production\n");
-            }
-
-            client_block.clientFlags |= CLIENTFLAG_AUTHENTICATE;
-            client_block.authenticationBlock.authentication_type = UDA_AUTHENTICATION_BEARER;
-            g_auth_token = token;
-            // XDR only reads the payload when sending, so a non-owning pointer is enough.
-            client_block.authenticationBlock.payload =
-                reinterpret_cast<unsigned char*>(const_cast<char*>(g_auth_token.c_str()));
-            client_block.authenticationBlock.payload_length = static_cast<unsigned int>(g_auth_token.size());
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: attached authentication block type=bearer payload_length=%u\n",
-                     client_block.authenticationBlock.payload_length);
-        } else {
-            AUTH_LOG(UDA_LOG_DEBUG, "Auth: UDA_AUTH_TOKEN not set, no bearer token will be sent\n");
-        }
-
 #ifndef FATCLIENT   // <========================== Client Server Code Only
 
 #ifdef SECURITYENABLED
@@ -974,9 +985,16 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
             int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK;      // Send Client Block (proxy for authenticationStep = 6)
 
-            if ((err = protocol2(client_output, protocol_id, XDR_SEND, nullptr, g_log_malloc_list, g_user_defined_type_list,
-                                 &client_block, environment->protocol_version, &log_struct_list, *private_flags,
-                                 malloc_source)) != 0) {
+            // The token rides on this message only
+            if ((err = attachHandshakeToken(&client_block)) != 0) {
+                break;
+            }
+
+            err = protocol2(client_output, protocol_id, XDR_SEND, nullptr, g_log_malloc_list, g_user_defined_type_list,
+                            &client_block, environment->protocol_version, &log_struct_list, *private_flags,
+                            malloc_source);
+            detachToken(&client_block); // however the send went
+            if (err != 0) {
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
                 UDA_LOG(UDA_LOG_DEBUG, "Error Sending Client Block\n");
                 break;

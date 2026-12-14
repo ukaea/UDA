@@ -68,10 +68,10 @@ class Issuer:
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
-    def token(self, groups):
+    def token(self, groups, lifetime=600):
         header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "k1"}).encode())
         claims = b64(json.dumps({"iss": self.url, "aud": "uda", "sub": "user-" + groups[0], "groups": groups,
-                                 "iat": int(time.time()), "exp": int(time.time()) + 600}).encode())
+                                 "iat": int(time.time()), "exp": int(time.time()) + lifetime}).encode())
         signing_input = f"{header}.{claims}".encode()
         signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.root / "issuer.key")],
                                    input=signing_input, check=True, capture_output=True).stdout
