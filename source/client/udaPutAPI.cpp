@@ -84,6 +84,7 @@ int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBloc
             UDA_LOG(UDA_LOG_ERROR, "Error processing the put instruction [%s]\n", putInstruction);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error processing the put instruction");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
@@ -103,6 +104,10 @@ int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBloc
     if (err < 0) {
         handle = err;
     }
+
+    // The data blocks are the caller's (it frees them): the request block held only a shallow copy of their list
+    request_block.requests[0].putDataBlockList = {};
+    freeRequestBlock(&request_block);
 
     return handle;
 
@@ -165,6 +170,7 @@ int idamPutAPI(const char* putInstruction, PUTDATA_BLOCK* inPutData)
             UDA_LOG(UDA_LOG_ERROR, "Error processing the put instruction [%s]\n", putInstruction);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error processing the put instruction");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
@@ -184,9 +190,10 @@ int idamPutAPI(const char* putInstruction, PUTDATA_BLOCK* inPutData)
     }
 
     //-------------------------------------------------------------------------
-    // Free Heap
+    // Free Heap: the request block, which owns its copy of the data block list (freeing it here and again with the
+    // block would be a double free)
 
-    freeClientPutDataBlockList(&request_block.requests[0].putDataBlockList);
+    freeRequestBlock(&request_block);
 
     return handle;
 
