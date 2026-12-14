@@ -449,11 +449,16 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
         run: |
           cd test/e2e/keycloak
+          # The rig is TLS end to end: Keycloak over HTTPS and the UDA server on server-only TLS, both
+          # with a test certificate (no cleartext-token or plain-HTTP override).
+          ./gen-test-certs.sh
+          # The UDA server checks Keycloak's certificate against the system store.
+          ./trust-test-ca.sh
           docker compose up -d --build
           # Wait for the realm to be served, not merely for the container to start.
           for i in $(seq 1 60); do
-            if curl -fsS --max-time 3 \
-                 http://127.0.0.1:8080/realms/uda-test/.well-known/openid-configuration \
+            if curl -fsS --max-time 3 --cacert certs/ca.pem \
+                 https://localhost:8443/realms/uda-test/.well-known/openid-configuration \
                  > /dev/null 2>&1; then
               echo "keycloak ready after ${i} attempts"; break
             fi
