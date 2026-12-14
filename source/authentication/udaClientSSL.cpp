@@ -314,8 +314,9 @@ static void connect_tls_connection(SSL_CTX* ctx)
         g_state.connected_hostname,
         g_state.host != nullptr ? g_state.host->host_name : "");
 
-    // udaClient.cpp reads the same variable to attach the token; keep the two in step.
-    const bool has_token = std::getenv("UDA_AUTH_TOKEN") != nullptr;
+    // udaClient.cpp reads the same variable to attach the token; keep the two in step (an empty value is no token).
+    const char* token_env = std::getenv("UDA_AUTH_TOKEN");
+    const bool has_token = token_env != nullptr && token_env[0] != '\0';
 
     if (!server_hostname.empty()) {
         // An IP literal is not a valid SNI name (RFC 6066 §3), and it must be matched

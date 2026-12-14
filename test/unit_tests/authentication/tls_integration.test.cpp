@@ -683,6 +683,13 @@ TEST_CASE("Client with a token refuses TLS when hostname verification is disable
     REQUIRE(received == 0);
 }
 
+TEST_CASE("An empty token counts as no token: TLS starts when hostname verification is disabled", "[tls][token]")
+{
+    const auto [rc, received] = run_client("", "uda.example.org", "0");
+    REQUIRE(rc != UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received > 0);
+}
+
 TEST_CASE("Client without a token still starts TLS when hostname verification is disabled", "[tls][token]")
 {
     const auto [rc, received] = run_client(nullptr, "uda.example.org", "0");
