@@ -7,7 +7,7 @@ if( CPACK_GENERATOR STREQUAL "DEB" OR CPACK_GENERATOR STREQUAL "RPM" )
   set( CPACK_PACKAGING_INSTALL_PREFIX "@CMAKE_INSTALL_PREFIX@" )
 
   if( CPACK_GENERATOR STREQUAL "DEB" )
-    # dpkg-shlibdeps must find UDA's own libraries (libuda_client.so.3 and so on): they are in the package, not on the
+    # dpkg-shlibdeps must find UDA's own libraries (libuda_client.so.2.10 and so on): they are in the package, not on the
     # system. CPackDeb runs it in the staging root and passes each CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS entry as -l,
     # so the entry is the library directory as staged (the packaging prefix plus the library directory, or an absolute
     # library directory under the root), without the leading slash. CPack before 3.20 ignores the variable, so there a DEB
