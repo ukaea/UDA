@@ -52,6 +52,9 @@
 #include <structures/struct.h>
 
 #include "teststructs.h"
+#ifdef OIDCAUTHENTICATION
+#include "testplugin_authz.h"
+#endif
 
 #ifdef PUTDATAENABLED
 #include <structures/accessors.h>
@@ -393,6 +396,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_emptytest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "authtoken")) {
         err = do_authtoken(plugin_interface);
+#ifdef OIDCAUTHENTICATION
+    } else if (STR_IEQUALS(request->function, "authorise") || STR_IEQUALS(request->function, "authorize")) {
+        err = testplugin_authorise(plugin_interface);
+#endif
 #ifdef TESTUDT
                 } else if (STR_IEQUALS(request_block->function, "test40")) {
                     err = do_testudt(plugin_interface);

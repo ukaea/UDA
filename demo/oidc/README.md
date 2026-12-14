@@ -4,7 +4,7 @@ A self-contained demonstration of UDA's bearer-token authentication, for adminis
 who need to understand what it does before deploying it.
 
 Three containers: an identity provider (Keycloak), a UDA server that trusts it, and a
-small authorisation service the help plugin can ask for decisions.
+small authorisation service the test plugin (TESTPLUGIN::authorise()) can ask for decisions.
 
 ```sh
 cd demo/oidc

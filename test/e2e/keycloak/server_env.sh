@@ -62,10 +62,10 @@ case "${UDA_E2E_MODE:-oidc}" in
     export UDA_SERVER_OIDC_ALLOW_HTTP=1
     export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
 
-    # HELP::authorise() asks this AuthZEN PDP for a decision, with a claim from the
+    # TESTPLUGIN::authorise() asks this AuthZEN PDP for a decision, with a claim from the
     # verified token as the subject. It is a demonstration of the claim-to-authorisation-
     # service path, not an access control mechanism.
-    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
+    export UDA_TESTPLUGIN_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
     # subject.id defaults to the token's email claim, as the AuthZEN reference server expects.
     ;;
   multi)

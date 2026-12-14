@@ -519,7 +519,7 @@ error instead of being called. A plugin that calls another (`callPlugin`) gives 
 the version it was itself given, so a version-1 plugin cannot pass the claims on.
 
 An upgraded installation that keeps its existing `udaPlugins.conf` keeps calling every
-plugin with version 1, so `HELP::authorise()` reports no verified token until the HELP
+plugin with version 1, so `TESTPLUGIN::authorise()` reports no verified token until the TESTPLUGIN
 entry is changed to 2.
 
 UDA authenticates the token and exposes its claims. Authorisation — deciding what a given
@@ -533,20 +533,23 @@ fastest way to tell "the server ignores my token" from "the server was not built
 authentication support". It deliberately reports nothing about the run-time TLS or token
 configuration; the refusal code a client receives and the server log cover that.
 
-`HELP::authorise()` exercises the claim-to-authorisation-service path against an external
+`TESTPLUGIN::authorise()` exercises the claim-to-authorisation-service path against an external
 policy decision point (PDP), using the OpenID AuthZEN Access Evaluation request and
-response. It sends `POST {UDA_HELP_AUTHZ_URL}{UDA_HELP_AUTHZ_PATH}` with the token claim
-named by `UDA_HELP_AUTHZ_CLAIM` (default `email`) as `subject.id`, `IDS`/`summary` as the
+response. It sends `POST {UDA_TESTPLUGIN_AUTHZ_URL}{UDA_TESTPLUGIN_AUTHZ_PATH}` with the token claim
+named by `UDA_TESTPLUGIN_AUTHZ_CLAIM` (default `email`) as `subject.id`, `IDS`/`summary` as the
 resource, `can_read` as the action, and the verified claims under `context.claims`. It
 reports `authorised` only when the reply is `{"decision": true}`.
 
-`UDA_HELP_AUTHZ_PATH` defaults to `/access/v1`, the path served by the
+`UDA_TESTPLUGIN_AUTHZ_PATH` defaults to `/access/v1`, the path served by the
 [IMAS AuthZEN reference server](https://github.com/jholloc/imas_authzen_server). A PDP
 that uses the AuthZEN 1.0 specification path needs
-`UDA_HELP_AUTHZ_PATH=/access/v1/evaluation`. The request is never redirected, because
+`UDA_TESTPLUGIN_AUTHZ_PATH=/access/v1/evaluation`. The request is never redirected, because
 its body carries the caller's claims.
 
-It is a test and demonstration function, not an access control mechanism.
+It is a test and demonstration function, not an access control mechanism. It is part of TESTPLUGIN, not the
+HELP plugin, so that the default plugin set has no HTTP client and no environment variables that call out from
+the server. TESTPLUGIN is installed but is not registered unless an administrator adds it to the plugin
+configuration (the Keycloak test rig and the OIDC demo do).
 
 ## Session lifetime
 

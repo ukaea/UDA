@@ -258,7 +258,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-group "Authorisation service (HELP::authorise backend)"
+group "Authorisation service (TESTPLUGIN::authorise backend)"
 
 if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
     authzen() {
@@ -435,21 +435,21 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --request "HELP::ping()" --repeat 25 2>&1); rc=$?
         [ $rc -eq 0 ] && ok "25 requests on one connection" || no "25 requests on one connection" "$out"
 
-        # HELP::authorise() takes a claim from the verified token as the AuthZEN subject
+        # TESTPLUGIN::authorise() takes a claim from the verified token as the AuthZEN subject
         # and asks the PDP for a decision. Only alice gets this far: the server's claim
         # policy refuses adam at the handshake (705, above), and the PDP's refusal of adam
         # is checked directly in the "Authorisation service" group.
         if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
             # Assert on the decision, not just the exit code: a malformed request or an
             # unread reply still "runs", it just never authorises anyone.
-            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --print-string --request "HELP::authorise()" 2>&1); rc=$?
+            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --print-string --request "TESTPLUGIN::authorise()" 2>&1); rc=$?
             if [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -qx "data=authorised"; then
-                ok "HELP::authorise() authorises alice"
+                ok "TESTPLUGIN::authorise() authorises alice"
             else
-                no "HELP::authorise() authorises alice" "$out"
+                no "TESTPLUGIN::authorise() authorises alice" "$out"
             fi
         else
-            skipit "HELP::authorise() — authz service not running"
+            skipit "TESTPLUGIN::authorise() — authz service not running"
         fi
 
         # --- protocol compatibility ------------------------------------------

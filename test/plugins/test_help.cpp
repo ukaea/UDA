@@ -33,6 +33,17 @@ TEST_CASE( "Test HELP::help() function", "[HELP][plugins]" )
     for (const char* line : {"services()", "ping()", "servertime()", "servermetadata()"}) {
         REQUIRE( help.find(line) != std::string::npos );
     }
+    // The authorisation demonstration lives in TESTPLUGIN: the default HELP plugin makes no outbound HTTP calls
+    REQUIRE( help.find("authorise") == std::string::npos );
+}
+
+TEST_CASE( "HELP has no authorise() function", "[HELP][plugins]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+
+    REQUIRE_THROWS( client.get("HELP::authorise()", "") );
 }
 
 TEST_CASE( "Test HELP::services() function", "[HELP][plugins]" )
