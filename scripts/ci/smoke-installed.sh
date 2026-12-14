@@ -308,6 +308,13 @@ static_libs=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-
 for lib in -lssl -lcrypto -lfmt; do
   [[ " $static_libs " == *" $lib "* ]] || { echo "error: pkg-config --static --libs uda-client lacks $lib: $static_libs" >&2; exit 1; }
 done
+# libuda_plugins.a needs fmt: it must come first on a static fat-client link line
+if PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --exists uda-fat-client 2>/dev/null; then
+  fat_libs=" $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --static --libs uda-fat-client) "
+  prefix=${fat_libs%% -luda_plugins *}
+  [[ "$fat_libs" == *" -luda_plugins "* && "$prefix" != *" -lfmt "* ]] \
+    || { echo "error: -luda_plugins must precede -lfmt in pkg-config --static --libs uda-fat-client:$fat_libs" >&2; exit 1; }
+fi
 
 for linkage in shared shared-nodev shared-only static; do
   pc_path=$(pkgconfig_dir "$core_prefix")

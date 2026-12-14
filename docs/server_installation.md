@@ -140,7 +140,7 @@ Cmake configuration options
 |BUILD_SHARED_LIBS:BOOL | ON | Build shared libraries|
 |CMAKE_INSTALL_PREFIX:PATH | /usr/local | Install path prefix, prepended onto install directories.|
 |UDA_INSTALL_LAYOUT:STRING | LEGACY | Installation layout. `LEGACY` preserves the prefix-local UDA tree; `SYSTEM` uses GNU system directories and places configuration under `/etc/uda`.|
-|UDA_BUILD_TESTS:BOOL | ON | Build the tests in `test/`. They fetch Catch2 (which needs CMake 3.16) even with `UDA_FETCH_DEPENDENCIES=OFF`; the package builds in `docker/` turn them off. In a `CLIENT_ONLY` build the client unit tests are `UDA_CLIENT_UNIT_TESTS`. |
+|UDA_BUILD_TESTS:BOOL | ON | Build the tests in `test/`. They fetch Catch2 (which needs CMake 3.16) even with `UDA_FETCH_DEPENDENCIES=OFF`; the package builds in `docker/` turn them off. In a `CLIENT_ONLY` build the client unit tests are `UDA_CLIENT_UNIT_TESTS`, which is also gated by `UDA_BUILD_TESTS`. |
 |UDA_INSTALL_PKGCONFIG:BOOL | ON on Unix; OFF on Windows | Install legacy Unix pkg-config compatibility metadata. CMake package exports are always installed.|
 |CMAKE_BUILD_TYPE:STRING | Debug | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
 |UDA_SERVER_HOST:STRING | `hostname` | define hostname in server configuration files|
