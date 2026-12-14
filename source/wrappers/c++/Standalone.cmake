@@ -1,6 +1,12 @@
 option( BUILD_SHARED_LIBS "Also build a shared C++ wrapper against the shared UDA client" OFF )
 
+# The wrapper is versioned like the core it is built against: UDA_SOVERSION comes from the installed package, not
+# from the source tree (UDAInstallDirs.cmake defines the tree's own).
+unset( UDA_SOVERSION )
 find_package( UDA CONFIG REQUIRED COMPONENTS Client )
+if( NOT UDA_SOVERSION )
+  message( FATAL_ERROR "The installed UDA package does not define UDA_SOVERSION: it is older than this wrapper" )
+endif()
 find_package( Boost 1.60 REQUIRED )
 
 if( BUILD_SHARED_LIBS AND NOT TARGET UDA::client_shared )
@@ -33,13 +39,15 @@ function( uda_add_cpp_wrapper KIND )
   else()
     set( _export UDACppSharedTargets )
     set( _component client-runtime )
+    uda_library_version( _cpp_version "${UDA_VERSION}" )
     set_target_properties( ${_target} PROPERTIES
       OUTPUT_NAME uda_cpp
-      VERSION "${UDA_VERSION}"
+      VERSION "${_cpp_version}"
       SOVERSION "${UDA_SOVERSION}"
     )
     if( WIN32 )
-      set_target_properties( ${_target} PROPERTIES IMPORT_SUFFIX ${IMPLIB_SUFFIX} )
+      set_target_properties( ${_target} PROPERTIES IMPORT_SUFFIX ${IMPLIB_SUFFIX}
+        RUNTIME_OUTPUT_NAME uda_cpp-${UDA_SOVERSION} )   # the ABI version in the DLL name, as for the core libraries
     elseif( CMAKE_SYSTEM_NAME STREQUAL "Linux" )
       set_property( TARGET ${_target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-z,defs" )
     endif()

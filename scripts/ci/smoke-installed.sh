@@ -99,7 +99,8 @@ run_build_and_test() {
 }
 
 # Consumers are built as they would be on a compiler whose default is C++14 (GCC 8 on Rocky 8), with no standard of
-# their own: the C++ wrapper must bring C++17 with it, through its CMake targets and its pkg-config Cflags.
+# their own: the C++ wrapper must bring C++17 with it through its CMake targets, and pkg-config consumers add the
+# -std the module documents (cxx_std), since its Cflags name none.
 cxx14_args=()
 if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
   cxx14_args=(-DCMAKE_CXX_FLAGS=-std=gnu++14)
@@ -142,8 +143,8 @@ component_has() {
   local component=$1 library=$2 prefix="$work/component-$1"
   [[ -d "$prefix" ]] || cmake --install "$build_dir" --config "$config" --component "$component" --prefix "$prefix" >/dev/null
   # The versioned file is required, so a component holding only the unversioned symlink fails:
-  # libuda_X.so.3, libuda_X.3.dylib or (lib)uda_X.dll
-  if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|\.dll)$"; then
+  # libuda_X.so.<abi>.<n>, libuda_X.<abi>.dylib or (lib)uda_X-<abi>.dll (<abi> is the SOVERSION, 2.10 for 2.10)
+  if ! find "$prefix" -type f -o -type l | grep -Eq "/(lib)?uda_${library}(\.so\.[0-9]+[0-9.]*|\.[0-9]+(\.[0-9]+)*\.dylib|(-[0-9]+(\.[0-9]+)*)?\.dll)$"; then
     echo "error: component $component installs no shared uda_$library; it installs:" >&2
     find "$prefix" -type f -o -type l >&2 || true
     exit 1
@@ -162,7 +163,7 @@ fi
 # A shared libuda_plugins in the package means the plugin SDK must be installed with it. Client-only and static
 # builds install neither, so there is nothing to check for them.
 sdk_file=$(find "$core_prefix" -name UDAPluginTargets.cmake -print -quit)
-if find "$core_prefix" \( -name 'libuda_plugins.so*' -o -name 'libuda_plugins*.dylib' -o -name '*uda_plugins.dll' \) | grep -q .; then
+if find "$core_prefix" \( -name 'libuda_plugins.so*' -o -name 'libuda_plugins*.dylib' -o -name '*uda_plugins*.dll' \) | grep -q .; then
   if [[ -z "$sdk_file" ]]; then
     echo "error: shared libuda_plugins is installed under $core_prefix but UDAPluginTargets.cmake is not" >&2
     exit 1
@@ -229,7 +230,7 @@ for linkage in shared shared-only static; do
 done
 
 # A consumer that asks for C++14 explicitly must be told why it fails, not left with an error from deep in a header.
-# The -std flag pkg-config supplies is dropped so that the explicit one decides.
+# (The module names no -std; a stray one is dropped so that the explicit one decides.)
 if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
   pc_path=$(pkgconfig_dir "$core_prefix")
   cxx14_flags=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" pkg-config --cflags uda-cpp | sed -E 's/(^| )-std=[^ ]*//g')
