@@ -74,7 +74,7 @@ The paths are those of a package built with the `SYSTEM` layout and prefix `/usr
 | `/usr/bin` | `uda_server`, `uda_cli`, `install_plugin` |
 | `/usr/lib64` (RPM), `/usr/lib/<multiarch>` (DEB) | the UDA libraries; plugins under `uda/plugins` |
 | `/usr/include/uda` | headers |
-| `/etc/uda` | `udaserver.cfg`, `xinetd.conf`, `udagenstruct.conf`, `README.md`, `launchd.udaserver.plist` (unused on Linux), `machine.d/`, the plugin registry `plugins/udaPlugins.conf` and one `udaPlugins_<NAME>.conf` per bundled plugin, `plugins.d/` |
+| `/etc/uda` | `udaserver.cfg`, `xinetd.conf`, `udagenstruct.conf`, `README.md`, `launchd.udaserver.plist` (unused on Linux), `machine.d/`, the plugin registry `plugins/udaPlugins.conf`, `plugins/udaPlugins.test.conf` (the same plus the test plugins) and one `udaPlugins_<NAME>.conf` per bundled plugin, `plugins.d/` |
 | `/usr/libexec/uda` | `udaserver.sh`, the script that each connection runs, and `rc.uda` |
 | `/usr/lib/systemd/system` | `uda.socket` (port 56565) and `uda@.service` |
 | `/usr/lib/sysusers.d/uda.conf` | creates the `uda` service user and group |
@@ -100,8 +100,12 @@ The paths are those of a package built with the `SYSTEM` layout and prefix `/usr
 - **TLS keys.** The server reads its certificate and private key as `uda`. Make the key `root:uda` with mode `0640`,
   in a directory that is `root:uda` and `0750`; see [Deploying UDA with TLS and OIDC
   authentication](/UDA/authentication-deployment). A key readable only by root makes every TLS connection fail.
-- **Bundled plugins.** The registry includes the test plugins `TESTPLUGIN`, `LEGACYTEST` and `TEMPLATEPLUGIN`.
-  Remove their entries from `/etc/uda/plugins/udaPlugins.conf` on a production server if they are not wanted.
+- **Test plugins.** `TESTPLUGIN`, `LEGACYTEST` and `TEMPLATEPLUGIN` are installed, but `/etc/uda/plugins/udaPlugins.conf`
+  does not register them, so a default server does not run them. To test the basic functionality of a server, either
+  point `UDA_PLUGIN_CONFIG` at `/etc/uda/plugins/udaPlugins.test.conf` (the default registry plus the test plugins; set
+  it in `/etc/uda/machine.d/<host>.cfg` or `udaserver.cfg`), or register one with `install_plugin install TESTPLUGIN`
+  and remove it again with `install_plugin uninstall TESTPLUGIN`. A server that kept an older `udaPlugins.conf` (one
+  you edited) still registers them: remove the three entries.
 
 ### Supported distributions
 

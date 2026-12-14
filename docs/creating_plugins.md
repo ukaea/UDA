@@ -346,6 +346,9 @@ and installs it under `UDA_PLUGIN_INSTALL_FRAGMENTDIR`.
 `NO_INSTALL` is for a plugin that exists only to be tested: it is built, but not installed, not added to the combined
 `udaPlugins.conf` registry and not listed as a package configuration file, and it cannot be combined with
 `EXTRA_INSTALL_FILES` or `CONFIG_FILE`.
+`TEST_PLUGIN` is for a plugin shipped to test a server, as `TESTPLUGIN` is: it is installed, with its
+`udaPlugins_<NAME>.conf`, but registered only in `udaPlugins.test.conf`, not in `udaPlugins.conf`, so a default server does
+not run it. This is a source-tree option; out-of-tree plugins register in `udaPlugins.conf` as before.
 
 Run UDA's `install_plugin install EXAMPLE` against that configuration directory
 to add the entry to the server's registry. For a staging installation, deploy
