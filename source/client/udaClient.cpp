@@ -1896,11 +1896,16 @@ CLIENT_BLOCK udaSaveProperties()
     cb.get_bytes = client_flags->get_bytes;
     cb.get_nodimdata = client_flags->get_nodimdata;
     cb.clientFlags = client_flags->flags;
+    cb.compressDim = client_flags->no_dim_compression ? 0 : COMPRESS_DIM;
     cb.timeout = client_flags->user_timeout;
     cb.altRank = client_flags->alt_rank;
     return cb;
 }
 
+/**
+ * Restore the properties saved by udaSaveProperties(). The compression setting is taken from cb.compressDim, so a
+ * zeroed block (for example an unset CLIENT_BLOCK) switches noDimCompression on.
+ */
 void udaRestoreProperties(CLIENT_BLOCK cb)
 {         
     // Restore Properties to a prior saved state
@@ -1915,6 +1920,7 @@ void udaRestoreProperties(CLIENT_BLOCK cb)
     client_block.get_scalar = cb.get_scalar;
     client_block.get_bytes = cb.get_bytes;
     client_block.clientFlags = cb.clientFlags;
+    client_block.compressDim = cb.compressDim;
     client_block.altRank = cb.altRank;
 
     CLIENT_FLAGS* client_flags = udaClientFlags();
@@ -1930,6 +1936,7 @@ void udaRestoreProperties(CLIENT_BLOCK cb)
     client_flags->get_bytes = client_block.get_bytes;
     client_flags->get_nodimdata = client_block.get_nodimdata;
     client_flags->flags = client_block.clientFlags;
+    client_flags->no_dim_compression = client_block.compressDim == 0;
     client_flags->alt_rank = client_block.altRank;
 }
 
