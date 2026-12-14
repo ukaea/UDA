@@ -340,6 +340,11 @@ When this is on, a plugin library that the server cannot load at start (it canno
 or is refused for its plugin ABI) is also recorded as UDA error 999, in addition to the server log entry. The error
 names only the library's file name (and, for a missing entry point, the symbol); the details stay in the server log. It is off by default.
 
+A request to a plugin that could not be loaded fails with error 999 ("Plugin NAME is registered but could not be
+loaded (library ..., symbol ...); see server log") whether this is on or off. When it is on, the recorded error also
+fails the first request on each connection, whichever plugin that request is for, because the server loads its
+plugins for each connection. Later requests on that connection are not affected.
+
 - `0`, `false`, `no` and `off` (in any case) turn it off, and `1`, `true`, `yes` and `on` turn it on.
 - Unset or empty leaves it off.
 - Any other value turns it on and logs a warning.
