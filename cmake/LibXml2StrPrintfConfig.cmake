@@ -7,8 +7,13 @@ find_package( LibXml2 QUIET )
 
 if( LIBXML2_FOUND )
   include( CheckCSourceCompiles )
+  include( CMakePushCheckState )
 
   file( READ ${CMAKE_SOURCE_DIR}/cmake/check_xmlstrprintf.c CHECK_XMLPRINTF_SOURCE )
+
+  # Keep the CMAKE_REQUIRED_* settings local to this check: left set, -Werror leaks into later check_* calls
+  # (for example CapnProtoConfig.cmake's libatomic check, which fails on a builtin declaration mismatch)
+  cmake_push_check_state( RESET )
 
   if( "${CMAKE_C_COMPILER_ID}" STREQUAL "Clang" )
     set( CMAKE_REQUIRED_FLAGS "-Qunused-arguments -Wall -Werror" )
@@ -23,6 +28,8 @@ if( LIBXML2_FOUND )
     "${CHECK_XMLPRINTF_SOURCE}"
     LIBXML2_PRINTF_CHAR_ARG
   )
+
+  cmake_pop_check_state()
 
   if( LIBXML2_PRINTF_CHAR_ARG )
     add_definitions( -DLIBXML2_PRINTF_CHAR_ARG )
