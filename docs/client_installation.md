@@ -433,7 +433,7 @@ whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8, add t
 flag yourself:
 
 ```sh
-g++ -std=c++17 -o my_client main.cpp $(pkg-config --cflags --libs uda-cpp)
+g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) -o my_client main.cpp $(pkg-config --cflags --libs uda-cpp)
 ```
 
 GCC 11 and later default to C++17. The standalone wrapper's CMake targets
