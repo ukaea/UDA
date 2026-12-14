@@ -88,22 +88,31 @@ function( uda_require_jwt_cpp )
   set( JWT_DISABLE_PICOJSON ON CACHE BOOL "" FORCE )
   set( JWT_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE )
   # UDA only uses jwt-cpp to build its own libraries, and installs none of the headers that include it, so
-  # jwt-cpp's own headers and CMake files must not be installed into the UDA prefix. jwt-cpp's install rules are
-  # unconditional. EXCLUDE_FROM_ALL skips them from CMake 3.28; CMAKE_SKIP_INSTALL_RULES, set while jwt-cpp's directory
-  # is added, skips them with any CMake (the Rocky 8 RPM, built with CMake 3.26, carried /usr/include/jwt-cpp).
-  set( _uda_jwt_exclude "" )
+  # jwt-cpp's own headers and CMake files must not be installed into the UDA prefix, and its install rules are
+  # unconditional. A directory added with EXCLUDE_FROM_ALL has its install rules skipped. FetchContent_Declare takes
+  # EXCLUDE_FROM_ALL from CMake 3.28; before that the directory is added by hand (the Rocky 8 RPM, built with CMake
+  # 3.26, carried /usr/include/jwt-cpp). CMAKE_SKIP_INSTALL_RULES is no substitute: the parent's install script then
+  # includes a script that was never written.
   if( NOT CMAKE_VERSION VERSION_LESS 3.28 )
-    set( _uda_jwt_exclude EXCLUDE_FROM_ALL )
+    FetchContent_Declare( jwt-cpp
+      GIT_REPOSITORY https://github.com/Thalhammer/jwt-cpp.git
+      GIT_TAG        ${UDA_JWT_CPP_VERSION}
+      GIT_SHALLOW    TRUE
+      EXCLUDE_FROM_ALL
+    )
+    FetchContent_MakeAvailable( jwt-cpp )
+  else()
+    FetchContent_Declare( jwt-cpp
+      GIT_REPOSITORY https://github.com/Thalhammer/jwt-cpp.git
+      GIT_TAG        ${UDA_JWT_CPP_VERSION}
+      GIT_SHALLOW    TRUE
+    )
+    FetchContent_GetProperties( jwt-cpp )
+    if( NOT jwt-cpp_POPULATED )
+      FetchContent_Populate( jwt-cpp )
+      add_subdirectory( ${jwt-cpp_SOURCE_DIR} ${jwt-cpp_BINARY_DIR} EXCLUDE_FROM_ALL )
+    endif()
   endif()
-  set( CMAKE_SKIP_INSTALL_RULES TRUE )
-  FetchContent_Declare( jwt-cpp
-    GIT_REPOSITORY https://github.com/Thalhammer/jwt-cpp.git
-    GIT_TAG        ${UDA_JWT_CPP_VERSION}
-    GIT_SHALLOW    TRUE
-    ${_uda_jwt_exclude}
-  )
-  FetchContent_MakeAvailable( jwt-cpp )
-  # (A function: CMAKE_SKIP_INSTALL_RULES is back to its caller's value here, so UDA's own install rules are unaffected.)
 endfunction()
 
 # ---------------------------------------------------------------------------------------
