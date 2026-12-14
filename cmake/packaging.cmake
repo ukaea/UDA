@@ -107,6 +107,7 @@ if( NOT CLIENT_ONLY )
   # The combined registry and the test_plugin.cpp that is installed with it, and the conf file of each plugin that uda_plugin() installs (not a NO_INSTALL test plugin's,
   # which is written to the build tree but is not in the package). All uda_plugin() calls precede this file.
   list( APPEND _UDA_CONFFILES "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/udaPlugins.conf"
+    "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/udaPlugins.test.conf"
     "${UDA_INSTALL_FULL_PLUGIN_CONFIGDIR}/test_plugin.cpp" )
   get_property( _PLUGIN_CONF_NAMES GLOBAL PROPERTY UDA_INSTALLED_PLUGIN_CONF_FILES )
   foreach( _NAME IN LISTS _PLUGIN_CONF_NAMES )

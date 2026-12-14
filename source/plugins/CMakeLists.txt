@@ -19,6 +19,14 @@ configure_file(
   COPYONLY
 )
 
+# udaPlugins.test.conf is udaPlugins.conf plus the test plugins (uda_plugin TEST_PLUGIN): the opt-in registry for
+# testing a server's basic functionality. It is installed with udaPlugins.conf; nothing selects it by default.
+configure_file(
+  "${CMAKE_SOURCE_DIR}/source/etc/udaPlugins.conf.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.test.conf"
+  COPYONLY
+)
+
 configure_file(
   "${CMAKE_SOURCE_DIR}/source/etc/test_plugin.cpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/test_plugin.cpp"
@@ -28,6 +36,7 @@ configure_file(
 install(
   FILES
     ${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.conf
+    ${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.test.conf
     ${CMAKE_CURRENT_BINARY_DIR}/test_plugin.cpp
   DESTINATION
     ${UDA_INSTALL_PLUGIN_CONFIGDIR}
@@ -42,6 +51,7 @@ option( UDA_LEGACY_PLUGIN_API "Build libuda_plugins_legacy, the deprecated plugi
 # uda_plugin() (cmake/plugins.cmake) registers the built-in plugins here, and installs to these directories unless an
 # out-of-tree build has set its own; see the installed UDAPlugins.cmake.
 set( _UDA_PLUGIN_REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.conf" )
+set( _UDA_PLUGIN_TEST_REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins.test.conf" )
 set( UDA_PLUGIN_INSTALL_LIBDIR "${UDA_INSTALL_PLUGINDIR}" )
 set( UDA_PLUGIN_INSTALL_CONFIGDIR "${UDA_INSTALL_PLUGIN_CONFIGDIR}" )
 set( UDA_PLUGIN_INSTALL_FRAGMENTDIR "${UDA_INSTALL_PLUGIN_FRAGMENTDIR}" )

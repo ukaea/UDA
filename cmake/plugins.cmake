@@ -21,7 +21,7 @@ endmacro( filter_lib_list )
 # directory's scope.
 #
 # Used both in the UDA source tree (source/plugins, which sets _UDA_PLUGIN_REGISTRY and the UDA_PLUGIN_INSTALL_*
-# directories, and registers the plugin in the combined udaPlugins.conf) and, installed as UDAPlugins.cmake, from
+# directories, and registers the plugin in the combined udaPlugins.conf and udaPlugins.test.conf) and, installed as UDAPlugins.cmake, from
 # outside it after find_package( UDA CONFIG REQUIRED COMPONENTS Plugin ), which provides UDA::plugins, UDA::client_shared
 # and (when the package has the deprecated plugin API) UDA::plugins_legacy.
 function( uda_plugin )
@@ -53,7 +53,11 @@ function( uda_plugin )
   # NO_INSTALL: a plugin that exists only to be tested. It is built, but neither installed nor added to the combined
   # udaPlugins.conf, so no default server registers it; its own udaPlugins_<NAME>.conf is written in the build tree for a
   # test to register.
-  set( optionArgs LINK_CLIENT LEGACY_API NO_INSTALL )
+  # TEST_PLUGIN: a plugin that exists to test the server (TESTPLUGIN, TEMPLATEPLUGIN, LEGACYTEST). It is installed, with its
+  # own udaPlugins_<NAME>.conf, but registered only in udaPlugins.test.conf, not in the default udaPlugins.conf, so no
+  # default server runs it. An administrator who wants it points UDA_PLUGIN_CONFIG at udaPlugins.test.conf, or runs
+  # "install_plugin install <NAME>".
+  set( optionArgs LINK_CLIENT LEGACY_API NO_INSTALL TEST_PLUGIN )
   set( oneValueArgs NAME LIBNAME ENTRY_FUNC DESCRIPTION EXAMPLE CONFIG_FILE TYPE EXTENSION VERSION INTERFACE_VERSION )
   set( multiValueArgs SOURCES EXTRA_INCLUDE_DIRS EXTRA_LINK_DIRS EXTRA_LINK_LIBS EXTRA_DEFINITIONS EXTRA_INSTALL_FILES EXTRA_NAMES )
   cmake_parse_arguments( PARSE_ARGV 0 PLUGIN "${optionArgs}" "${oneValueArgs}" "${multiValueArgs}" )
@@ -201,7 +205,7 @@ function( uda_plugin )
     )
   endforeach()
 
-  # Plugin registration, one line per name, written to the plugin's own file and the combined udaPlugins.conf:
+  # Plugin registration, one line per name, written to the plugin's own file and the combined udaPlugins.conf (a TEST_PLUGIN only in udaPlugins.test.conf):
   #targetFormat, formatClass="function", librarySymbol, libraryName, methodName, interface, cachePermission, publicUse, description, example
   if( APPLE )
     set( EXT_NAME "dylib" )
@@ -218,7 +222,10 @@ function( uda_plugin )
   file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/udaPlugins_${PLUGIN_NAME}.conf" "${_CONF}" )
   if( UDA_IN_TREE )
     if( NOT PLUGIN_NO_INSTALL )
-      file( APPEND "${_UDA_PLUGIN_REGISTRY}" "${_CONF}" )
+      file( APPEND "${_UDA_PLUGIN_TEST_REGISTRY}" "${_CONF}" )
+      if( NOT PLUGIN_TEST_PLUGIN )
+        file( APPEND "${_UDA_PLUGIN_REGISTRY}" "${_CONF}" )
+      endif()
     endif()
     # Installed whether or not this plugin has a fragment (see source/server/CMakeLists.txt)
     file( MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/etc/plugins.d" )

@@ -145,6 +145,51 @@ if find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \)
   exit 1
 fi
 
+# The package carries no copy of a third-party dependency: jwt-cpp is fetched at build time and only linked, and its own
+# headers and CMake files (installed by its unconditional install rules on CMake before 3.28) must not reach the prefix.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  manifest="$build_dir/install_manifest.txt"
+  if [[ -f "$manifest" ]]; then
+    if grep -Eq '/(jwt-cpp|nlohmann|toml\+\+)(/|-)|/jwt-cpp-[a-z-]+\.cmake$' "$manifest"; then
+      echo "error: the installation contains files of a third-party header-only dependency:" >&2
+      grep -E '/(jwt-cpp|nlohmann|toml\+\+)(/|-)|/jwt-cpp-[a-z-]+\.cmake$' "$manifest" | head >&2
+      exit 1
+    fi
+  fi
+fi
+
+# The test plugins (TESTPLUGIN, TEMPLATEPLUGIN, LEGACYTEST) are installed but not registered by default: udaPlugins.conf
+# must not name them, udaPlugins.test.conf (the opt-in) must, and "install_plugin install" must be able to add one.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manifest.txt" ]]; then
+  default_conf=$(grep '/udaPlugins\.conf$' "$build_dir/install_manifest.txt" | sed -n '1p')
+  if [[ -n "$default_conf" ]]; then
+    conf_dir=$(dirname "$default_conf")
+    test_conf="$conf_dir/udaPlugins.test.conf"
+    [[ -f "$test_conf" ]] || { echo "error: $test_conf is not installed" >&2; exit 1; }
+    # Everything registered by default is registered in the opt-in file too
+    while IFS= read -r line; do
+      grep -qxF -- "$line" "$test_conf" || { echo "error: '$line' is in udaPlugins.conf but not in udaPlugins.test.conf" >&2; exit 1; }
+    done < "$default_conf"
+    found_test_plugin=0
+    for name in TESTPLUGIN TEMPLATEPLUGIN LEGACYTEST; do
+      grep -q "^$name," "$test_conf" || continue   # not built in this configuration
+      found_test_plugin=1
+      if grep -q "^$name," "$default_conf"; then
+        echo "error: test plugin $name is registered in the default $default_conf" >&2
+        exit 1
+      fi
+      [[ -f "$conf_dir/udaPlugins_$name.conf" ]] || { echo "error: $conf_dir/udaPlugins_$name.conf is not installed" >&2; exit 1; }
+    done
+    # Opt-in with install_plugin, on a copy of the installed configuration
+    install_plugin_script=$(grep '/bin/install_plugin$' "$build_dir/install_manifest.txt" | sed -n '1p')
+    if [[ $found_test_plugin == 1 && -n "$install_plugin_script" ]]; then
+      cp "$conf_dir"/udaPlugins*.conf "$work/"
+      python3 "$install_plugin_script" --config-dir "$work" install TESTPLUGIN
+      grep -q '^TESTPLUGIN,' "$work/udaPlugins.conf" || { echo "error: install_plugin did not register TESTPLUGIN" >&2; exit 1; }
+    fi
+  fi
+fi
+
 # Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
 # against it. A library whose install rule has no component lands in the default one and is lost here.
 component_has() {
