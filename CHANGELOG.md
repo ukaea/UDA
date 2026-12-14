@@ -1,13 +1,110 @@
 # Changelog
 
-UDA records its API and behaviour changes in the documentation rather than in this file.
+This file lists what to check when upgrading. The client API and ABI changes are listed in
+[docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
+<!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
-The changes to the client API, the plugin interface, the library ABI (the libraries are now
-`libuda_*.so.2.10`) and the C++ standard (C++17) are listed in
-[docs/api_changes.md](docs/api_changes.md). Native programs, wrappers and plugins built against 2.9.x
-must be rebuilt.
+### Upgrading to 2.10
+
+These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI details, see
+[docs/api_changes.md](docs/api_changes.md).
+
+**Rebuild everything that links UDA.**
+- The libraries now carry ABI version 2.10 (`libuda_client.so.2.10`, `libuda_client.2.10.dylib`,
+  `uda_client-2.10.dll`). Rebuild native programs, wrappers and plugins against 2.10.
+- On Linux and macOS the server refuses a plugin built for 2.9.x. Windows does not check, so rebuilding
+  is the only protection there.
+- Old plugin source builds with `uda_plugin()` only with `LEGACY_API`, plus `LINK_CLIENT` if it uses the
+  client API. pkg-config `uda-plugins` builds it unchanged.
+- A plugin that names its own libraries must link `-luda_plugins_legacy` before `-luda_client`. With
+  `-luda_plugins -luda_client`, the deprecated error and log functions bind to the client library's
+  copies, and on macOS the client then sees "no error details" and nothing is logged.
+
+**Plugin registry (`udaPlugins.conf`).**
+- The sixth field of an entry (index 5, counting from 0) is the plugin's interface version, and the
+  server now enforces it. A plugin registered as 1 gets no claims, and its `UDA_PLUGIN_LOG` calls do
+  nothing.
+- `BYTES`, `HELP` and `UDA` are version 2 in 2.10. A `udaPlugins.conf` kept from 2.9.3 registers them as
+  1, so they lose their logging and claims: take their entries from the 2.10 configuration.
+- The packages install the test plugins (`TESTPLUGIN`, `LEGACYTEST`, `TEMPLATEPLUGIN`) but register them
+  only in `udaPlugins.test.conf`. To opt in for basic functionality tests, run
+  `install_plugin install TESTPLUGIN`, or point `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`. A
+  `udaPlugins.conf` you edited and kept through an upgrade still registers them if it did before.
+- `UDA_PLUGIN_FAIL_ON_LOAD` is read as a boolean: 0/false/no/off turn it off, and unset or empty leaves
+  it off. 2.9.3 turned it on for any value, including `0`.
+
+<!-- Pending review on fix/rc4-packaging-2.10 (W6 follow-ups): the kept-udaPlugins.conf advice
+     (.rpmnew / .dpkg-dist merge, install_plugin on sites with their own plugins). Sync with the release
+     notes when it lands. -->
+
+**Session abort.**
+- When a 2.10 client cancels a request, its server process exits at once with status 151. Custom
+  systemd units need `SuccessExitStatus=0 151`; the installed `uda@.service` has it.
+- `UDA_SERVER_SESSION_ABORT=0` turns it off. A value that is not a boolean also turns it off, with a
+  warning. An empty value counts as unset, so abort stays on.
+
+**TLS and authentication.**
+- Clients verify the server's hostname on mutual-TLS connections too. A client that connects by an alias
+  or an IP address not in the server certificate fails after the upgrade.
+- `-DSSLAUTHENTICATION=ON` now means TLS plus OIDC (libcurl, jwt-cpp and toml++). For TLS only, build
+  with `-DENABLE_TLS=ON`.
+- A misspelt `UDA_SERVER_TLS_MODE` or `UDA_CLIENT_TLS_MODE`, or `UDA_SERVER_AUTHENTICATION` on a server
+  built without OIDC, refuses every connection.
+- With `UDA_SERVER_AUTHENTICATION` set, the server cache is not used.
+- The client sends its token once per connection, in the handshake. The server never keeps a token or
+  passes it to plugins.
+- A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
+  server's `refused_requests.log`.
+- While `UDA_AUTH_TOKEN` is set, the client does not use its file or memcached caches.
+- After a 706 (token expired) the client closes the connection, and the next request reconnects with the
+  token `UDA_AUTH_TOKEN` then holds.
+
+<!-- Pending review on fix/rc4-auth-2.10 (W2): the token, refusal-message, client-cache and 706 items above.
+     Sync with the release notes when it lands. -->
+
+**Landlock (source builds with `ENABLE_LANDLOCK=ON` only).**
+- Experimental in 2.10. It fails closed: on a kernel with Landlock ABI below 3 every connection is
+  dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10 `udaserver.cfg`.
+
+**Data values and shapes.**
+- Dimension values from plugin-supplied models (methods 0, 1 and 3) are decoded with corrected
+  arithmetic, so a float axis can change in its last bits.
+- A malformed dimension model fails the request with error 44 or 45 instead of returning bad data.
+- `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
+  is kept.
+- Subsets: `[0:10:3]` returns four points; rank-2 subsets along dimension 0 return correct values; value
+  bounds are compared in double precision, and `!=` and `!~=` are no longer swapped; a zero stride or an
+  out-of-range start is an error; an out-of-range end is clamped; a malformed subset fails the request.
+  Value subsets in signal-database XML now apply where they used to fail.
+- `UDA_DOWNLOADABLE_PATHS` matches whole path components: `/data` no longer allows `/data2`.
+
+**pyuda.**
+- After a parent process has used the connection, any call in a forked child raises
+  `pyuda.ClientException`. Make the first request in the workers, or use the `spawn` or `forkserver`
+  start methods.
+- `get_property('altrank')` returns an `int`, and `altdata` is a boolean flag.
+- `Client.test_connection()` makes its request from a separate Python interpreter;
+  `test_tcp_connection()` is a TCP-only check.
+
+**Logs.**
+- Timestamps are UTC with six-digit microseconds. Server log files are opened in append mode
+  (`UDA_LOG_MODE=w` restores truncation). `refused_requests.log` is always created. Check log parsers and
+  rotation.
+
+**Building.**
+- The C++ wrapper headers need C++17. The `uda-cpp` and `uda-fat-cpp` pkg-config modules add no `-std`
+  flag, so on a compiler that defaults to C++14 (GCC 8 on Rocky or RHEL 8) add
+  `-std=c++$(pkg-config --variable=cxx_std uda-cpp)`. The standalone C++ wrapper's CMake package sets it.
+- pkg-config: the `-shared` module variants (`uda-client-shared` and so on) are for consumers that link
+  the shared libraries.
+- The Java wrapper and `uda_server2` are no longer built by default.
+- CMake 3.14 or newer is required; the unit tests need 3.16 and the `.deb` needs 3.20.
+
+<!-- Pending review on fix/rc4-packaging-2.10 (W6 follow-ups): plain pkg-config modules move their
+     private libraries to Libs.private (no fmt or libxml2 needed for a shared build), and UDA_BUILD_TESTS.
+     Sync the two pkg-config and CMake bullets with the release notes when it lands. -->
 
 ## Earlier releases
 
