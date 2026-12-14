@@ -64,6 +64,17 @@ LIBRARY_API int udaCallPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const cha
 LIBRARY_API int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* plugin,
                                   IDAM_PLUGIN_INTERFACE* child);
 
+/**
+ * For hosts: name the interface the host is passing to the plugin about to run on this thread, and return the one it
+ * replaces (restore it after the call). A plugin registered for interface version 1 that uses the version 2 logging or
+ * claims API is warned about only for this interface, which the host built full-size; no field of any other interface
+ * is read for that. udaDispatchPlugin() and the server's udaInvokePlugin() do this.
+ */
+LIBRARY_API const IDAM_PLUGIN_INTERFACE* udaPluginSetHostInterface(const IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+/** Forget which plugins have been warned about (for tests: the warning is otherwise once per plugin per process). */
+LIBRARY_API void udaPluginResetVersionWarnings();
+
 //--------------------------------------------------------------------------------------------------------------------
 // Error reporting through the plugin interface
 //

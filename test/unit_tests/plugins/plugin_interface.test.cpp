@@ -535,17 +535,25 @@ TEST_CASE( "Invalid index ranges fail with an error instead of being misread", "
     }
 }
 
-// The warning is once per plugin for the life of the process, so each case below names a plugin of its own and has no
+struct HostInterface {
+    const IDAM_PLUGIN_INTERFACE* previous;
+    explicit HostInterface(const IDAM_PLUGIN_INTERFACE* interface) : previous(udaPluginSetHostInterface(interface)) {}
+    ~HostInterface() { udaPluginSetHostInterface(previous); }
+};
+
+// The warning is once per plugin for the life of the process: each case starts by forgetting earlier ones, and none has
 // sections (which would run the body again).
 TEST_CASE( "A version 1 plugin using the logging API is warned about once", "[plugin_interface][diagnostics]" )
 {
     Fixture f;
+    udaPluginResetVersionWarnings();
     CapturedLog captured;
     f.parent->log_function = capture_log;
     f.parent->log_context = &captured;
     f.parent->log_level = UDA_LOG_DEBUG;
     f.parent->interfaceVersion = 1;
     f.request.request = f.plugins[4].request;   // ARGSPLUGIN is the plugin being called
+    HostInterface host(f.parent.get());
 
     UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "first %d\n", 1);
     REQUIRE( captured.count == 1 );
@@ -561,11 +569,13 @@ TEST_CASE( "A version 1 plugin using the logging API is warned about once", "[pl
 TEST_CASE( "A version 1 plugin using the claims API is warned about, naming the claims API", "[plugin_interface][diagnostics]" )
 {
     Fixture f;
+    udaPluginResetVersionWarnings();
     CapturedLog captured;
     f.parent->log_function = capture_log;
     f.parent->log_context = &captured;
     f.parent->interfaceVersion = 1;
     f.request.request = f.plugins[1].request;   // FAILPLUGIN
+    HostInterface host(f.parent.get());
 
     REQUIRE( authPayloadValue("sub", f.parent.get()) == nullptr );
     REQUIRE( captured.count == 1 );
@@ -576,6 +586,7 @@ TEST_CASE( "A version 1 plugin using the claims API is warned about, naming the 
 TEST_CASE( "A version 2 plugin is not warned", "[plugin_interface][diagnostics]" )
 {
     Fixture f;
+    udaPluginResetVersionWarnings();
     CapturedLog captured;
     f.parent->log_function = capture_log;
     f.parent->log_context = &captured;
@@ -585,4 +596,46 @@ TEST_CASE( "A version 2 plugin is not warned", "[plugin_interface][diagnostics]"
     UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "v2 %d\n", 3);
     REQUIRE( captured.count == 1 );
     REQUIRE( captured.message == "v2 3" );
+}
+
+TEST_CASE( "A version 1 interface the host did not hand out is never read for the warning", "[plugin_interface][diagnostics]" )
+{
+    Fixture f;
+    udaPluginResetVersionWarnings();
+    f.parent->interfaceVersion = 1;
+    f.parent->log_function = reinterpret_cast<UDA_LOG_SINK_FUNCTION>(0x1);    // garbage, as in a struct a plugin built
+    f.request.request = f.plugins[4].request;
+
+    // Not registered as the host's interface: the call must not reach the "sink"
+    UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "no sink %d\n", 1);
+    REQUIRE( authPayloadValue("sub", f.parent.get()) == nullptr );
+}
+
+TEST_CASE( "The warning is once per invocation, then once per plugin", "[plugin_interface][diagnostics]" )
+{
+    Fixture f;
+    udaPluginResetVersionWarnings();
+    CapturedLog captured;
+    f.parent->log_function = capture_log;
+    f.parent->log_context = &captured;
+    f.parent->log_level = UDA_LOG_DEBUG;
+    f.parent->interfaceVersion = 1;
+    f.request.request = f.plugins[0].request;
+    {
+        HostInterface host(f.parent.get());
+        UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "a %d\n", 1);
+        UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "b %d\n", 2);
+    }
+    REQUIRE( captured.count == 1 );
+    {
+        HostInterface host(f.parent.get());     // the same plugin's next request
+        UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "c %d\n", 3);
+    }
+    REQUIRE( captured.count == 1 );
+    udaPluginResetVersionWarnings();            // forgotten: the next request warns again
+    {
+        HostInterface host(f.parent.get());
+        UDA_PLUGIN_LOG(f.parent.get(), UDA_LOG_INFO, "d %d\n", 4);
+    }
+    REQUIRE( captured.count == 2 );
 }

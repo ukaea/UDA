@@ -6,6 +6,7 @@
 #include <clientserver/errorLog.h>
 #include <logging/logging.h>
 #include <plugins/legacy/legacyPluginHooks.h>
+#include <plugins/udaPlugin.h>
 
 void udaHostPluginLog(void* context, int level, const char* file, int line, const char* message)
 {
@@ -56,7 +57,9 @@ int udaInvokePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGIN_DATA* 
     {
         UdaLegacyBracket bracket(plugin->pluginHandle, &plugin_interface->error_stack, udaHostPluginLog,
                                  plugin_interface->log_context, (int)udaGetLogLevel());
+        const IDAM_PLUGIN_INTERFACE* previous = udaPluginSetHostInterface(plugin_interface);
         err = plugin->idamPlugin(plugin_interface);
+        udaPluginSetHostInterface(previous);
     }
     udaMoveErrorsFromStack(&plugin_interface->error_stack);
 
