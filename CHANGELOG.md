@@ -30,14 +30,13 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   1, so they lose their logging and claims: take their entries from the 2.10 configuration.
 - The packages install the test plugins (`TESTPLUGIN`, `LEGACYTEST`, `TEMPLATEPLUGIN`) but register them
   only in `udaPlugins.test.conf`. To opt in for basic functionality tests, run
-  `install_plugin install TESTPLUGIN`, or point `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`. A
-  `udaPlugins.conf` you edited and kept through an upgrade still registers them if it did before.
+  `install_plugin install TESTPLUGIN`, or point `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`.
+- An edited `udaPlugins.conf` is kept through an upgrade, with its old registrations. The new one is
+  installed beside it as `udaPlugins.conf.rpmnew` (RPM) or `udaPlugins.conf.dpkg-dist` (DEB): merge it. On a
+  site with its own plugins, add the test plugins with `install_plugin install TESTPLUGIN` rather than
+  pointing `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`, which lists only the bundled plugins.
 - `UDA_PLUGIN_FAIL_ON_LOAD` is read as a boolean: 0/false/no/off turn it off, and unset or empty leaves
   it off. 2.9.3 turned it on for any value, including `0`.
-
-<!-- Pending review on fix/rc4-packaging-2.10 (W6 follow-ups): the kept-udaPlugins.conf advice
-     (.rpmnew / .dpkg-dist merge, install_plugin on sites with their own plugins). Sync with the release
-     notes when it lands. -->
 
 **Session abort.**
 - When a 2.10 client cancels a request, its server process exits at once with status 151. Custom
@@ -97,14 +96,17 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - The C++ wrapper headers need C++17. The `uda-cpp` and `uda-fat-cpp` pkg-config modules add no `-std`
   flag, so on a compiler that defaults to C++14 (GCC 8 on Rocky or RHEL 8) add
   `-std=c++$(pkg-config --variable=cxx_std uda-cpp)`. The standalone C++ wrapper's CMake package sets it.
-- pkg-config: the `-shared` module variants (`uda-client-shared` and so on) are for consumers that link
+- pkg-config: the plain modules have no `Requires.private`; the libraries needed only for static linking
+  are in `Libs.private`, so `pkg-config --cflags --libs uda-client` needs no fmt or libxml2 development
+  packages. When shared libraries are built, `-shared` variants (`uda-client-shared` and so on) list only
   the shared libraries.
+- Installed headers: `server/pluginInterface.h` (host functions, `extern "C"`) is new; `udaGetData()` takes
+  an opaque `const AUTH_PAYLOAD*`, so no installed header needs nlohmann/json.
 - The Java wrapper and `uda_server2` are no longer built by default.
 - CMake 3.14 or newer is required; the unit tests need 3.16 and the `.deb` needs 3.20.
+  `-DUDA_BUILD_TESTS=OFF` (default `ON`) skips the tests, so a server build then needs only 3.14 and does
+  not download Catch2.
 
-<!-- Pending review on fix/rc4-packaging-2.10 (W6 follow-ups): plain pkg-config modules move their
-     private libraries to Libs.private (no fmt or libxml2 needed for a shared build), and UDA_BUILD_TESTS.
-     Sync the two pkg-config and CMake bullets with the release notes when it lands. -->
 
 ## Earlier releases
 
