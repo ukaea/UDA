@@ -35,8 +35,14 @@ add_library( test_c_headers OBJECT c_headers.c )
 target_include_directories( test_c_headers PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver ${CMAKE_BINARY_DIR}/source )
 target_link_libraries( test_c_headers PRIVATE client-static )
 
-# A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling
+# A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling.
+# The cases for the client's own write (clientWriteout) are always built; the one for client2's write function only where
+# client2 is (not in 2.10).
 add_executable( test_sigpipe_write sigpipe_write.test.cpp )
 target_include_directories( test_sigpipe_write PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
-target_link_libraries( test_sigpipe_write PRIVATE client2-static Catch2::Catch2WithMain )
+target_link_libraries( test_sigpipe_write PRIVATE client-static Catch2::Catch2WithMain )
+if( TARGET client2-static )
+  target_compile_definitions( test_sigpipe_write PRIVATE UDA_TEST_CLIENT2 )
+  target_link_libraries( test_sigpipe_write PRIVATE client2-static )
+endif()
 add_test( NAME TestSigpipeWrite COMMAND test_sigpipe_write )

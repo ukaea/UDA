@@ -1,6 +1,5 @@
 // A client write to a peer that has closed the connection must fail with EPIPE without raising SIGPIPE, and must leave
-// the application's SIGPIPE handling as it was. Tested through uda::client::writeout (client2), and for the sequence
-// clientWriteout() (client) runs: SigpipeGuard, then udaWriteAll on a socket that the session canceller has published.
+// the application's SIGPIPE handling as it was. Tested for the sequence clientWriteout() (client) runs: SigpipeGuard, then udaWriteAll on a socket that the session canceller has published.
 #include <catch2/catch_test_macros.hpp>
 
 #ifndef _WIN32
@@ -14,7 +13,9 @@
 #include <authentication/sigpipeGuard.h>
 #include <clientserver/sessionCancel.h>
 #include <clientserver/socketIO.h>
-#include <client2/connection.hpp>
+#ifdef UDA_TEST_CLIENT2
+#  include <client2/connection.hpp>   // client2 is not built in 2.10: its case is compiled only where it is
+#endif
 
 namespace {
 
@@ -89,6 +90,7 @@ int write_to_closed_peer(int& write_errno)
     return rc;
 }
 
+#ifdef UDA_TEST_CLIENT2
 // The real client2 write function, on a socket published as Connection does when it connects
 int client2_write_to_closed_peer()
 {
@@ -106,9 +108,11 @@ int client2_write_to_closed_peer()
     close(fds[0]);
     return result;
 }
+#endif // UDA_TEST_CLIENT2
 
 } // namespace
 
+#ifdef UDA_TEST_CLIENT2
 TEST_CASE( "uda::client::writeout to a closed peer returns -2, raises no SIGPIPE and changes no signal state",
            "[sigpipe]" )
 {
@@ -124,6 +128,7 @@ TEST_CASE( "uda::client::writeout to a closed peer returns -2, raises no SIGPIPE
     REQUIRE( after.same_as(before) );
     REQUIRE( !sigpipe_pending() );
 }
+#endif // UDA_TEST_CLIENT2
 
 TEST_CASE( "A write to a closed peer fails with EPIPE, raises no SIGPIPE and changes no signal state", "[sigpipe]" )
 {

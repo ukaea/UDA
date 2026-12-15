@@ -66,7 +66,7 @@ add_subdirectory( authentication )
 add_subdirectory( structures )
 add_subdirectory( clientserver )
 add_subdirectory( client )
-add_subdirectory( client2 )
+# client2 (experimental, unused in production) is not built in 2.10
 if( ENABLE_CAPNP )
   add_compile_definitions( CAPNP_ENABLED=1 )
   add_subdirectory( serialisation )
@@ -78,9 +78,7 @@ endif()
 
 if( NOT CLIENT_ONLY )
   add_subdirectory( server )
-  if( ENABLE_SERVER2 )
-    add_subdirectory( server2 )
-  endif()
+  # server2 (experimental, unused in production) is not built in 2.10: ENABLE_SERVER2 is refused in the top-level file
   add_subdirectory( plugins )
 endif()
 
