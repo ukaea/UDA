@@ -102,11 +102,12 @@ a handled kind is denied and the server cannot even read its plugin configuratio
 so a Landlock build needs a policy to serve requests. `UDA_LANDLOCK=OFF` disables
 enforcement and ignores the lists; the server logs a warning when it does. An empty
 `UDA_LANDLOCK` is the same as none: the build default applies, or enforcement when any of
-the path lists is set. Any other value of `UDA_LANDLOCK` (a typo, for example) stops the
+the path lists is set to a non-empty value. Any other value of `UDA_LANDLOCK` (a typo, for example) stops the
 server from starting, rather than risking running unconfined.
 
 A build without Landlock support does not enforce by default. Setting
-`UDA_LANDLOCK=ON`, or any of the path lists, requests a policy it cannot apply, so
+`UDA_LANDLOCK=ON`, or any of the path lists set to a non-empty value (an empty list is the same
+as none), requests a policy it cannot apply, so
 the server refuses to start rather than running unconfined.
 
 When the policy cannot be parsed or applied, the server exits before it can send

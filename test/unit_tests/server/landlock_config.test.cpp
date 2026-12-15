@@ -83,3 +83,28 @@ TEST_CASE("path lists without UDA_LANDLOCK request enforcement", "[landlock_conf
     CHECK(policy_from_environment(false).enabled);
     clear_environment();
 }
+
+TEST_CASE("an empty path list is unset: it requests no policy", "[landlock_config]")
+{
+    for (const char* name : {"UDA_LANDLOCK_READONLY_PATHS", "UDA_LANDLOCK_READWRITE_PATHS", "UDA_LANDLOCK_EXECUTE_PATHS"}) {
+        INFO(name);
+        clear_environment();
+        setenv(name, "", 1);
+        // A build without Landlock (default off): nothing requested, so nothing to refuse
+        CHECK_FALSE(policy_from_environment(false).enabled);
+        // A Landlock build (default on): the default is unchanged, with no paths granted
+        const auto policy = policy_from_environment(true);
+        CHECK(policy.enabled);
+        CHECK(policy.readonly_paths.empty());
+        CHECK(policy.readwrite_paths.empty());
+        CHECK(policy.execute_paths.empty());
+        // ... and with the switch off, off
+        setenv("UDA_LANDLOCK", "off", 1);
+        CHECK_FALSE(policy_from_environment(true).enabled);
+        unsetenv("UDA_LANDLOCK");
+        // A non-empty one still requests a policy
+        setenv(name, "/usr", 1);
+        CHECK(policy_from_environment(false).enabled);
+    }
+    clear_environment();
+}

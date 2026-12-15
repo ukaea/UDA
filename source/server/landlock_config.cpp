@@ -52,8 +52,10 @@ uda::server::landlock::PathPolicy uda::server::landlock::policy_from_environment
         }
         policy.enabled = *parsed;
     } else {
-        policy.enabled = enabled_by_default || std::getenv(readonly_paths_var) != nullptr ||
-                         std::getenv(readwrite_paths_var) != nullptr || std::getenv(execute_paths_var) != nullptr;
+        // A path list that is exported but empty is unset too: it requests no policy
+        using uda::common::env_config::get_setting;
+        policy.enabled = enabled_by_default || get_setting(readonly_paths_var) != nullptr ||
+                         get_setting(readwrite_paths_var) != nullptr || get_setting(execute_paths_var) != nullptr;
     }
     if (!policy.enabled)
         return policy;
