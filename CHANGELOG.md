@@ -71,8 +71,9 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - Experimental in 2.10. It fails closed: on a kernel without Landlock enabled or with Landlock ABI below 3
   every connection is dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10
   `udaserver.cfg`.
-- `UDA_LANDLOCK` is strict: an empty or unrecognised value drops every connection. In builds without
-  Landlock (the packages), leave it and the `UDA_LANDLOCK_*_PATHS` variables unset, or set it off.
+- An unrecognised `UDA_LANDLOCK` value drops every connection; empty counts as unset. In builds without
+  Landlock (the packages), leave the `UDA_LANDLOCK_*_PATHS` variables unset, or set `UDA_LANDLOCK=off`:
+  setting paths requests a policy, which such a build refuses.
 - With an OIDC CA bundle set, list that file in `UDA_LANDLOCK_READONLY_PATHS`. A missing entry is not
   caught at start-up; the identity-provider fetches fail instead (702 or 703).
 
