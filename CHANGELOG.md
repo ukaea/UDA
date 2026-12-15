@@ -124,7 +124,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   add `--static`. If you took the libxml2 include path or fmt from `uda-client`, use their own modules.
   Cap'n Proto builds have a `uda-serialisation` module for the serialisation API, and no longer give every
   `uda-client` consumer Cap'n Proto's flags (2.9.3's `Requires: capnp`): if your code uses Cap'n Proto
-  headers itself, ask for `capnp` directly. When shared libraries are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
+  headers itself, ask for `capnp` directly. memcached, client2 and server2 are not built in 2.10. When
+  shared libraries are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
 - Installed headers: `server/pluginInterface.h` (host functions, `extern "C"`) is new; `udaGetData()` takes
   an opaque `const AUTH_PAYLOAD*`, so no installed header needs nlohmann/json.
 - The Java wrapper is no longer built by default.

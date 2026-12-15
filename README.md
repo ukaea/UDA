@@ -62,7 +62,6 @@ UDA requires the following to packages in order to build:
 | capnproto | | |
 | tirpc | | |
 | boost | | C++, Python & HTTP wrappers |
-| LibMemcached | | to enable caching |
 | python | \> 3.0 | Python wrapper |
 
 
