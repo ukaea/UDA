@@ -211,6 +211,7 @@ is never ambiguous which policy is in force.
 | `UDA_SERVER_OIDC_ALLOW_NO_EXP` | `0` | Accept validly signed tokens that carry no `exp` claim. Such a token never expires, so its session lasts as long as the connection. Refused (error 704) by default |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | Lifetime of the in-process JWKS cache, seconds. Applies with the config file too. Under inetd each connection is a new process, so the cache is never reused and every connection fetches the keys; see `authentication-deployment.md`, "Requests to the IdP" |
 | `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below. `required` (the default) or `none`; anything else is a configuration error |
+| `UDA_SERVER_OIDC_CA_BUNDLE` | unset | PEM file of the CA(s) that sign the IdP's HTTPS certificate, for a private CA. It **replaces** the system trust store for that provider's discovery and key fetches (redirects included): public CAs are not trusted for it. Unset: the system store, as before. With the config file it is the default for a provider with no `ca_bundle` of its own. The file must exist and be readable or the server refuses with 701; the path appears only in the server log. Under Landlock add it to `UDA_LANDLOCK_READONLY_PATHS` |
 | `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
 | `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
@@ -280,6 +281,7 @@ Each provider takes these keys:
 | `audience` | — | Required `aud` value. Setting it enables audience verification |
 | `required_claims` | — | Claim policy: an array with one rule per element, or one semicolon-separated string |
 | `jwks_uri` | — | Explicit JWKS endpoint; skips discovery |
+| `ca_bundle` | — | PEM file of the CA(s) trusted for this provider's HTTPS fetches; replaces the system store. Overrides `UDA_SERVER_OIDC_CA_BUNDLE` |
 | `allowed_algs` | `["RS256"]` | Accepted signing algorithms |
 | `verify_issuer` | `true` | May be `false` only when there is a single provider |
 | `verify_audience` | `true` when an audience is set | Verify the `aud` claim |
@@ -401,7 +403,7 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | --- | --- | --- |
 | 700 | `TOKEN_MISSING` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
 | 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, the discovery document names a different issuer, an `http` discovery URL or `jwks_uri` was refused (unless `UDA_SERVER_OIDC_ALLOW_HTTP` is set), or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
-| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, no `jwks_uri`), or the issuer's TLS certificate is not trusted (system CA store; see [Identity provider over HTTPS]({{ '/authentication-deployment' | relative_url }}#identity-provider-over-https)) |
+| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, no `jwks_uri`), or the issuer's TLS certificate is not trusted (system CA store, or the provider's `ca_bundle`; see [Identity provider over HTTPS]({{ '/authentication-deployment' | relative_url }}#identity-provider-over-https)) |
 | 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material), or the JWKS host's TLS certificate is not trusted |
 | 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, no usable `exp` claim (unless `allow_no_exp` is set), or an `exp`, `nbf` or `iat` more than 9e9 seconds from the epoch (year 2255) |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
