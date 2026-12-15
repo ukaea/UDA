@@ -36,7 +36,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   site with its own plugins, add the test plugins with `install_plugin install TESTPLUGIN` rather than
   pointing `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`, which lists only the bundled plugins.
 - A request to a registered plugin whose library could not be loaded fails with 999 ("Plugin NAME is
-  registered but could not be loaded …; see server log"), where 2.9.3 returned empty data and no error.
+  registered but could not be loaded …; see server log"; for a library built against another UDA version,
+  a message telling you to rebuild it), where 2.9.3 returned empty data and no error.
 - `UDA_PLUGIN_FAIL_ON_LOAD` is read as a boolean: 0/false/no/off turn it off, and unset or empty leaves
   it off. 2.9.3 turned it on for any value, including `0`.
 

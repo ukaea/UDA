@@ -93,7 +93,7 @@ All flags default to off. "Server" in the last column means the option changes w
 | `IDLE_TIMEOUT` | `PROP_IDLE_TIMEOUT` | `idleTimeout` | off | Count the timeout as idle time between requests rather than total lifetime. | Server |
 | `VERBOSE` | `PROP_VERBOSE` | `verbose` | off | Client log level INFO. | Client |
 | `DEBUG` | `PROP_DEBUG` | `debug` | off | Client log level DEBUG. | Client |
-| `FILE_CACHE` | — | `fileCache` | off | Save data to local cache files; they are read back only in builds with memcached support (see the release notes, Known limitations). | Client |
+| `FILE_CACHE` | — | `fileCache` | off | Save data to local cache files; they are read back only in builds with memcached support (see the release notes, Known limitations). Not used while `UDA_AUTH_TOKEN` is set (see [Authentication](authentication.md#client-caches)). | Client |
 | `REUSE_LAST_HANDLE` | — | `reuseLastHandle` | off | Reuse the last data handle for the next request. The application must already have freed it. | Client |
 | `FREE_AND_REUSE_LAST_HANDLE` | — | `freeAndReuseLastHandle` | off | Free the data held by the last handle and reuse that handle for the next request. | Client |
 
