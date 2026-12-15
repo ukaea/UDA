@@ -34,6 +34,13 @@ UDA_ERROR_DEPRECATED LIBRARY_API void concatUdaError(UDA_ERROR_STACK* errorstack
 UDA_ERROR_DEPRECATED LIBRARY_API void freeIdamErrorStack(UDA_ERROR_STACK* errorstack);
 UDA_ERROR_DEPRECATED LIBRARY_API void closeUdaError(void);
 
+/**
+ * Remove the errors recorded since the stack held mark errors (udaNumErrors() at that time) and return how many there
+ * were. The first removed message is copied to first_msg if it is not null (len is its size). For work whose failure
+ * must not fail the request that triggered it, such as writing a cache.
+ */
+LIBRARY_API int udaDiscardErrorsSince(int mark, char* first_msg, size_t len);
+
 LIBRARY_API void udaErrorLog(CLIENT_BLOCK client_block, REQUEST_BLOCK request_block, UDA_ERROR_STACK* error_stack);
 
 /**

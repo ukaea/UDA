@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "cache.h"
+#include "cacheWriteGuard.hpp"
 
 #ifdef NOLIBMEMCACHED
 
@@ -247,6 +248,8 @@ uda::cache::cache_write(uda::cache::UdaCache* cache, const REQUEST_DATA* request
     if (cache == nullptr) {
         return -1;      // no cache is open (none configured, or the server does not cache under authentication)
     }
+
+    CacheWriteGuard guard("memcache entry");
 
 #ifdef CACHEDEV
     if (!data_block->cachePermission) {

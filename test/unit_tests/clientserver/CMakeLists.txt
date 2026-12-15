@@ -31,6 +31,12 @@ target_include_directories( test_cache_dims PRIVATE ${CMAKE_SOURCE_DIR}/source $
 target_link_libraries( test_cache_dims PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestCacheDims COMMAND test_cache_dims )
 
+# A failed cache write does not fail the request
+add_executable( test_cache_write_failure cache_write_failure.test.cpp )
+target_include_directories( test_cache_write_failure PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_write_failure PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCacheWriteFailure COMMAND test_cache_write_failure )
+
 add_executable( test_batch_reply batch_reply.test.cpp )
 target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_batch_reply PRIVATE client-static Catch2::Catch2WithMain )
