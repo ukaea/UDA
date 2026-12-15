@@ -11,5 +11,4 @@ Version: @PROJECT_VERSION@
 Cflags: -I${includedir}
 Libs: -L${libdir} -luda_client
 Requires: @UDA_PC_REQUIRES@
-Requires.private: @UDA_PC_REQUIRES_PRIVATE@
 Libs.private: @UDA_PC_LIBS_PRIVATE@

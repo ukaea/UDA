@@ -342,7 +342,9 @@ install(
   COMPONENT server
 )
 
-# Not installed: landlock.h, pluginInterface.h, serverParseServerSide.h (internal to the server)
+# Not installed: landlock.h, serverParseServerSide.h (internal to the server). pluginInterface.h is: it declares the host
+# functions (udaInitHostPluginInterface(), udaInvokePlugin(), udaCreatePluginInterface(), ...) for a program that links
+# libuda_server and calls plugins; plugins themselves do not link them (libuda_plugins has no server).
 set( INSTALL_HEADER_FILES
   applyXML.h
   closeServerSockets.h
@@ -352,6 +354,7 @@ set( INSTALL_HEADER_FILES
   getServerEnvironment.h
   initPluginList.h
   makeServerRequestBlock.h
+  pluginInterface.h
   serverGetData.h
   serverLegacyPlugin.h
   serverPlugin.h

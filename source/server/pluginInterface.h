@@ -2,6 +2,11 @@
 #define UDA_SERVER_PLUGININTERFACE_H
 
 #include <plugins/pluginStructs.h>
+#include <clientserver/export.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * Host-side helpers for calling plugins. Every site that calls a plugin entry point does so in two steps:
@@ -18,7 +23,7 @@
  * Zero every field of the interface and install the host logging sink. The interface version is set to the host's
  * maximum until udaInvokePlugin() negotiates it with the plugin being called.
  */
-void udaInitHostPluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
+LIBRARY_API void udaInitHostPluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 /**
  * Call a plugin's entry point:
@@ -31,18 +36,22 @@ void udaInitHostPluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
  *
  * @return the plugin's return code, or 999 (with an error recorded) if the plugin could not be called
  */
-int udaInvokePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGIN_DATA* plugin);
+LIBRARY_API int udaInvokePlugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGIN_DATA* plugin);
 
 /**
  * Host logging sink installed by udaInitHostPluginInterface(). context is the plugin's format name (or NULL).
  */
-void udaHostPluginLog(void* context, int level, const char* file, int line, const char* message);
+LIBRARY_API void udaHostPluginLog(void* context, int level, const char* file, int line, const char* message);
 
 /**
  * Create a stand-alone host plugin interface for request, with the server environment and a freshly initialised
  * plugin list. Free with udaFreePluginInterface().
  */
-IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request);
-void udaFreePluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
+LIBRARY_API IDAM_PLUGIN_INTERFACE* udaCreatePluginInterface(const char* request);
+LIBRARY_API void udaFreePluginInterface(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // UDA_SERVER_PLUGININTERFACE_H

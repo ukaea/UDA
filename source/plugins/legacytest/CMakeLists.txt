@@ -18,6 +18,7 @@ include( plugins )
 
 uda_plugin(
   LEGACY_API
+  TEST_PLUGIN
   NAME LEGACYTEST
   ENTRY_FUNC legacyTestPlugin
   DESCRIPTION "Test plugin for the deprecated plugin API"

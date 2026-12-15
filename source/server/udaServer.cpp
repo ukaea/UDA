@@ -615,9 +615,10 @@ static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADAT
 
     if (!cache_hit) {
         int depth = 0;
+        const AUTH_PAYLOAD claims{ &auth_payload };
         err = udaGetData(&depth, request, client_block, data_block, &metadata->data_source, &metadata->signal_rec,
                          &metadata->signal_desc, actions_desc, actions_sig, &pluginList, log_malloc_list,
-                         user_defined_type_list, &socket_list, protocol_version, auth_payload);
+                         user_defined_type_list, &socket_list, protocol_version, &claims);
     }
 
     // A block whose dimensions cannot be sent is this request's failure, not the reply's: find out here, before the
@@ -1148,10 +1149,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
         DATA_BLOCK* data_block = &data_block_list->data[i];
         int depth = 0;
+        const AUTH_PAYLOAD claims{ &auth_payload };
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
-                         auth_payload);
+                         &claims);
 
         // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
         // not check, so a truncated entry would be cached. The invalid block is reported to the client instead.

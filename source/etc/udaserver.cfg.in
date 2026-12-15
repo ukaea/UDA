@@ -32,6 +32,9 @@ export UDA_PORT=@UDA_SERVER_PORT@
 # Plugin Registration + Structure Passing configuration
 
 export UDA_PLUGIN_CONFIG=@UDA_INSTALL_FULL_PLUGIN_CONFIGDIR@/udaPlugins.conf
+# The test plugins (TESTPLUGIN, TEMPLATEPLUGIN, LEGACYTEST) are installed but not registered in udaPlugins.conf. To run them,
+# for basic functionality tests, point this at udaPlugins.test.conf in the same directory (all the plugins), or run
+# "install_plugin install TESTPLUGIN".
 # Load each plugin library when it is first used instead of every library at start (each connection is its own server
 # process, so this saves loading plugins a connection never calls). Off by default; see docs/api_changes.md.
 #export UDA_PLUGIN_LAZY_LOAD=1

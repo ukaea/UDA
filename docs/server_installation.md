@@ -19,7 +19,7 @@ nav_order: 2
 | Name              | Minimum Version          |
 |-------------------|--------------------------|
 | C++ compiler      | c++17 compliant compiler |
-| CMake             | 3.0                      |
+| CMake             | 3.14 (3.16 to build the tests, which fetch Catch2: configure with `-DUDA_BUILD_TESTS=OFF` to build without them on 3.14; 3.20 to build the `.deb`)  |
 | Boost             | 1.65                     |
 | OpenSSL version 1 | 1.1                      |
 | pkg-config        | 0.29                     |
@@ -74,7 +74,7 @@ The paths are those of a package built with the `SYSTEM` layout and prefix `/usr
 | `/usr/bin` | `uda_server`, `uda_cli`, `install_plugin` |
 | `/usr/lib64` (RPM), `/usr/lib/<multiarch>` (DEB) | the UDA libraries; plugins under `uda/plugins` |
 | `/usr/include/uda` | headers |
-| `/etc/uda` | `udaserver.cfg`, `xinetd.conf`, `udagenstruct.conf`, `README.md`, `launchd.udaserver.plist` (unused on Linux), `machine.d/`, the plugin registry `plugins/udaPlugins.conf` and one `udaPlugins_<NAME>.conf` per bundled plugin, `plugins.d/` |
+| `/etc/uda` | `udaserver.cfg`, `xinetd.conf`, `udagenstruct.conf`, `README.md`, `launchd.udaserver.plist` (unused on Linux), `machine.d/`, the plugin registry `plugins/udaPlugins.conf`, `plugins/udaPlugins.test.conf` (the same plus the test plugins) and one `udaPlugins_<NAME>.conf` per bundled plugin, `plugins.d/` |
 | `/usr/libexec/uda` | `udaserver.sh`, the script that each connection runs, and `rc.uda` |
 | `/usr/lib/systemd/system` | `uda.socket` (port 56565) and `uda@.service` |
 | `/usr/lib/sysusers.d/uda.conf` | creates the `uda` service user and group |
@@ -100,8 +100,18 @@ The paths are those of a package built with the `SYSTEM` layout and prefix `/usr
 - **TLS keys.** The server reads its certificate and private key as `uda`. Make the key `root:uda` with mode `0640`,
   in a directory that is `root:uda` and `0750`; see [Deploying UDA with TLS and OIDC
   authentication](/UDA/authentication-deployment). A key readable only by root makes every TLS connection fail.
-- **Bundled plugins.** The registry includes the test plugins `TESTPLUGIN`, `LEGACYTEST` and `TEMPLATEPLUGIN`.
-  Remove their entries from `/etc/uda/plugins/udaPlugins.conf` on a production server if they are not wanted.
+- **Test plugins.** `TESTPLUGIN`, `LEGACYTEST` and `TEMPLATEPLUGIN` are installed, but `/etc/uda/plugins/udaPlugins.conf`
+  does not register them, so a default server does not run them. To test the basic functionality of a server, either
+  point `UDA_PLUGIN_CONFIG` at `/etc/uda/plugins/udaPlugins.test.conf` (the default registry plus the test plugins; set
+  it in `/etc/uda/machine.d/<host>.cfg` or `udaserver.cfg`), or register one with `install_plugin install TESTPLUGIN`
+  and remove it again with `install_plugin uninstall TESTPLUGIN`. On a site that has added its own plugins prefer
+  `install_plugin`: `udaPlugins.test.conf` is a snapshot of the default registry, so pointing `UDA_PLUGIN_CONFIG` at it
+  leaves out the site's own plugins.
+- **Upgrading a kept `udaPlugins.conf`.** A `udaPlugins.conf` you edited is kept on upgrade (the new one is written as
+  `udaPlugins.conf.rpmnew`, or offered as `.dpkg-dist`), and it keeps its old lines. Merge the new file in: the test
+  plugins are no longer registered by default (remove their entries), and the registration of other bundled plugins
+  changed. The sixth field (index 5, the interface version) of `HELP`, `BYTES` and `UDA` is now 2, and a line left at the old
+  value registers the plugin as a version 1 plugin.
 
 ### Supported distributions
 
@@ -130,6 +140,7 @@ Cmake configuration options
 |BUILD_SHARED_LIBS:BOOL | ON | Build shared libraries|
 |CMAKE_INSTALL_PREFIX:PATH | /usr/local | Install path prefix, prepended onto install directories.|
 |UDA_INSTALL_LAYOUT:STRING | LEGACY | Installation layout. `LEGACY` preserves the prefix-local UDA tree; `SYSTEM` uses GNU system directories and places configuration under `/etc/uda`.|
+|UDA_BUILD_TESTS:BOOL | ON | Build the tests in `test/`. They fetch Catch2 (which needs CMake 3.16) even with `UDA_FETCH_DEPENDENCIES=OFF`; the package builds in `docker/` turn them off. In a `CLIENT_ONLY` build the client unit tests are `UDA_CLIENT_UNIT_TESTS`, which is also gated by `UDA_BUILD_TESTS`. |
 |UDA_INSTALL_PKGCONFIG:BOOL | ON on Unix; OFF on Windows | Install legacy Unix pkg-config compatibility metadata. CMake package exports are always installed.|
 |CMAKE_BUILD_TYPE:STRING | Debug | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
 |UDA_SERVER_HOST:STRING | `hostname` | define hostname in server configuration files|

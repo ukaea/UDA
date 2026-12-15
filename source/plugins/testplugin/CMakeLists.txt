@@ -18,6 +18,7 @@ endif()
 include( plugins )
 
 uda_plugin(
+  TEST_PLUGIN
   NAME TESTPLUGIN
   ENTRY_FUNC testplugin
   DESCRIPTION "Generate Test Data"
