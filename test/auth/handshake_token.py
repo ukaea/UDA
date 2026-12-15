@@ -35,18 +35,25 @@ def client(library, port):
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
     uda.getIdamErrorMsg.argtypes = [ctypes.c_int]
     uda.getIdamErrorMsg.restype = ctypes.c_char_p
+    uda.getIdamServerErrorStackSize.restype = ctypes.c_int
+    uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
     for line in sys.stdin:
         if line.strip() != "get":
             break
         handle = uda.idamGetAPIWithHost(REQUEST.encode(), b"", b"127.0.0.1", int(port))
         error = uda.getIdamErrorCode(handle) if handle >= 0 else handle
-        print(json.dumps({"handle": handle, "error": error}), flush=True)
+        # what the server told the client: the server error stack, as uda_connect_check prints it
+        message = " | ".join((uda.getIdamServerErrorStackRecordMsg(i) or b"").decode(errors="replace")
+                             for i in range(uda.getIdamServerErrorStackSize()))
+        print(json.dumps({"handle": handle, "error": error, "message": message}), flush=True)
 
 
 class Rig:
-    def __init__(self, root, server, library, plugin, lifetime=600, skew="60", auth=True, token=None):
+    def __init__(self, root, server, library, plugin, lifetime=600, skew="60", auth=True, token=None,
+                 idp_tls=None, extra_server_env=None, auth_toml=None):
         self.root, self.server, self.library = root, server, library
-        self.issuer = Issuer(root)
+        self.issuer = Issuer(root, tls=idp_tls)
         (root / "plugins.conf").write_text(
             f"TESTPLUGIN,function,testplugin,{Path(plugin).name},*,1,1,1,Test,TESTPLUGIN::test1()\n")
         base = {k: v for k, v in os.environ.items() if not k.startswith("UDA_") and k != "LD_PRELOAD"}
@@ -60,8 +67,17 @@ class Rig:
             UDA_PLUGIN_DIR=str(Path(plugin).parent), UDA_LANDLOCK="false", UDA_SERVER_TLS_MODE="off",
             UDA_SERVER_OIDC_ISSUER=self.issuer.url,
             UDA_SERVER_OIDC_AUDIENCE="uda", UDA_SERVER_OIDC_ALLOW_HTTP="1", UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS=skew, UDA_ALLOW_TOKEN_WITHOUT_TLS="1")
+        if idp_tls:
+            del self.server_env["UDA_SERVER_OIDC_ALLOW_HTTP"]  # the identity provider is HTTPS: no plain-HTTP override
         if auth:
             self.server_env["UDA_SERVER_AUTHENTICATION"] = "OIDC"
+        self.server_env.update(extra_server_env or {})
+        if auth_toml is not None:
+            # Providers from the file: the per-provider variables are a conflict with it
+            for name in ("UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_AUDIENCE", "UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS"):
+                self.server_env.pop(name, None)
+            (root / "auth.toml").write_text(auth_toml(self.issuer.url))
+            self.server_env["UDA_SERVER_AUTH_CONFIG"] = str(root / "auth.toml")
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(5)

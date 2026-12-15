@@ -52,6 +52,10 @@ if( NOT WIN32 AND ENABLE_OIDC_AUTH AND TARGET server-exe AND TARGET client-share
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/auth/handshake_token.py
       $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
     set_tests_properties( AuthHandshakeToken PROPERTIES TIMEOUT 180 )
+    add_test( NAME AuthIdpCaBundle
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/auth/idp_ca_bundle.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( AuthIdpCaBundle PROPERTIES TIMEOUT 240 )
   endif()
 endif()
 

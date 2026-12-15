@@ -21,6 +21,9 @@ using HttpFetcher = std::function<std::string(const std::string& url)>;
 // Throws AuthError(DiscoveryFailed|JwksFetchFailed, ...) on network or HTTP error.
 std::string curl_http_fetch(const std::string& url);
 
+// The same, for one provider: its ca_bundle (when set) replaces the system trust store for every fetch it makes.
+HttpFetcher curl_http_fetcher(const OidcConfig& cfg);
+
 // Validate a bearer token using the provided OIDC config and HTTP fetcher.
 // This is the primary testable entry point — inject a mock fetcher in tests.
 // Throws AuthError on any validation failure; never logs the raw token value.

@@ -160,6 +160,11 @@ std::string perform_request(const std::string& url, const std::string* body,
     const bool follow = body == nullptr && opts.max_redirects > 0;
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION,    follow ? 1L : 0L);
     curl_easy_setopt(handle, CURLOPT_MAXREDIRS,         follow ? opts.max_redirects : 0L);
+    if (!opts.ca_bundle.empty()) {
+        // Replace the system store rather than add to it: a CAINFO with no CAPATH makes OpenSSL load only this file
+        curl_easy_setopt(handle, CURLOPT_CAINFO, opts.ca_bundle.c_str());
+        curl_easy_setopt(handle, CURLOPT_CAPATH, nullptr);
+    }
     if (https_only) {
         // The scheme check covers only the first URL; stop redirects from downgrading
         // the transfer to plain HTTP (or any other protocol).

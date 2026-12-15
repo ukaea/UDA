@@ -23,6 +23,10 @@ struct HttpOptions {
     // Callers talking to a local, deployment-private service (the help plugin's
     // authorisation endpoint, say) set this false.
     bool require_https      = true;
+    // PEM file of the CA(s) that sign the server's certificate. Empty: the system trust store, as ever. When set it
+    // REPLACES the system store for this request (CURLOPT_CAINFO, with no CAPATH), redirects included, so a
+    // provider on a private CA is trusted without trusting every public CA for it, and the converse.
+    std::string ca_bundle;
 };
 
 // Fails on HTTP 4xx/5xx, follows redirects up to the configured limit (GET only).

@@ -189,6 +189,9 @@ AuthGateResult check_oidc_client_auth(
     try {
         const OidcConfig& cfg = select_provider(config, token);
         gate.cfg = &cfg;
+        if (!fetcher) {
+            fetcher = curl_http_fetcher(cfg);
+        }
         result.auth_payload       = authenticate(token, cfg, fetcher);
         result.provider_name      = cfg.name;
         result.clock_skew_seconds = cfg.clock_skew_seconds;

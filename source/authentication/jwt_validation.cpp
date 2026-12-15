@@ -194,6 +194,13 @@ std::string curl_http_fetch(const std::string& url)
     return http_get(url); // defaults are the OIDC discovery/JWKS policy
 }
 
+HttpFetcher curl_http_fetcher(const OidcConfig& cfg)
+{
+    HttpOptions options; // defaults are the OIDC discovery/JWKS policy
+    options.ca_bundle = cfg.ca_bundle;
+    return [options](const std::string& url) { return http_get(url, options); };
+}
+
 // -------------------------------------------------------------------------
 // TokenVerifier — resolves JWKS URI and verifies tokens
 
