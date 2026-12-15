@@ -211,7 +211,7 @@ is never ambiguous which policy is in force.
 | `UDA_SERVER_OIDC_ALLOW_NO_EXP` | `0` | Accept validly signed tokens that carry no `exp` claim. Such a token never expires, so its session lasts as long as the connection. Refused (error 704) by default |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | Lifetime of the in-process JWKS cache, seconds. Applies with the config file too. Under inetd each connection is a new process, so the cache is never reused and every connection fetches the keys; see `authentication-deployment.md`, "Requests to the IdP" |
 | `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below. `required` (the default) or `none`; anything else is a configuration error |
-| `UDA_SERVER_OIDC_CA_BUNDLE` | unset | PEM file of the CA(s) that sign the IdP's HTTPS certificate, for a private CA. It **replaces** the system trust store for that provider's discovery and key fetches (redirects included): public CAs are not trusted for it. Unset: the system store, as before. With the config file it is the default for a provider with no `ca_bundle` of its own. The file must exist and be readable or the server refuses with 701; the path appears only in the server log. Under Landlock add it to `UDA_LANDLOCK_READONLY_PATHS` |
+| `UDA_SERVER_OIDC_CA_BUNDLE` | unset | PEM file of the CA(s) that sign the IdP's HTTPS certificate, for a private CA. It **replaces** the system trust store for that provider's discovery and key fetches (redirects included): public CAs are not trusted for it. Unset: the system store, as before. With the config file it is the default for a provider with no `ca_bundle` of its own. The file must exist and be readable or the server refuses with 701; the path appears only in the server log. Use an absolute path, and keep the file and its directories unwritable by untrusted users (whoever can change it chooses whom the server trusts). Empty is the same as unset. "Replaces" holds for libcurl's OpenSSL, GnuTLS, wolfSSL, mbedTLS and rustls backends; the old NSS backend (curl before 8.3) also trusts its NSS database. Under Landlock add the file to `UDA_LANDLOCK_READONLY_PATHS`: a missing entry is not caught at load but fails each fetch (702/703) |
 | `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
 | `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
@@ -281,7 +281,7 @@ Each provider takes these keys:
 | `audience` | — | Required `aud` value. Setting it enables audience verification |
 | `required_claims` | — | Claim policy: an array with one rule per element, or one semicolon-separated string |
 | `jwks_uri` | — | Explicit JWKS endpoint; skips discovery |
-| `ca_bundle` | — | PEM file of the CA(s) trusted for this provider's HTTPS fetches; replaces the system store. Overrides `UDA_SERVER_OIDC_CA_BUNDLE` |
+| `ca_bundle` | — | PEM file of the CA(s) trusted for this provider's HTTPS fetches; replaces the system store. Overrides `UDA_SERVER_OIDC_CA_BUNDLE`; `ca_bundle = ""` is the same as absent, so the variable then applies. Same rules: absolute path, not writable by untrusted users |
 | `allowed_algs` | `["RS256"]` | Accepted signing algorithms |
 | `verify_issuer` | `true` | May be `false` only when there is a single provider |
 | `verify_audience` | `true` when an audience is set | Verify the `aud` claim |

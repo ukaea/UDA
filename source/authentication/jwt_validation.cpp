@@ -187,12 +187,7 @@ bool contains_nul(const json& value)
 } // namespace
 
 // -------------------------------------------------------------------------
-// curl_http_fetch — the OIDC discovery/JWKS policy over the shared http_get
-
-std::string curl_http_fetch(const std::string& url)
-{
-    return http_get(url); // defaults are the OIDC discovery/JWKS policy
-}
+// curl_http_fetcher — the OIDC discovery/JWKS policy over the shared http_get, with the provider's CA bundle
 
 HttpFetcher curl_http_fetcher(const OidcConfig& cfg)
 {

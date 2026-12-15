@@ -17,11 +17,9 @@ namespace authentication {
 // Injectable for unit tests via authenticate(token, cfg, fetcher).
 using HttpFetcher = std::function<std::string(const std::string& url)>;
 
-// Default HTTP fetcher for OIDC discovery and JWKS: http_get with the OIDC policy.
-// Throws AuthError(DiscoveryFailed|JwksFetchFailed, ...) on network or HTTP error.
-std::string curl_http_fetch(const std::string& url);
-
-// The same, for one provider: its ca_bundle (when set) replaces the system trust store for every fetch it makes.
+// Default HTTP fetcher for one provider's OIDC discovery and JWKS: http_get with the OIDC policy and the provider's
+// ca_bundle (when set) in place of the system trust store. There is deliberately no fetcher without a provider, so no
+// caller can fetch with no bundle. Throws AuthError(DiscoveryFailed|JwksFetchFailed, ...) on network or HTTP error.
 HttpFetcher curl_http_fetcher(const OidcConfig& cfg);
 
 // Validate a bearer token using the provided OIDC config and HTTP fetcher.
