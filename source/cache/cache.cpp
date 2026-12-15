@@ -5,7 +5,6 @@
 #include <clientserver/initStructs.h>
 #include <clientserver/compressDimInternal.h>
 
-#include <memory>
 
 void writeCacheData(FILE* fp, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
                     const DATA_BLOCK* data_block, int protocolVersion, LOGSTRUCTLIST* log_struct_list,

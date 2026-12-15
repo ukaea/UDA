@@ -746,6 +746,7 @@ TEST_CASE("A dimension compressed for a legacy peer is exact under this release'
                     require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.1f, dt, n, protocol, compressed);
                 }
             }
+            CHECK(compressed > 0);      // exactly representable steps are still compressed: not vacuous
         }
         SECTION("the probe series of the release review, protocol " + std::to_string(protocol)) {
             // float series whose element 2 (n=11), 6 (n=15, 17) the unfused decoder got wrong

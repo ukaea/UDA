@@ -155,7 +155,12 @@ TEST_CASE("A block with an invalid compression model is not cached as a model", 
         block.block.dims[0].sams = block.sams.data();
         const auto entry = cached(&block.block, protocol);
 
-        // Whatever is written, reading it back never yields a compressed dimension
+        // The model cannot be sent (protocol2 refuses the block), so the entry is cut short, never a model plus a
+        // complete record: it is shorter than the same block with a valid model expanded
+        Block reference;
+        reference.block.client_block.compressDim = 0;
+        CHECK(entry.size() < sent(&reference.block, protocol).size());
+
         FILE* fp = std::tmpfile();
         REQUIRE(fp != nullptr);
         std::fwrite(entry.data(), 1, entry.size(), fp);
@@ -165,6 +170,8 @@ TEST_CASE("A block with an invalid compression model is not cached as a model", 
             for (unsigned int i = 0; i < read->rank; ++i) {
                 CHECK(read->dims[i].compressed == 0);
             }
+            freeDataBlock(read);
+            std::free(read);
         }
         std::fclose(fp);
     }
