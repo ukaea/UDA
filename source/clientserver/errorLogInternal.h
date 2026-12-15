@@ -6,6 +6,8 @@
 
 #include <stddef.h>
 
+#include "export.h"
+
 #ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 
 #ifdef __cplusplus

@@ -7,6 +7,7 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <cache/cache.h>
+#include <cache/cacheGuard.hpp>
 #include <clientserver/udaTypes.h>
 
 #include <dirent.h>
@@ -132,11 +133,66 @@ TEST_CASE("A truncated cache entry is a miss", "[cache]")
     }
 }
 
+// A list that says it has three blocks but fails in the first: the other two must be freeable, not garbage
+TEST_CASE("An entry that fails in its first of several blocks is a miss", "[cache]")
+{
+    Scalar scalar;
+    FILE* full = std::tmpfile();
+    REQUIRE(full != nullptr);
+    writeCacheData(full, nullptr, nullptr, &scalar.block, 8, nullptr, 0, 0);
+    std::fflush(full);
+    std::rewind(full);
+    std::vector<char> bytes(64);
+    const size_t got = std::fread(bytes.data(), 1, bytes.size(), full);
+    std::fclose(full);
+    REQUIRE(got == bytes.size());
+
+    // the list starts with its count as a big-endian int: make it 3, and keep little else
+    bytes[0] = bytes[1] = bytes[2] = 0;
+    bytes[3] = 3;
+    for (size_t keep : {size_t{4}, size_t{12}, size_t{40}}) {
+        INFO("kept " << keep << " bytes");
+        FILE* fp = std::tmpfile();
+        std::fwrite(bytes.data(), 1, keep, fp);
+        std::rewind(fp);
+        // leave garbage where the list's blocks will be allocated, so that a block never initialised is not freeable
+        if (void* junk = std::malloc(3 * sizeof(DATA_BLOCK))) {
+            std::memset(junk, 0xAB, 3 * sizeof(DATA_BLOCK));
+            std::free(junk);
+        }
+        DATA_BLOCK* read = readCacheData(fp, nullptr, nullptr, 8, nullptr, 0, 0);
+        CHECK(read == nullptr);
+        std::fclose(fp);
+    }
+}
+
+// The guard itself, which does not depend on what the file system lets this user do
+TEST_CASE("CacheGuard removes only the errors added inside its scope", "[cache]")
+{
+    record_request_error();
+    {
+        uda::cache::CacheGuard guard("test action", uda::cache::CacheGuard::Use::WRITE);
+        addIdamError(UDA_CODE_ERROR_TYPE, "test", 7, "an error from the cache");
+        addIdamError(UDA_CODE_ERROR_TYPE, "test", 8, "another from the cache");
+        REQUIRE(udaNumErrors() == 3);
+    }
+    require_only_request_error();
+
+    {
+        uda::cache::CacheGuard guard("test action", uda::cache::CacheGuard::Use::READ);   // nothing happens inside
+    }
+    require_only_request_error();
+
+    initUdaErrorStack();
+    {
+        uda::cache::CacheGuard guard("test action", uda::cache::CacheGuard::Use::READ);
+        addIdamError(UDA_CODE_ERROR_TYPE, "test", 7, "an error from the cache");
+    }
+    CHECK(udaNumErrors() == 0);
+}
+
 TEST_CASE("A truncated file cache entry is a miss and leaves the error stack alone", "[cache]")
 {
-    if (geteuid() == 0) {
-        SKIP("not needed as root");
-    }
     char dir[] = "/tmp/uda-cache-test-XXXXXX";
     REQUIRE(mkdtemp(dir) != nullptr);
     setenv("UDA_CACHE_DIR", dir, 1);

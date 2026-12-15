@@ -13,8 +13,8 @@ namespace cache {
 // Using a cache is best effort: the request does not depend on it, so a failed read or write (memcached refusing an
 // item over its size limit, a cache directory that cannot be written) is a warning in the log and adds nothing to the
 // error stack, which the server and the client read as a failed request. Errors already on the stack are untouched.
-// The first failure of each kind (read, write) in the process is logged at WARN, later ones at DEBUG with the number so far, so that a cache that
-// cannot be used does not fill the log.
+// The first failure of each kind (read, write) in the process is logged at WARN, later ones at DEBUG with the number
+// so far, so that a cache that cannot be used does not fill the log.
 class CacheGuard
 {
 public:
