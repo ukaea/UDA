@@ -8,6 +8,10 @@
 #include <clientserver/initStructs.h>
 #include <clientserver/udaTypes.h>
 
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdlib>
 #include <string>
 #include <cstring>
@@ -79,6 +83,48 @@ TEST_CASE("A failed file cache read adds nothing to the error stack", "[cache]")
     CHECK(read == nullptr);
     require_only_request_error();
     unsetenv("UDA_CACHE_DIR");
+}
+
+TEST_CASE("A cache entry that cannot be opened adds nothing to the error stack", "[cache]")
+{
+    if (geteuid() == 0) {
+        SKIP("permissions do not stop root opening the entry");
+    }
+    char dir[] = "/tmp/uda-cache-test-XXXXXX";
+    REQUIRE(mkdtemp(dir) != nullptr);
+    setenv("UDA_CACHE_DIR", dir, 1);
+    setenv("UDA_CACHE_TABLE", "table", 1);
+
+    Scalar scalar;
+    initUdaErrorStack();
+    REQUIRE(udaFileCacheWrite(&scalar.block, &scalar.request_block, nullptr, nullptr, 8, nullptr, 0, 0) == 0);
+    REQUIRE(udaNumErrors() == 0);
+
+    // the table still lists the entry, but the file cannot be read
+    std::string entry_file;
+    if (DIR* d = opendir(dir)) {
+        while (const dirent* e = readdir(d)) {
+            const std::string name = e->d_name;
+            if (name.size() > 6 && name.compare(name.size() - 6, 6, ".cache") == 0) {
+                entry_file = std::string(dir) + "/" + name;
+            }
+        }
+        closedir(d);
+    }
+    REQUIRE(!entry_file.empty());
+    REQUIRE(chmod(entry_file.c_str(), 0) == 0);
+
+    record_request_error();
+    DATA_BLOCK* read = udaFileCacheRead(&scalar.request, nullptr, nullptr, 8, nullptr, 0, 0);
+    CHECK(read == nullptr);
+    require_only_request_error();
+
+    chmod(entry_file.c_str(), 0600);
+    unlink(entry_file.c_str());
+    unlink((std::string(dir) + "/table").c_str());
+    rmdir(dir);
+    unsetenv("UDA_CACHE_DIR");
+    unsetenv("UDA_CACHE_TABLE");
 }
 
 #ifndef NOLIBMEMCACHED
