@@ -165,9 +165,16 @@ option( CLIENT_ONLY "Only build UDA client" OFF )
 # combination builds all the client unit tests; CI does not cover it.
 option( UDA_CLIENT_UNIT_TESTS "Build the client-side unit tests in a CLIENT_ONLY build" OFF )
 option( SERVER_ONLY "Only build UDA server" OFF )
-option( ENABLE_SERVER2 "Build the experimental uda_server2 (not for production)" OFF )
+# uda_server2 and client2 are experimental and are not built in 2.10 (no source is removed)
+if( ENABLE_SERVER2 )
+  message( FATAL_ERROR "ENABLE_SERVER2: uda_server2 is not built in UDA 2.10 (it is experimental and unused in production)" )
+endif()
 option( BUILD_SHARED_LIBS "Build shared libraries" OFF )
-option( NO_MEMCACHE "Do not attempt to build with libmemcached support" ON )
+# Memcached support is disabled in 2.10: NO_MEMCACHE stays accepted (ON), but cannot be turned off
+option( NO_MEMCACHE "Do not attempt to build with libmemcached support (always ON in UDA 2.10)" ON )
+if( NOT NO_MEMCACHE )
+  message( FATAL_ERROR "NO_MEMCACHE=OFF: memcached support is disabled in UDA 2.10" )
+endif()
 option( ENABLE_CAPNP "Enable Cap’n Proto serialisation" OFF )
 option( ENABLE_LANDLOCK "Enable landlock file restriction" OFF )
 # ON/OFF spelling of ENABLE_LANDLOCK for templates, which compare strings: CMake keeps whatever
@@ -272,17 +279,10 @@ set( UDA_SERVER_HOST "`hostname`" CACHE STRING "define hostname in server config
 ########################################################################################################################
 # Source directories
 
-# Optional libmemcached support. Found here so the imported target and the settings below reach
-# every subdirectory, which then only test if( TARGET LibMemcached::LibMemcached ).
-if( NOT NO_MEMCACHE )
-  find_package( LibMemcached QUIET )
-endif()
+# libmemcached support is disabled in 2.10 (see NO_MEMCACHE): LibMemcached is not searched for, so no subdirectory finds
+# the LibMemcached::LibMemcached target, and the cache code is compiled out.
 set( EXTRA_LD_LIBRARY_PATHS "" )
-if( TARGET LibMemcached::LibMemcached )
-  set( EXTRA_LD_LIBRARY_PATHS "${LIBMEMCACHED_LIB_DIR}" )
-else()
-  add_compile_definitions( NOLIBMEMCACHED )
-endif()
+add_compile_definitions( NOLIBMEMCACHED )
 
 # UDA's own libraries, server, wrappers and tests do not carry a plugin ABI stamp (see pluginStructs.h): only plugins do.
 # uda_plugin() (cmake/plugins.cmake) defines UDA_PLUGIN_ABI_STAMP for the plugins it builds, which overrides this.

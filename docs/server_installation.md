@@ -137,7 +137,8 @@ Cmake configuration options
 |CLIENT_ONLY:BOOL | ON | Only build UDA client|
 |SERVER_ONLY:BOOL | OFF | Only build UDA server|
 |ENABLE_CAPNP:BOOL | ON | Enable Cap’n Proto serialisation|
-|NO_MEMCACHE:BOOL | ON | Do not attempt to build with libmemcached support|
+|NO_MEMCACHE:BOOL | ON | Memcached support is disabled in 2.10: this stays `ON` (`-DNO_MEMCACHE=OFF` is an error)|
+|ENABLE_SERVER2:BOOL | OFF | Removed in 2.10: `uda_server2` is not built, and `-DENABLE_SERVER2=ON` is an error|
 |NO_WRAPPERS:BOOL | OFF | Don't build any UDA client wrappers (this also skips the CLI, which needs the C++ wrapper)|
 |NO_CLI:BOOL | OFF | Don't build UDA CLI (it needs the C++ wrapper and is skipped when NO_WRAPPERS or NO_CXX_WRAPPER is set)|
 |UDA_CLI_BOOST_STATIC:BOOL | OFF | compile commandline interface with static boost libraries|

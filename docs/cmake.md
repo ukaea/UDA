@@ -1,5 +1,12 @@
 # Building and installing UDA with CMake
 
+## Not built in 2.10
+
+`client2` and `uda_server2` (both experimental, unused in production) are not built or installed: there is no option for
+`client2`, and `-DENABLE_SERVER2=ON` stops the configure with an error. Memcached support is disabled: `NO_MEMCACHE` stays
+`ON` (as before) and `-DNO_MEMCACHE=OFF` is an error; `LibMemcached` is not searched for, so the `uda-*` pkg-config modules and
+the CMake package name no memcached library. The sources are still in the tree.
+
 ## Install layouts
 
 `UDA_INSTALL_LAYOUT` selects where files are installed.
