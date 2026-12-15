@@ -1,0 +1,13 @@
+# pkg-config file for the UDA Cap'n Proto serialisation library
+prefix=@UDA_PKGCONFIG_PREFIX@
+exec_prefix=${prefix}
+includedir=@UDA_PKGCONFIG_INCLUDEDIR@
+libdir=@UDA_PKGCONFIG_LIBDIR@
+
+Name: UDA serialisation
+Description: The Universal Data Access Cap'n Proto serialisation library
+URL: https://ukaea.github.io/UDA/
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -luda_serialisation
+Libs.private: @UDA_PC_LIBS_PRIVATE@

@@ -67,20 +67,21 @@ endfunction()
 # The link flags (-L for a directory the compiler does not search by itself, then -l) of the libraries the static archives
 # need, for Libs.private. They are not named in Requires.private: pkg-config adds the Cflags of a private requirement to
 # --cflags too, so a consumer of the plain modules would need the .pc files, and development headers, of fmt and libxml2.
+# With arguments ("TARGET|lib" entries) it describes those libraries instead of the client's.
 function( _uda_pc_private_libs OUTVAR )
   set( _FLAGS "" )
   set( _DIRS "" )
-  foreach( _ENTRY IN ITEMS "OpenSSL::SSL|ssl" "OpenSSL::Crypto|crypto" "fmt::fmt|fmt" )
-    string( REPLACE "|" ";" _ENTRY "${_ENTRY}" )
-    list( GET _ENTRY 0 _TARGET )
-    list( GET _ENTRY 1 _LIB )
-    list( APPEND _DEPS "${_TARGET}|${_LIB}" )
-  endforeach()
-  if( NOT CLIENT_ONLY )
-    list( APPEND _DEPS "LibXml2::LibXml2|xml2" )
-  endif()
-  if( UDA_PACKAGE_NEEDS_LIBMEMCACHED )
-    list( APPEND _DEPS "LibMemcached::LibMemcached|memcached" )
+  set( _DEPS ${ARGN} )
+  if( NOT ARGN )
+    foreach( _ENTRY IN ITEMS "OpenSSL::SSL|ssl" "OpenSSL::Crypto|crypto" "fmt::fmt|fmt" )
+      list( APPEND _DEPS "${_ENTRY}" )
+    endforeach()
+    if( NOT CLIENT_ONLY )
+      list( APPEND _DEPS "LibXml2::LibXml2|xml2" )
+    endif()
+    if( UDA_PACKAGE_NEEDS_LIBMEMCACHED )
+      list( APPEND _DEPS "LibMemcached::LibMemcached|memcached" )
+    endif()
   endif()
   foreach( _DEP IN LISTS _DEPS )
     string( REPLACE "|" ";" _DEP "${_DEP}" )
@@ -159,4 +160,12 @@ function( uda_install_pkgconfig )
   # without deprecation warnings unless the plugin defines UDA_PLUGIN_DEPRECATION_WARNINGS. The flags depend on the
   # variant (see _uda_pkgconfig): the -shared module requires uda-client-shared and the shared legacy library.
   _uda_pkgconfig( uda-plugins     plugins-static       "${_PLUGINS_LIBS_PRIVATE}" )
+  # The Cap'n Proto serialisation library has its own module (2.9.3 added -luda_serialisation to uda-client.pc): the client
+  # libraries do not use it, but programs and plugins that call its API do. The header needs nothing but the C++ library; the
+  # archive needs Cap'n Proto, which the shared library has linked in.
+  if( TARGET serialisation-static )
+    _uda_pc_private_libs( _CAPNP_LIBS "CapnProto::capnp|capnp" "CapnProto::kj|kj" )
+    string( STRIP "${_CAPNP_LIBS} ${_THREAD_LIBS}" _SERIALISATION_LIBS_PRIVATE )
+    _uda_pkgconfig( uda-serialisation serialisation-static "${_SERIALISATION_LIBS_PRIVATE}" )
+  endif()
 endfunction()

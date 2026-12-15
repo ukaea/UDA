@@ -316,6 +316,31 @@ if PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --ex
     || { echo "error: -luda_plugins must precede -lfmt in pkg-config --static --libs uda-fat-client:$fat_libs" >&2; exit 1; }
 fi
 
+# With Cap'n Proto: uda-serialisation (2.9.3 had -luda_serialisation in uda-client.pc) is a module of its own. The
+# development component alone is the static one, which must carry what the archive needs.
+if grep -q '^ENABLE_CAPNP:BOOL=ON' "$build_dir/CMakeCache.txt" 2>/dev/null && [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  static_pc=$(pkgconfig_dir "$static_prefix")
+  for module in uda-serialisation uda-serialisation-shared; do
+    [[ -f "$core_pc/$module.pc" ]] || { echo "error: $module.pc is not installed" >&2; exit 1; }
+  done
+  ser_pc_path="$static_pc:$system_pc_dir"
+  ser_libs=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$ser_pc_path" pkg-config --static --libs uda-serialisation)
+  for lib in -luda_serialisation -lcapnp -lkj; do
+    [[ " $ser_libs " == *" $lib "* ]] || { echo "error: pkg-config --static --libs uda-serialisation lacks $lib: $ser_libs" >&2; exit 1; }
+  done
+  # The archive must link: take the address of an API function
+  printf '#include <serialisation/capnp_serialisation.h>\nint main() { return uda_capnp_num_children == nullptr; }\n' > "$work/ser.cpp"
+  # shellcheck disable=SC2046
+  "${CXX:-c++}" -std=c++17 "$work/ser.cpp" -o "$work/ser-static" \
+    $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$ser_pc_path" pkg-config --static --cflags --libs uda-serialisation) \
+    || { echo "error: a static link of uda-serialisation failed" >&2; exit 1; }
+  "$work/ser-static"
+  # shellcheck disable=SC2046
+  "${CXX:-c++}" -std=c++17 "$work/ser.cpp" -o "$work/ser-shared" \
+    $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$system_pc_dir" pkg-config --cflags --libs uda-serialisation-shared) \
+    || { echo "error: a shared link of uda-serialisation-shared failed" >&2; exit 1; }
+fi
+
 for linkage in shared shared-nodev shared-only static; do
   pc_path=$(pkgconfig_dir "$core_prefix")
   linkage_system_pc_dir=$system_pc_dir
