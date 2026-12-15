@@ -312,7 +312,7 @@ done
 if PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --exists uda-fat-client 2>/dev/null; then
   fat_libs=" $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --static --libs uda-fat-client) "
   prefix=${fat_libs%% -luda_plugins *}
-  [[ "$fat_libs" == *" -luda_plugins "* && "$prefix" != *" -lfmt "* ]] \
+  [[ "$fat_libs" == *" -luda_plugins "* && "$prefix " != *" -lfmt "* ]] \
     || { echo "error: -luda_plugins must precede -lfmt in pkg-config --static --libs uda-fat-client:$fat_libs" >&2; exit 1; }
 fi
 
