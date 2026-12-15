@@ -160,9 +160,12 @@ UDA_LANDLOCK_READONLY_PATHS+=":/srv/uda/data"
 ```
 
 The same applies to authentication files kept outside the configuration directory: the
-TLS certificate, key, CA and CRL files, and the identity-provider file named by
-`UDA_SERVER_AUTH_CONFIG`. The server reads them after the policy is enforced, and a
-file it cannot read fails closed: the TLS handshake or every bearer token is refused. See
+TLS certificate, key, CA and CRL files, the identity-provider file named by
+`UDA_SERVER_AUTH_CONFIG`, and the CA bundle for contacting an identity provider
+(`UDA_SERVER_OIDC_CA_BUNDLE`, or a provider's `ca_bundle` in the OIDC TOML). The server reads
+them after the policy is enforced, and a file it cannot read fails closed: the TLS handshake or every
+bearer token is refused. A missing grant for the OIDC CA bundle is not caught at start-up: the
+server starts, and every fetch from the identity provider then fails with error 702 or 703. See
 [authentication]({{ '/authentication' | relative_url }}).
 
 ### Writing a policy by hand
