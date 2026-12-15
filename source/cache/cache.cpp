@@ -20,13 +20,13 @@ void writeCacheData(FILE* fp, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST*
     // memory in 2.9.3) or evaluates it differently (cumulative addition against origin + i*step). Asking for no
     // compression on a copy of the block also expands a model a plugin supplied. The copy shares the arrays; the
     // dimensions are restored when the send ends.
-    auto uncompressed = std::make_unique<DATA_BLOCK>(*data_block);
-    uncompressed->client_block.compressDim = 0;
+    DATA_BLOCK uncompressed = *data_block;
+    uncompressed.client_block.compressDim = 0;
 
     int token;
     DATA_BLOCK_LIST data_block_list;
     data_block_list.count = 1;
-    data_block_list.data = uncompressed.get();
+    data_block_list.data = &uncompressed;
     protocol2(&xdrs, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, &token, logmalloclist, userdefinedtypelist,
               &data_block_list, protocolVersion, log_struct_list, private_flags, malloc_source);
 

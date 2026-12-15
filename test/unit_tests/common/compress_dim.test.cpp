@@ -726,6 +726,27 @@ TEST_CASE("A dimension compressed for a legacy peer is exact under this release'
             }
             CHECK(compressed > 0);
         }
+        SECTION("descending and long series, protocol " + std::to_string(protocol)) {
+            // t0=0.249f dt=-0.0043659f n=176 was compressed and decoded wrongly before the legacy check applied to both decoders
+            require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.249f, -0.0043659f, 176, protocol, compressed);
+            for (float dt : {-0.0043659f, -0.0100002f, -1e-3f, -0.5f}) {
+                for (float t0 : {0.249f, 0.0f, 1.0f}) {
+                    for (int n = 3; n <= 400; ++n) {
+                        require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, t0, dt, n, protocol, compressed);
+                    }
+                }
+            }
+            for (double dt : {-1e-6, -0.1, -2.5e-4}) {
+                for (int n : {500, 2048, 10000, 100000}) {
+                    require_legacy_compression_lossless<double>(UDA_TYPE_DOUBLE, 0.5, dt, n, protocol, compressed);
+                }
+            }
+            for (float dt : {1e-3f, 0.0100002f, 0.5f}) {
+                for (int n : {1000, 10000, 100000}) {
+                    require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.1f, dt, n, protocol, compressed);
+                }
+            }
+        }
         SECTION("the probe series of the release review, protocol " + std::to_string(protocol)) {
             // float series whose element 2 (n=11), 6 (n=15, 17) the unfused decoder got wrong
             for (int n : {11, 15, 17}) {

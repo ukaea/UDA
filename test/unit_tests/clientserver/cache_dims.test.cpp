@@ -64,6 +64,9 @@ struct Block {
     DATA_BLOCK block{};
     std::vector<double> data = std::vector<double>(200, 1.5);
     std::vector<double> axis = std::vector<double>(200);
+    std::vector<int> sams;
+    std::vector<double> offs;
+    std::vector<double> ints;
 
     explicit Block(int plugin_method = -1)
     {
@@ -87,6 +90,19 @@ struct Block {
             // As a plugin supplies it: the model, and the array too
             block.dims[0].compressed = 1;
             block.dims[0].method = plugin_method;
+            if (plugin_method == 1) {           // two domains of 100 values
+                sams = {100, 100};
+                offs = {0.0, 50.0};
+                ints = {0.5, 0.5};
+                block.dims[0].udoms = 2;
+            } else if (plugin_method == 3) {    // a single domain
+                offs = {0.0};
+                ints = {0.5};
+                block.dims[0].udoms = static_cast<unsigned int>(axis.size());
+            }
+            block.dims[0].sams = sams.empty() ? nullptr : sams.data();
+            block.dims[0].offs = offs.empty() ? nullptr : reinterpret_cast<char*>(offs.data());
+            block.dims[0].ints = ints.empty() ? nullptr : reinterpret_cast<char*>(ints.data());
         }
         block.client_block.compressDim = 1;     // the client asked for compression
     }
@@ -101,7 +117,7 @@ TEST_CASE("A cache entry holds dimensions expanded, at any protocol version", "[
 {
     for (int protocol : {8, 10, 11}) {
         // -1: a plain axis the sender compresses itself; else the method of a model a plugin supplied
-        for (int plugin_method : {-1, static_cast<int>(UDA_DIM_METHOD_LINEAR), static_cast<int>(UDA_DIM_METHOD_LINEAR_FMA)}) {
+        for (int plugin_method : {-1, static_cast<int>(UDA_DIM_METHOD_LINEAR), 1, 3, static_cast<int>(UDA_DIM_METHOD_LINEAR_FMA)}) {
             INFO("protocol " << protocol << ", plugin method " << plugin_method);
             const bool plugin_model = plugin_method >= 0;
             Block block(plugin_method);
@@ -127,5 +143,29 @@ TEST_CASE("A cache entry holds dimensions expanded, at any protocol version", "[
             REQUIRE(block.block.dims[0].dim == reinterpret_cast<char*>(block.axis.data()));
             REQUIRE(block.block.client_block.compressDim == 1);
         }
+    }
+}
+
+TEST_CASE("A block with an invalid compression model is not cached as a model", "[cache][compressDim]")
+{
+    for (int protocol : {8, 10, 11}) {
+        INFO("protocol " << protocol);
+        Block block(1);
+        block.sams = {100, 50};         // 150 values for a 200 element axis
+        block.block.dims[0].sams = block.sams.data();
+        const auto entry = cached(&block.block, protocol);
+
+        // Whatever is written, reading it back never yields a compressed dimension
+        FILE* fp = std::tmpfile();
+        REQUIRE(fp != nullptr);
+        std::fwrite(entry.data(), 1, entry.size(), fp);
+        std::rewind(fp);
+        DATA_BLOCK* read = readCacheData(fp, nullptr, nullptr, protocol, nullptr, 0, 0);
+        if (read != nullptr) {
+            for (unsigned int i = 0; i < read->rank; ++i) {
+                CHECK(read->dims[i].compressed == 0);
+            }
+        }
+        std::fclose(fp);
     }
 }
