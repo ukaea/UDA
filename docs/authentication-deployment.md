@@ -271,9 +271,7 @@ curl -s https://idp.example.org/realms/fusion/.well-known/openid-configuration |
 
 ### The server cache
 
-With `UDA_SERVER_AUTHENTICATION` set, the server uses no cache: it neither reads nor writes memcached, and logs that once at the start of each connection. A cache entry is keyed on the request and the client's settings, not on who asked, so an entry made for one caller could otherwise be served to a caller the claim policy would refuse. If you build the server with memcached support, memcached must be private to the server host or network and trusted: anything that can write to it can put data in front of every client of a server that has no authentication.
-
-The cost is that an authenticated deployment gets no cache hits: every request reaches the plugin. The `NO_MEMCACHE` build option is described in [server_installation.md](server_installation.md).
+UDA 2.10 is built without memcached support, so the server has no cache, with or without `UDA_SERVER_AUTHENTICATION`: every request reaches the plugin. (A server cache entry is keyed on the request and the client's settings, not on who asked, so the server code also skips the cache whenever authentication is on.)
 
 ### Key rotation
 

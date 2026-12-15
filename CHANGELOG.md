@@ -55,14 +55,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   with `-DENABLE_TLS=ON`.
 - A misspelt `UDA_SERVER_TLS_MODE` or `UDA_CLIENT_TLS_MODE`, or `UDA_SERVER_AUTHENTICATION` on a server
   built without OIDC, refuses every connection.
-- With `UDA_SERVER_AUTHENTICATION` set, the server cache is not used.
 - The client sends its token once per connection, in the handshake. The server never keeps a token or
   passes it to plugins.
 - A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
   server's `refused_requests.log`.
-- While `UDA_AUTH_TOKEN` is set, the client does not use its file or memcached caches. An empty
-  `UDA_AUTH_TOKEN` counts as unset: no token is sent and the caches stay in use. client2 (experimental, off
-  by default) does not apply this.
+- While `UDA_AUTH_TOKEN` is set, the client does not use its file cache. An empty `UDA_AUTH_TOKEN` counts
+  as unset: no token is sent and the cache stays in use.
 - After a 706 (token expired) the client closes the connection, and the next request reconnects with the
   token `UDA_AUTH_TOKEN` then holds.
 - An identity provider on a private CA: instead of installing the CA system-wide, you can name it with
@@ -90,12 +88,6 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   100 steps at 100,000 points, about 9,500 at 1,000,000; about 1e-5 of a step on `double` axes). The 2.10
   values were closer to the original data in every measured case.
 - A malformed dimension model fails the request with error 44 or 45 instead of returning bad data.
-- With a memcached cache (server or client; source builds with `-DNO_MEMCACHE=OFF` only): flush memcached
-  when upgrading, or wait until existing entries expire (`UDA_CACHE_EXPIRY`, default 24 h). Older entries
-  can hold compressed dimension models, which a 2.10 client rebuilds as above. 2.10 stores dimensions
-  expanded, so entries are larger: consider raising `memcached -I` (1 MB by default). An entry that does
-  not fit is skipped with a warning in the log, and the result is returned uncached. Only the first
-  failed cache write in a process is logged at WARN, and the server runs one process per connection.
 - If you upgrade the server first, 2.9.x clients see the data changes too: compressed axes reach them
   exactly or uncompressed (some transfers are larger), and the server-side subsetting, `get_scalar` and
   44/45 changes apply to them.
@@ -128,16 +120,18 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   `-std=c++$(pkg-config --variable=cxx_std uda-cpp)`. The standalone C++ wrapper's CMake package sets it.
 - pkg-config: the plain modules no longer add libxml2's flags, `Requires: fmt`, `-luda_serialisation` or
   the memcached libraries, as 2.9.3's did; `Requires` is `libtirpc` only, where needed. The libraries needed
-  only for static linking (OpenSSL, fmt, libxml2, memcached) are in `Libs.private`: static consumers must
+  only for static linking (OpenSSL, fmt, libxml2) are in `Libs.private`: static consumers must
   add `--static`. If you took the libxml2 include path or fmt from `uda-client`, use their own modules.
   Cap'n Proto builds have a `uda-serialisation` module for the serialisation API, and no longer give every
   `uda-client` consumer Cap'n Proto's flags (2.9.3's `Requires: capnp`): if your code uses Cap'n Proto
-  headers itself, ask for `capnp` directly. In memcached builds, the libmemcached libraries are now
-  `--static` only. When shared libraries
-  are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
+  headers itself, ask for `capnp` directly. When shared libraries are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
 - Installed headers: `server/pluginInterface.h` (host functions, `extern "C"`) is new; `udaGetData()` takes
   an opaque `const AUTH_PAYLOAD*`, so no installed header needs nlohmann/json.
-- The Java wrapper and `uda_server2` are no longer built by default.
+- The Java wrapper is no longer built by default.
+- memcached support and the experimental client2/server2 are disabled in 2.10: `-DNO_MEMCACHE=OFF` and
+  `-DENABLE_SERVER2=ON` fail at configure, client2 is not built or installed, and defining `UDA_CLIENT2`
+  before including `uda.h` is an `#error`. A site that used a memcached cache gets no cache. The client
+  file cache (`FILE_CACHE`) is write-only: leave it unset.
 - CMake 3.14 or newer is required; the unit tests need 3.16 and the `.deb` needs 3.20.
   `-DUDA_BUILD_TESTS=OFF` (default `ON`) skips the tests, so a server build then needs only 3.14 and does
   not download Catch2.
