@@ -54,7 +54,9 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
         strcpy(data_source, file);
     }
 
-    if ((err = makeClientRequestBlock(&signal, (const char**)&data_source, 1, &request_block)) != 0) {
+    // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
+    const char* source = data_source;
+    if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
         closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
@@ -71,6 +73,7 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
     if (err < 0) {
         handle = err;
     }
+    freeRequestBlock(&request_block);
 
     return handle;
 }
@@ -123,7 +126,9 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
         snprintf(data_source, STRING_LENGTH + 1, "%s::%s", format, file);
     }
 
-    if ((err = makeClientRequestBlock(&signal, (const char**)&data_source, 1, &request_block)) != 0) {
+    // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
+    const char* source = data_source;
+    if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
         closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
@@ -150,6 +155,7 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
     if (err < 0) {
         handle = err;
     }
+    freeRequestBlock(&request_block);
 
     return handle;
 }
