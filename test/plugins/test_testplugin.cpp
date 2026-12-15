@@ -134,6 +134,16 @@ TEST_CASE( "Collected batch: every request failing is a complete reply, and the 
     CHECK( !bare[1].error->message.empty() );
     CHECK( bare[2].result != nullptr );
 
+    // A plugin that records an error with code 0 and returns success has still failed
+    const auto zero = client.get_batch({GOOD, "TESTPLUGIN::zero_code_error_test()", GOOD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( zero.size() == 3 );
+    CHECK( zero[0].result != nullptr );
+    CHECK( zero[1].result == nullptr );
+    REQUIRE( zero[1].error );
+    CHECK( zero[1].error->code != 0 );
+    CHECK( zero[1].error->message.find("code 0") != std::string::npos );
+    CHECK( zero[2].result != nullptr );
+
     // A request that cannot even be built fails that request only
     const auto mixed = client.get_batch({GOOD, std::string(11000, 'x'), GOOD}, "", uda::BatchErrorPolicy::Collect);
     REQUIRE( mixed.size() == 3 );

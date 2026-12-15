@@ -338,13 +338,10 @@ int udaServer(CLIENT_BLOCK client_block)
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
     if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
-        const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
-        if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
-            !uda::common::env_config::strings_match(setting, uda::common::env_config::falsey_values)) {
-            UDA_LOG(UDA_LOG_WARN, "UDA_SERVER_SESSION_ABORT=%s is not a boolean (1/0, true/false, yes/no, on/off): session abort stays enabled\n",
-                    setting);
-        }
-        if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
+        // Unset (or empty) leaves it on; a value that is not a boolean turns it off, with a warning.
+        const bool abort_enabled = uda::common::env_config::session_abort_enabled(
+            [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+        if (abort_enabled) {
             enable_session_abort();
         } else {
             UDA_LOG(UDA_LOG_INFO, "Session abort disabled by UDA_SERVER_SESSION_ABORT\n");
@@ -695,9 +692,18 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
 
         freeDataBlock(data_block);
         initDataBlock(data_block);
-        data_block->errcode = errors.nerrors > 0 ? errors.idamerror[0].code : err;
+        // The item's code and message come from the first error recorded with a non-zero code: an error recorded
+        // with code 0 must not make it a success. With none, the item's own failure code (and the first record's message, if there is one).
+        const UDA_ERROR* recorded = nullptr;
+        for (unsigned int e = 0; e < errors.nerrors && recorded == nullptr; ++e) {
+            if (errors.idamerror[e].code != 0) {
+                recorded = &errors.idamerror[e];
+            }
+        }
+        data_block->errcode = recorded != nullptr ? recorded->code : err;
         snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s",
-                 errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
+                 recorded != nullptr ? recorded->msg
+                                     : errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
         if (client_block->get_meta) {
             reply.metadata[i] = {};
         }

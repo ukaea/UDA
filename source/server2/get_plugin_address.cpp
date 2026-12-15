@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fmt/format.h>
 
+#include <common/uda_env_options.hpp>
 #include <plugins/pluginAbiCheck.h>
 
 /**
@@ -34,13 +35,14 @@ int uda::get_plugin_address(void** pluginHandle, const char* library, const char
 
     // Open the named library
 
-    const char* fail_on_load = getenv("UDA_PLUGIN_FAIL_ON_LOAD");
+    const bool fail_on_load = uda::common::env_config::plugin_fail_on_load(
+        [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
 
     if (*pluginHandle == nullptr) {
         if ((*pluginHandle = dlopen(full_path.c_str(), RTLD_LOCAL | RTLD_LAZY)) == nullptr) {
             const char* errmsg = dlerror();
             UDA_LOG(UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library, errmsg);
-            if (fail_on_load != nullptr) {
+            if (fail_on_load) {
                 UDA_ADD_ERROR(999, "Cannot open the target shared library");
                 UDA_ADD_ERROR(999, errmsg);
             }
@@ -62,7 +64,7 @@ int uda::get_plugin_address(void** pluginHandle, const char* library, const char
         if (stamp != UDA_PLUGIN_ABI_VERSION) {
             UDA_LOG(UDA_LOG_ERROR, "Refusing plugin library %s: stamp %u (0 = none); this server needs ABI %d\n",
                     full_path.c_str(), stamp, UDA_PLUGIN_ABI_VERSION);
-            if (fail_on_load != nullptr) {
+            if (fail_on_load) {
                 UDA_ADD_ERROR(999, udaPluginAbiRefusalText(nullptr, library).c_str());
             }
             dlclose(*pluginHandle);
@@ -72,7 +74,7 @@ int uda::get_plugin_address(void** pluginHandle, const char* library, const char
         *pluginfunp = (PLUGINFUNP)fptr;
     } else {
         UDA_LOG(UDA_LOG_ERROR, "Cannot open the target shared library %s: %s\n", library, errstr);
-        if (fail_on_load != nullptr) {
+        if (fail_on_load) {
             UDA_ADD_ERROR(999, "Cannot locate the data reader with the target shared library");
             UDA_ADD_ERROR(999, errstr);
         }

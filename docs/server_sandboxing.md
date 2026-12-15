@@ -72,7 +72,8 @@ A Landlock build enforces a policy on every server start unless it is switched o
 and the policy **fails closed**: the server can only open what the path lists grant.
 `UDA_LANDLOCK` controls enforcement. It takes the same case-insensitive values as other
 UDA switches such as `UDA_SERVER_SSL_AUTHENTICATE`: `on`, `true`, `yes` or `1` (the default
-in Landlock builds), and `off`, `false`, `no` or `0`. Three lists hold the grants:
+in Landlock builds), and `off`, `false`, `no` or `0`. An empty value counts as unset, as it does for
+those other switches. Three lists hold the grants:
 
 | Variable | Directory grant | Individual file grant |
 | --- | --- | --- |
@@ -99,11 +100,14 @@ allow creation, deletion or renaming through its parent directory.
 **An unset or empty list grants nothing.** With no grants at all, every new open of
 a handled kind is denied and the server cannot even read its plugin configuration,
 so a Landlock build needs a policy to serve requests. `UDA_LANDLOCK=OFF` disables
-enforcement and ignores the lists; the server logs a warning when it does. Any other
-value of `UDA_LANDLOCK` stops the server from starting.
+enforcement and ignores the lists; the server logs a warning when it does. An empty
+`UDA_LANDLOCK` is the same as none: the build default applies, or enforcement when any of
+the path lists is set to a non-empty value. Any other value of `UDA_LANDLOCK` (a typo, for example) stops the
+server from starting, rather than risking running unconfined.
 
 A build without Landlock support does not enforce by default. Setting
-`UDA_LANDLOCK=ON`, or any of the path lists, requests a policy it cannot apply, so
+`UDA_LANDLOCK=ON`, or any of the path lists set to a non-empty value (an empty list is the same
+as none), requests a policy it cannot apply, so
 the server refuses to start rather than running unconfined.
 
 When the policy cannot be parsed or applied, the server exits before it can send
@@ -156,9 +160,12 @@ UDA_LANDLOCK_READONLY_PATHS+=":/srv/uda/data"
 ```
 
 The same applies to authentication files kept outside the configuration directory: the
-TLS certificate, key, CA and CRL files, and the identity-provider file named by
-`UDA_SERVER_AUTH_CONFIG`. The server reads them after the policy is enforced, and a
-file it cannot read fails closed: the TLS handshake or every bearer token is refused. See
+TLS certificate, key, CA and CRL files, the identity-provider file named by
+`UDA_SERVER_AUTH_CONFIG`, and the CA bundle for contacting an identity provider
+(`UDA_SERVER_OIDC_CA_BUNDLE`, or a provider's `ca_bundle` in the OIDC TOML). The server reads
+them after the policy is enforced, and a file it cannot read fails closed: the TLS handshake or every
+bearer token is refused. A missing grant for the OIDC CA bundle is not caught at start-up: the
+server starts, and every fetch from the identity provider then fails with error 702 or 703. See
 [authentication]({{ '/authentication' | relative_url }}).
 
 ### Writing a policy by hand
