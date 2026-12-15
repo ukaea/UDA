@@ -758,6 +758,30 @@ TEST_CASE("A dimension compressed for a legacy peer is exact under this release'
     }
 }
 
+// Decision (uda-8xg.68): a method 0 model decodes as origin + i*step in the dimension's type, whatever protocol it came at.
+// It is not decoded by cumulative addition even where that is what a 2.9.3 client would show: for an axis 2.9.3
+// compressed, origin + i*step is the more accurate (the cumulative sum drifts by tens of steps at n = 1e5 in float).
+TEST_CASE("A method 0 model decodes as origin + i*step, not by cumulative addition", "[compressDim][legacy]")
+{
+    const int n = 100000;
+    const float t0 = 0.0f;
+    const float dt = 1e-6f;
+    const auto original = unfused_producer<float>(t0, dt, n);
+
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_FLOAT;
+    dim.d.dim_n = n;
+    dim.d.compressed = 1;
+    dim.d.method = 0;
+    dim.d.dim0 = t0;
+    dim.d.diff = dt;
+    REQUIRE(uncompressDim(&dim.d) == 0);
+    REQUIRE(bitwise_equal(dim.values<float>(), original));
+
+    const auto cumulative = cumulative_producer<float>(t0, dt, n);
+    CHECK_FALSE(bitwise_equal(dim.values<float>(), cumulative));    // the two really differ here
+}
+
 TEST_CASE("A method 0 model is sent to an old peer only if its cumulative decoder reproduces it", "[compressDim][legacy]")
 {
     const int n = 5000;
