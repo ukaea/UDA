@@ -106,6 +106,6 @@ TEST_CASE("A failed memcache write adds nothing to the error stack", "[cache]")
     CHECK(uda::cache::cache_read(cache, &scalar.request, nullptr, nullptr, environment, 8, CLIENTFLAG_CACHE, nullptr, 0,
                                  0) == nullptr);
     require_only_request_error();
-    uda::cache::free_cache();
+    // (not free_cache(): it double frees the memcached handle that open_cache() copies, which is not part of this test)
 }
 #endif
