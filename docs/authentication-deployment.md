@@ -141,7 +141,7 @@ See `docs/authentication.md` for the full table. The ones a deployment normally 
 | `UDA_SERVER_OIDC_AUDIENCE` | required unless you set `REQUIRED_CLAIMS` |
 | `UDA_SERVER_OIDC_REQUIRED_CLAIMS` | the authorisation rule |
 | `UDA_SERVER_OIDC_JWKS_URI` | recommended: skips the discovery request, halving the IdP requests each connection makes (see [Requests to the IdP](#requests-to-the-idp)). Also needed when the issuer is reachable under a different URL than the one in `iss` |
-| `UDA_SERVER_OIDC_CA_BUNDLE` | PEM file of the CA that signs a private IdP's certificate (`ca_bundle` per provider in the config file, which wins). Replaces the system trust store for the IdP fetches, so no system-wide CA install is needed and public CAs are not trusted for that provider. Must be readable by the server (and listed in `UDA_LANDLOCK_READONLY_PATHS` under Landlock); a missing file is 701 with the path only in the server log, but a missing Landlock entry fails at fetch time (702/703), not at load. Use an absolute path; the file and its directories must not be writable by untrusted users. Empty counts as unset |
+| `UDA_SERVER_OIDC_CA_BUNDLE` | PEM file of the CA that signs a private IdP's certificate (`ca_bundle` per provider in the config file, which wins). Replaces the system trust store for the IdP fetches, so no system-wide CA install is needed and public CAs are not trusted for that provider. Must be readable by the server (and listed in `UDA_LANDLOCK_READONLY_PATHS` under Landlock); a missing file is 701 with the path only in the server log, but a missing Landlock entry fails at fetch time (702/703), not when the configuration loads. Use an absolute path; the file and its directories must not be writable by untrusted users. Empty counts as unset |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | default 300s. Has no effect under inetd/systemd socket activation, where each connection is a new process (see below) |
 | `UDA_SERVER_OIDC_CLOCK_SKEW_SECONDS` | default 60 |
 | `UDA_SERVER_OIDC_ALLOW_NO_EXP` | default off. Tokens without an `exp` claim are refused (error 704) because they never expire; set `1` only for an issuer that cannot add one |
@@ -254,8 +254,8 @@ discovery and JWKS fetches, redirects included, so public CAs are not trusted fo
 exception is libcurl built with the old NSS backend (curl before 8.3), where the bundle adds
 to the NSS database instead of replacing it. Use an absolute path, and make sure the file
 and its directories cannot be written by untrusted users: whoever can change the bundle
-decides which IdP the server trusts. A bundle that is missing or unreadable is refused at
-start-up with 701 (`CONFIG_INVALID`); the path appears only in the server log. Nothing needs
+decides which IdP the server trusts. A bundle that is missing or unreadable makes the
+server refuse every bearer token with 701 (`CONFIG_INVALID`); the path appears only in the server log. Nothing needs
 installing in the system trust store.
 
 **No bundle set: the system CA store.** Behaviour is as before: UDA sets no CA file or
@@ -268,10 +268,10 @@ trust store, but that trusts it for everything on the host; prefer the bundle.
 On a server built with `ENABLE_LANDLOCK=ON`, the trust store, or the CA bundle, must also be
 readable under the sandbox policy. The starter policy grants the common system trust stores:
 `/etc/ssl`, `/etc/pki`, `/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`,
-`/etc/ca-certificates` and `/var/lib/ca-certificates`. A CA bundle kept anywhere else, and a
+`/etc/ca-certificates` and `/var/lib/ca-certificates`. A CA bundle kept outside the configuration directory and the trust stores above, and a
 trust store kept anywhere else or reached through a symlink that points elsewhere (Landlock
 checks the resolved path), must be added to `UDA_LANDLOCK_READONLY_PATHS`. The server does
-not detect a missing entry when it starts: every fetch fails instead, with 702 or 703, like
+not detect a missing entry when it loads the configuration: every fetch fails instead, with 702 or 703, like
 an untrusted certificate; the Landlock error appears only in the server log.
 
 Every URL must be `https`, including the `jwks_uri` the discovery document publishes. An
