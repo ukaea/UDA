@@ -26,11 +26,9 @@ than from a file in here.
 
 ```sh
 ./gen-test-certs.sh              # once: a throwaway CA and server certificate in ./certs
-./trust-test-ca.sh               # once, Linux, needs root: the system store trusts that CA (see below)
 docker compose up -d --build     # Keycloak (HTTPS) + the dummy authorisation service
 UDA_INSTALL=/path/to/install ./run_matrix.sh
 docker compose down
-./trust-test-ca.sh --remove
 ```
 
 ### The rig is TLS end to end
@@ -40,10 +38,9 @@ runs server-only TLS, and the client verifies it against the test CA. There is n
 anywhere in the rig: `UDA_ALLOW_TOKEN_WITHOUT_TLS` and `UDA_SERVER_OIDC_ALLOW_HTTP` are never set. A client with TLS
 switched off refuses to send its token (710), and the matrix checks that.
 
-One step is a concession: the UDA server fetches Keycloak's discovery document and keys with libcurl and verifies the
-certificate against the **system** trust store. UDA has no setting that points that fetch at another CA bundle, and
-libcurl does not read `SSL_CERT_FILE` where its CA path is compiled in (Debian and Ubuntu). So `trust-test-ca.sh` installs
-the rig's throwaway CA into the system store, and `run_matrix.sh` refuses to start without it. `docker compose` mounts
+The UDA server fetches Keycloak's discovery document and keys over HTTPS and trusts the rig's throwaway CA through
+`UDA_SERVER_OIDC_CA_BUNDLE` (set by `server_env.sh`), which replaces the system trust store for those fetches. Nothing
+is installed system-wide. `docker compose` mounts
 `./certs` into Keycloak. Set `KEYCLOAK_HOST` (and generate the certificates with the same value) to reach Keycloak by
 another name, for example from a container on the same network.
 
@@ -160,7 +157,7 @@ uda_token_check --token "$UDA_AUTH_TOKEN" \
 ```
 
 Exit status: `0` accepted, `2` refused (the UDA error code and reason are printed), `3`
-usage or internal error. The system must trust the rig CA (`trust-test-ca.sh`). `--allow-http` exists for an issuer
+usage or internal error. Give it the rig CA with `--ca-bundle certs/ca.pem`. `--allow-http` exists for an issuer
 that serves plain HTTP; the rig does not use it, and a real deployment must not set it.
 
 ## Running a UDA server by hand

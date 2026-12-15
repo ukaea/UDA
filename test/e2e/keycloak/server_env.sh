@@ -33,7 +33,8 @@ unset __saved_opts
 
 # TLS. The server presents the rig's test certificate and the cfg never sees a token over plain TCP: there is no
 # cleartext override anywhere in this rig. The certificates come from gen-test-certs.sh. The identity provider is
-# reached over HTTPS too, so the server must trust the same test CA: SSL_CERT_FILE is what libcurl's OpenSSL honours.
+# reached over HTTPS too: UDA_SERVER_OIDC_CA_BUNDLE gives the server the test CA for those fetches, so nothing is
+# installed in the system trust store.
 UDA_E2E_CERTDIR=${UDA_E2E_CERTDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs}
 if [ ! -s "$UDA_E2E_CERTDIR/server.pem" ]; then
     echo "server_env.sh: no test certificates in $UDA_E2E_CERTDIR (run gen-test-certs.sh)" >&2
@@ -42,7 +43,7 @@ fi
 export UDA_SERVER_TLS_MODE=server
 export UDA_SERVER_TLS_CERT="$UDA_E2E_CERTDIR/server.pem"
 export UDA_SERVER_TLS_KEY="$UDA_E2E_CERTDIR/server.key"
-export SSL_CERT_FILE="$UDA_E2E_CERTDIR/ca.pem"
+export UDA_SERVER_OIDC_CA_BUNDLE="$UDA_E2E_CERTDIR/ca.pem"
 if [ -n "${UDA_LANDLOCK_READONLY_PATHS:-}" ]; then
     export UDA_LANDLOCK_READONLY_PATHS="$UDA_E2E_CERTDIR:$UDA_LANDLOCK_READONLY_PATHS"
 fi

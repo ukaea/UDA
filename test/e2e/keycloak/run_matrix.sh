@@ -18,7 +18,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export UDA_E2E_CERTDIR=${UDA_E2E_CERTDIR:-$HERE/certs}
 "$HERE/gen-test-certs.sh" "$UDA_E2E_CERTDIR" >/dev/null || { echo "could not generate the test certificates" >&2; exit 2; }
 export CURL_CA_BUNDLE=${CURL_CA_BUNDLE:-$UDA_E2E_CERTDIR/ca.pem}
-export SSL_CERT_FILE=${SSL_CERT_FILE:-$UDA_E2E_CERTDIR/ca.pem}
 KEYCLOAK_HOST=${KEYCLOAK_HOST:-localhost}
 export KEYCLOAK_HOST
 KEYCLOAK_URL=${KEYCLOAK_URL:-https://${KEYCLOAK_HOST}:${KEYCLOAK_PORT:-8443}}
@@ -50,14 +49,6 @@ jwt_payload() {
 }
 
 require_rig() {
-    # The UDA server verifies the identity provider's certificate against the system store, so the system must trust
-    # the test CA; check that as the server will, with no CA bundle given to curl.
-    if ! env -u CURL_CA_BUNDLE -u SSL_CERT_FILE curl -fsS --max-time 5 "${ISSUER}/.well-known/openid-configuration" >/dev/null 2>&1 \
-       && curl -fsS --max-time 5 "${ISSUER}/.well-known/openid-configuration" >/dev/null 2>&1; then
-        printf 'Keycloak is up but this system does not trust the rig CA, so the UDA server could not verify it.\n' >&2
-        printf 'Run:  %s/trust-test-ca.sh   (and --remove afterwards)\n' "$HERE" >&2
-        exit 2
-    fi
     if ! curl -fsS --max-time 5 "${ISSUER}/.well-known/openid-configuration" >/dev/null 2>&1; then
         printf 'Keycloak is not reachable at %s\n' "$ISSUER" >&2
         printf 'Start the rig first:  docker compose up -d --build\n' >&2
@@ -190,7 +181,7 @@ fi
 
 # verdict <token> <policy-spec> <audience>  -> prints ACCEPTED/REFUSED line, returns its code
 verdict() {
-    "$CHECK" --token "$1" --issuer "$ISSUER" --audience "$3" \
+    "$CHECK" --token "$1" --issuer "$ISSUER" --audience "$3" --ca-bundle "$UDA_E2E_CERTDIR/ca.pem" \
              ${2:+--required-claims "$2"} 2>&1
 }
 
