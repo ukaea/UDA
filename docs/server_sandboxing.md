@@ -72,7 +72,8 @@ A Landlock build enforces a policy on every server start unless it is switched o
 and the policy **fails closed**: the server can only open what the path lists grant.
 `UDA_LANDLOCK` controls enforcement. It takes the same case-insensitive values as other
 UDA switches such as `UDA_SERVER_SSL_AUTHENTICATE`: `on`, `true`, `yes` or `1` (the default
-in Landlock builds), and `off`, `false`, `no` or `0`. Three lists hold the grants:
+in Landlock builds), and `off`, `false`, `no` or `0`. An empty value counts as unset, as it does for
+those other switches. Three lists hold the grants:
 
 | Variable | Directory grant | Individual file grant |
 | --- | --- | --- |
@@ -99,8 +100,10 @@ allow creation, deletion or renaming through its parent directory.
 **An unset or empty list grants nothing.** With no grants at all, every new open of
 a handled kind is denied and the server cannot even read its plugin configuration,
 so a Landlock build needs a policy to serve requests. `UDA_LANDLOCK=OFF` disables
-enforcement and ignores the lists; the server logs a warning when it does. Any other
-value of `UDA_LANDLOCK` stops the server from starting.
+enforcement and ignores the lists; the server logs a warning when it does. An empty
+`UDA_LANDLOCK` is the same as none: the build default applies, or enforcement when any of
+the path lists is set. Any other value of `UDA_LANDLOCK` (a typo, for example) stops the
+server from starting, rather than risking running unconfined.
 
 A build without Landlock support does not enforce by default. Setting
 `UDA_LANDLOCK=ON`, or any of the path lists, requests a policy it cannot apply, so

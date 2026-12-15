@@ -40,7 +40,9 @@ std::vector<std::string> read_paths(const char* name)
 uda::server::landlock::PathPolicy uda::server::landlock::policy_from_environment(bool enabled_by_default)
 {
     PathPolicy policy;
-    if (const char* setting = std::getenv("UDA_LANDLOCK")) {
+    // An empty value is unset, as for the other UDA switches (a start-up script that exports an empty UDA_LANDLOCK must
+    // not drop every connection, builds without Landlock included)
+    if (const char* setting = uda::common::env_config::get_setting("UDA_LANDLOCK")) {
         // Same spellings as other UDA switches, but reject anything else instead of falling back to the
         // default: a typo must not leave a server that cannot enforce Landlock running unconfined.
         const auto parsed = uda::common::env_config::parse_bool(setting);

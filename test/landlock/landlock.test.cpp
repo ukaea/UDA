@@ -118,8 +118,16 @@ static void configuration()
         setenv("UDA_LANDLOCK", on, 1);
         require(policy_from_environment(false).enabled, std::string{"UDA_LANDLOCK="} + on + " must request enforcement");
     }
+    // An empty value is unset: the build default, or enforcement when a path list is set, as with no variable at all
+    setenv("UDA_LANDLOCK", "", 1);
+    require(policy_from_environment(true).enabled, "empty UDA_LANDLOCK is unset: build default on");
+    require(!policy_from_environment(false).enabled, "empty UDA_LANDLOCK is unset: build default off");
+    setenv("UDA_LANDLOCK_READONLY_PATHS", "/usr", 1);
+    require(policy_from_environment(false).enabled, "empty UDA_LANDLOCK is unset: a path list enables enforcement");
+    require(policy_from_environment(false).readonly_paths == std::vector<std::string>{"/usr"}, "empty UDA_LANDLOCK is unset: paths read");
+    unsetenv("UDA_LANDLOCK_READONLY_PATHS");
     // Unlike evaluate_bool_param, unrecognised values are errors rather than the default.
-    for (const char* invalid : {"", "maybe", "ONN", "2", "of"}) {
+    for (const char* invalid : {"maybe", "ONN", "2", "of", " "}) {
         setenv("UDA_LANDLOCK", invalid, 1);
         expect_failure([] { policy_from_environment(true); }, "UDA_LANDLOCK: expected on/off");
         expect_failure([] { policy_from_environment(false); }, "UDA_LANDLOCK: expected on/off");
