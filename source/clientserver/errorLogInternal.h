@@ -6,8 +6,6 @@
 
 #include <stddef.h>
 
-#include "export.h"
-
 #ifndef UDA_NO_GLOBAL_DIAGNOSTICS
 
 #ifdef __cplusplus
@@ -19,7 +17,7 @@ extern "C" {
  * were. The first removed message is copied to first_msg if it is not null (len is its size). For work whose failure
  * must not fail the request that triggered it, such as reading or writing a cache.
  */
-LIBRARY_API int udaDiscardErrorsSince(int mark, char* first_msg, size_t len);
+int udaDiscardErrorsSince(int mark, char* first_msg, size_t len);
 
 #ifdef __cplusplus
 }

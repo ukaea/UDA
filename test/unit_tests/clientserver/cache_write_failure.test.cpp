@@ -6,6 +6,7 @@
 #include <cache/memcache.hpp>
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
+#include <cache/cache.h>
 #include <clientserver/udaTypes.h>
 
 #include <dirent.h>
@@ -83,6 +84,93 @@ TEST_CASE("A failed file cache read adds nothing to the error stack", "[cache]")
     CHECK(read == nullptr);
     require_only_request_error();
     unsetenv("UDA_CACHE_DIR");
+}
+
+// A corrupt or truncated entry is a miss: readCacheData never returns the part of the record it managed to decode
+TEST_CASE("A truncated cache entry is a miss", "[cache]")
+{
+    Scalar scalar;
+    FILE* full = std::tmpfile();
+    REQUIRE(full != nullptr);
+    writeCacheData(full, nullptr, nullptr, &scalar.block, 8, nullptr, 0, 0);
+    std::fflush(full);
+    const long size = std::ftell(full);
+    REQUIRE(size > 200);
+
+    std::rewind(full);
+    std::vector<char> bytes(static_cast<size_t>(size));
+    REQUIRE(std::fread(bytes.data(), 1, bytes.size(), full) == bytes.size());
+    std::fclose(full);
+
+    // the whole entry reads back
+    {
+        FILE* fp = std::tmpfile();
+        std::fwrite(bytes.data(), 1, bytes.size(), fp);
+        std::rewind(fp);
+        DATA_BLOCK* read = readCacheData(fp, nullptr, nullptr, 8, nullptr, 0, 0);
+        REQUIRE(read != nullptr);
+        CHECK(read->data_n == 200);
+        freeDataBlock(read);
+        std::free(read);
+        std::fclose(fp);
+    }
+
+    // cut anywhere before the end: nothing is returned
+    for (size_t keep : {bytes.size() - 8, bytes.size() / 2, bytes.size() / 4, size_t{40}}) {
+        INFO("kept " << keep << " of " << bytes.size() << " bytes");
+        FILE* fp = std::tmpfile();
+        std::fwrite(bytes.data(), 1, keep, fp);
+        std::rewind(fp);
+        initUdaErrorStack();
+        DATA_BLOCK* read = readCacheData(fp, nullptr, nullptr, 8, nullptr, 0, 0);
+        CHECK(read == nullptr);
+        if (read != nullptr) {
+            freeDataBlock(read);
+            std::free(read);
+        }
+        std::fclose(fp);
+    }
+}
+
+TEST_CASE("A truncated file cache entry is a miss and leaves the error stack alone", "[cache]")
+{
+    if (geteuid() == 0) {
+        SKIP("not needed as root");
+    }
+    char dir[] = "/tmp/uda-cache-test-XXXXXX";
+    REQUIRE(mkdtemp(dir) != nullptr);
+    setenv("UDA_CACHE_DIR", dir, 1);
+    setenv("UDA_CACHE_TABLE", "table", 1);
+
+    Scalar scalar;
+    initUdaErrorStack();
+    REQUIRE(udaFileCacheWrite(&scalar.block, &scalar.request_block, nullptr, nullptr, 8, nullptr, 0, 0) == 0);
+
+    std::string entry_file;
+    if (DIR* d = opendir(dir)) {
+        while (const dirent* e = readdir(d)) {
+            const std::string name = e->d_name;
+            if (name.size() > 6 && name.compare(name.size() - 6, 6, ".cache") == 0) {
+                entry_file = std::string(dir) + "/" + name;
+            }
+        }
+        closedir(d);
+    }
+    REQUIRE(!entry_file.empty());
+    struct stat st;
+    REQUIRE(stat(entry_file.c_str(), &st) == 0);
+    REQUIRE(truncate(entry_file.c_str(), st.st_size / 2) == 0);
+
+    record_request_error();
+    DATA_BLOCK* read = udaFileCacheRead(&scalar.request, nullptr, nullptr, 8, nullptr, 0, 0);
+    CHECK(read == nullptr);
+    require_only_request_error();
+
+    unlink(entry_file.c_str());
+    unlink((std::string(dir) + "/table").c_str());
+    rmdir(dir);
+    unsetenv("UDA_CACHE_DIR");
+    unsetenv("UDA_CACHE_TABLE");
 }
 
 TEST_CASE("A cache entry that cannot be opened adds nothing to the error stack", "[cache]")

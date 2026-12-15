@@ -43,10 +43,17 @@ readCacheData(FILE* fp, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userd
     initDataBlockList(&data_block_list);
 
     int token;
-    protocol2(&xdrs, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, &token, logmalloclist, userdefinedtypelist,
-              &data_block_list, protocolVersion, log_struct_list, private_flags, malloc_source);
+    const int err = protocol2(&xdrs, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, &token, logmalloclist,
+                              userdefinedtypelist, &data_block_list, protocolVersion, log_struct_list, private_flags,
+                              malloc_source);
 
     xdr_destroy(&xdrs);     // Destroy before the  file otherwise a segmentation error occurs
+
+    if (err != 0) {
+        // A corrupt or truncated entry is a miss, never a partly decoded block served as a hit
+        freeDataBlockList(&data_block_list);
+        return nullptr;
+    }
 
     return data_block_list.data;
 }
