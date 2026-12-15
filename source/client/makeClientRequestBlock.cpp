@@ -141,10 +141,14 @@ int makeClientRequestBlock(const char** signals, const char** sources, int count
     request_block->num_requests = (int)count;
     request_block->requests = (REQUEST_DATA*)malloc(count * sizeof(REQUEST_DATA));
 
+    // Every request is initialised before any is built, so that a caller can free the whole block after a failure
+    for (int i = 0; i < count; ++i) {
+        initRequestData(&request_block->requests[i]);
+    }
+
     int err = 0;
     for (int i = 0; i < count; ++i) {
         REQUEST_DATA* request = &request_block->requests[i];
-        initRequestData(request);
         if ((err = makeClientRequestData(signals[i], sources[i], request))) {
             return err;
         }
