@@ -73,9 +73,10 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - Experimental in 2.10. It fails closed: on a kernel without Landlock enabled or with Landlock ABI below 3
   every connection is dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10
   `udaserver.cfg`.
-- An unrecognised `UDA_LANDLOCK` value drops every connection; empty counts as unset. In builds without
-  Landlock (the packages), leave the `UDA_LANDLOCK_*_PATHS` variables unset, or set `UDA_LANDLOCK=off`:
-  setting paths requests a policy, which such a build refuses.
+- An unrecognised `UDA_LANDLOCK` value drops every connection. In builds without Landlock (the packages),
+  a non-empty `UDA_LANDLOCK_*_PATHS` list, or `UDA_LANDLOCK` on, requests a policy, which such a build
+  refuses, dropping every connection; `UDA_LANDLOCK=off` overrides the path lists. An empty variable
+  counts as unset.
 - With an OIDC CA bundle set, list that file in `UDA_LANDLOCK_READONLY_PATHS`. A missing entry is not
   caught at start-up; the identity-provider fetches fail instead (702 or 703).
 
@@ -126,7 +127,10 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   the memcached libraries, as 2.9.3's did; `Requires` is `libtirpc` only, where needed. The libraries needed
   only for static linking (OpenSSL, fmt, libxml2, memcached) are in `Libs.private`: static consumers must
   add `--static`. If you took the libxml2 include path or fmt from `uda-client`, use their own modules.
-  Cap'n Proto builds have a `uda-serialisation` module for the serialisation API. When shared libraries
+  Cap'n Proto builds have a `uda-serialisation` module for the serialisation API, and no longer give every
+  `uda-client` consumer Cap'n Proto's flags (2.9.3's `Requires: capnp`): if your code uses Cap'n Proto
+  headers itself, ask for `capnp` directly. In memcached builds, the libmemcached libraries are now
+  `--static` only. When shared libraries
   are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
 - Installed headers: `server/pluginInterface.h` (host functions, `extern "C"`) is new; `udaGetData()` takes
   an opaque `const AUTH_PAYLOAD*`, so no installed header needs nlohmann/json.
