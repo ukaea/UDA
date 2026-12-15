@@ -361,7 +361,9 @@ installed for the same platform and toolchain; an export does not make binary
 libraries portable between compilers or operating systems.
 
 The installed-consumer check in `test/consumer` exercises this contract.
-The standalone C++ wrapper provides its own `UDACpp` package. Standalone
+The UDA build and the Linux packages install the C++ wrapper without a CMake
+package: only the standalone C++ wrapper (below) provides the `UDACpp` package
+and the `UDA::cpp_*` targets. Otherwise use the `uda-cpp` pkg-config module. Standalone
 plugins use the [`Plugin` component](creating_plugins.md#building-against-an-installed-uda).
 
 ## Building the C++ wrapper against an installed client
@@ -423,6 +425,20 @@ an archive if shared libraries are also installed. Use a C++ linker driver for
 static UDA clients, including callers written in C, because the implementation
 uses C++. C++ wrapper consumers also need Boost headers in their toolchain's
 include search path.
+
+The C++ wrapper headers need C++17 or later, and the `uda-cpp` and `uda-fat-cpp`
+modules add no `-std` flag, so that a C++20 project stays on C++20
+(`pkg-config --variable=cxx_std uda-cpp` prints the minimum, `17`). On a compiler
+whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8, add the
+flag yourself:
+
+```sh
+g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) -o my_client main.cpp $(pkg-config --cflags --libs uda-cpp)
+```
+
+GCC 11 and later default to C++17. The standalone wrapper's CMake targets
+(`UDA::cpp_static`, `UDA::cpp_shared`) set the standard for you. See
+[C++ standard](cmake.md#c-standard).
 
 `UDA_INSTALL_PKGCONFIG` defaults to `ON` on Unix and `OFF` on Windows. Windows
 integrations should use the CMake exports; the legacy metadata does not claim

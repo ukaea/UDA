@@ -21,7 +21,7 @@ nav_order: 2
 | C++ compiler      | c++17 compliant compiler |
 | CMake             | 3.14 (3.16 to build the tests, which fetch Catch2: configure with `-DUDA_BUILD_TESTS=OFF` to build without them on 3.14; 3.20 to build the `.deb`)  |
 | Boost             | 1.65                     |
-| OpenSSL version 1 | 1.1                      |
+| OpenSSL           | 1.1.1 or later (3.x supported) |
 | pkg-config        | 0.29                     |
 | libXML2           | 2.10                     |
 | Capnproto         | 0.10                     |
@@ -133,23 +133,38 @@ git clone git@github.com:ukaea/UDA.git
 
 **Build configuration**
 
-Cmake configuration options
+CMake configuration options. The defaults are those set in the CMake files; options marked *(cache)*
+are cache variables rather than `option()` switches.
 
-|Option | Defaullt | Description |
+|Option | Default | Description |
 |------|-----------|-------------|
-|BUILD_SHARED_LIBS:BOOL | ON | Build shared libraries|
-|CMAKE_INSTALL_PREFIX:PATH | /usr/local | Install path prefix, prepended onto install directories.|
+|BUILD_SHARED_LIBS:BOOL | OFF | Build shared libraries. A build of the client and server together (`CLIENT_ONLY=OFF`, the default) needs `ON`: configuration stops otherwise.|
+|CMAKE_INSTALL_PREFIX:PATH | CMake's default (`/usr/local` on Unix) | Install path prefix, prepended onto install directories.|
 |UDA_INSTALL_LAYOUT:STRING | LEGACY | Installation layout. `LEGACY` preserves the prefix-local UDA tree; `SYSTEM` uses GNU system directories and places configuration under `/etc/uda`.|
 |UDA_BUILD_TESTS:BOOL | ON | Build the tests in `test/`. They fetch Catch2 (which needs CMake 3.16) even with `UDA_FETCH_DEPENDENCIES=OFF`; the package builds in `docker/` turn them off. In a `CLIENT_ONLY` build the client unit tests are `UDA_CLIENT_UNIT_TESTS`, which is also gated by `UDA_BUILD_TESTS`. |
 |UDA_INSTALL_PKGCONFIG:BOOL | ON on Unix; OFF on Windows | Install legacy Unix pkg-config compatibility metadata. CMake package exports are always installed.|
-|CMAKE_BUILD_TYPE:STRING | Debug | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
+|UDA_INSTALL_SYSTEMD_UNITDIR:PATH | lib/systemd/system | `SYSTEM` layout only. Systemd unit directory, relative to the install prefix or absolute.|
+|UDA_INSTALL_TMPFILESDIR:PATH | lib/tmpfiles.d | `SYSTEM` layout only. systemd-tmpfiles configuration directory.|
+|UDA_INSTALL_SYSUSERSDIR:PATH | lib/sysusers.d | `SYSTEM` layout only. systemd-sysusers configuration directory.|
+|UDA_SERVICE_USER:STRING | empty: `uda` for the `SYSTEM` layout, otherwise the user who configures the build | User the installed server services run as.|
+|CMAKE_BUILD_TYPE:STRING | empty (CMake's default) | Choose the type of build, options are: None Debug Release RelWithDebInfo MinSizeRel ...|
 |UDA_SERVER_HOST:STRING | `hostname` | define hostname in server configuration files|
 |UDA_SERVER_PORT:STRING | 56565 | define port number in server configuration files|
-|CLIENT_ONLY:BOOL | ON | Only build UDA client|
+|CLIENT_ONLY:BOOL | OFF | Only build UDA client|
+|UDA_CLIENT_UNIT_TESTS:BOOL | OFF | Build the client-side unit tests in a `CLIENT_ONLY` build|
 |SERVER_ONLY:BOOL | OFF | Only build UDA server|
-|ENABLE_CAPNP:BOOL | ON | Enable Cap’n Proto serialisation|
-|NO_MEMCACHE:BOOL | ON | Memcached support is disabled in 2.10: this stays `ON` (`-DNO_MEMCACHE=OFF` is an error)|
 |ENABLE_SERVER2:BOOL | OFF | Removed in 2.10: `uda_server2` is not built, and `-DENABLE_SERVER2=ON` is an error|
+|ENABLE_CAPNP:BOOL | OFF | Enable Cap’n Proto serialisation|
+|NO_MEMCACHE:BOOL | ON | Memcached support is disabled in 2.10: this stays `ON` (`-DNO_MEMCACHE=OFF` is an error)|
+|ENABLE_TLS:BOOL | OFF | Enable TLS transport encryption (needs OpenSSL 1.1.1 or later)|
+|ENABLE_OIDC_AUTH:BOOL | OFF | Enable OIDC bearer-token authentication. Turns on `ENABLE_TLS`, and needs libcurl, jwt-cpp and toml++. See [Authentication]({{ '/authentication' | relative_url }}).|
+|SSLAUTHENTICATION:BOOL | OFF | Legacy name, now the same as `ENABLE_OIDC_AUTH` (TLS plus OIDC). Before 2.10 it meant TLS only: use `ENABLE_TLS` for that.|
+|ENABLE_LANDLOCK:BOOL | OFF | Linux only, experimental. Enforce a Landlock filesystem policy in the server; see [Linux filesystem restrictions with Landlock](#linux-filesystem-restrictions-with-landlock).|
+|UDA_FETCH_DEPENDENCIES:BOOL | ON | Download pinned copies of the header-only dependencies (nlohmann/json, and with OIDC jwt-cpp and toml++) that the system does not provide. `OFF` requires system packages.|
+|UDA_NLOHMANN_JSON_VERSION, UDA_JWT_CPP_VERSION, UDA_TOMLPLUSPLUS_VERSION:STRING | 3.11.3, v0.7.2, v3.4.0 | Versions fetched when `UDA_FETCH_DEPENDENCIES` is on and the system has none.|
+|LOGGING_BACKEND:STRING | FILE | Logging backend, `FILE` or `SYSLOG`|
+|BUILD_PLUGINS | unset: bytes, ctortest, help, legacytest, template, testplugin and uda | Semicolon-separated list of the plugin directories under `source/plugins` to build. `ctortest` is a test plugin that is never installed.|
+|UDA_LEGACY_PLUGIN_API:BOOL | ON | Build `libuda_plugins_legacy`, the deprecated plugin API (to be removed in 3.0)|
 |NO_WRAPPERS:BOOL | OFF | Don't build any UDA client wrappers (this also skips the CLI, which needs the C++ wrapper)|
 |NO_CLI:BOOL | OFF | Don't build UDA CLI (it needs the C++ wrapper and is skipped when NO_WRAPPERS or NO_CXX_WRAPPER is set)|
 |UDA_CLI_BOOST_STATIC:BOOL | OFF | compile commandline interface with static boost libraries|
@@ -158,8 +173,8 @@ Cmake configuration options
 |FAT_IDL:BOOL | OFF | Build IDL wrapper using fat-client|
 |NO_JAVA_WRAPPER:BOOL | ON | Don't build Java wrapper|
 |NO_PYTHON_WRAPPER:BOOL | OFF | Don't build Python wrapper|
-
-
+|FAT_TESTS:BOOL *(cache)* | OFF | Build the tests that use the fat client (not in `CLIENT_ONLY` builds)|
+|UDA_TEST_TIMEOUT_SCALE:STRING *(cache)* | 1 | Integer multiplier for the timeouts of tests that start a server, for slow builds such as sanitizers|
 
 ```bash
 export UDA_ROOT=/usr/local
@@ -314,6 +329,8 @@ started by plugins. Buffered log output of that request may be lost.
 - This needs the server to be started per connection, with the client socket on
   standard input, as xinetd, systemd and launchd do. If it cannot be set up, the
   server logs a warning beginning `Session abort disabled` and runs as before.
+- An empty `UDA_SERVER_SESSION_ABORT` counts as unset, so session abort stays on. The boolean
+  values are accepted in any case.
 
 ## Server configuration and logging
 
@@ -328,6 +345,31 @@ There is a directory in `<install_dir>/etc` called `machine.d` in which general 
 Most general server options are set in `<install_dir>/etc/udaserver.cfg` including the debug level, the file locations of plugin-registration files, and to add the library locations of uda and any uda-plugin builds (as well as any other dependencies such as imas) to the LD_LIBRARY_PATH. 
 
 Note that the UDA_LOG_LEVEL should Generally be set to ERROR for a production deployment. The DEBUG level will impose severe a performance penalty, but can be used to print some very verbose logs for each incoming request during server development.
+
+##### UDA_PLUGIN_FAIL_ON_LOAD
+When this is on, a plugin library that the server cannot load at start (it cannot be opened, lacks its entry point,
+or is refused for its plugin ABI) is also recorded as UDA error 999, in addition to the server log entry. The error
+names only the library's file name (and, for a missing entry point, the symbol); the details stay in the server log. It is off by default.
+
+A request to a plugin that could not be loaded fails with error 999 and a message naming the plugin and library (for
+a library built against another UDA version, telling you to rebuild it) whether this is on or off. When it is on, the recorded error also
+fails the first request on each connection, whichever plugin that request is for, because the server loads its
+plugins for each connection. Later requests on that connection are not affected.
+
+- `0`, `false`, `no` and `off` (in any case) turn it off, and `1`, `true`, `yes` and `on` turn it on.
+- Unset or empty leaves it off.
+- Any other value turns it on and logs a warning.
+
+UDA 2.9.3 turned it on for any value, including `0` and an empty value: a configuration that set `0` to turn it on
+must now set `1`.
+
+With `UDA_PLUGIN_LAZY_LOAD` on, it has no effect at start: libraries are not loaded then, and a plugin that cannot be
+loaded is reported when it is first used. The server logs a warning if both are on.
+
+**Example**
+```sh
+export UDA_PLUGIN_FAIL_ON_LOAD=1
+```
 
 ##### UDA_DOWNLOADABLE_PATHS
 This environment variable lists the files that clients may download through plugins that return file contents,
@@ -366,10 +408,13 @@ replace this list.
 ### Linux filesystem restrictions with Landlock
 
 UDA supports optional kernel-enforced filesystem restrictions through Landlock.
-Build with `-DENABLE_LANDLOCK=ON`. A Landlock build then enforces a policy that fails
+Landlock support is experimental in 2.10: enforcement has not been tested with real
+service paths. Build with `-DENABLE_LANDLOCK=ON`. A Landlock build then enforces a policy that fails
 closed: the server can only open paths in its read-only, read/write and execute
 lists, and the shipped `udaserver.cfg` provides a starter policy to which you add
-your data paths. Read access does not grant execution permission. Set
+your data paths. A `udaserver.cfg` kept from 2.9.3 has no policy, so the server
+cannot read even its plugin configuration, and on a kernel with Landlock ABI below 3
+the server drops every connection. Read access does not grant execution permission. Set
 `UDA_LANDLOCK=OFF` to disable enforcement.
 
 See [Server sandboxing]({{ '/server_sandboxing' | relative_url }}) for configuration, examples,

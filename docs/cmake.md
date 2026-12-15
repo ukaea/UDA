@@ -39,16 +39,48 @@ CMake consumers use the installed package:
 
 ```cmake
 find_package(UDA CONFIG REQUIRED COMPONENTS Client)   # UDA::client_static, UDA::client_shared
-find_package(UDACpp CONFIG REQUIRED)                  # UDA::cpp_static, UDA::cpp_shared
 ```
 
-`ClientShared` and `ClientStatic` request a single core target. `UDACpp` offers
-the corresponding `Shared` and `Static` components. Use the shared components
+`ClientShared` and `ClientStatic` request a single core target. Use the shared component
 when the project only links shared libraries so configuration skips the static
-client's dependencies.
+client's dependencies. `UDA::client_shared` exists only when `client-runtime` is installed.
 
-`UDA::client_shared` and `UDA::cpp_shared` exist only when `client-runtime` is installed.
-The C++ wrapper package requires the same UDA version as the core package.
+The UDA build, and so the Linux packages, installs the C++ wrapper libraries (`libuda_cpp`) and
+headers, but no CMake package for them: there is no `UDACpp` package and no `UDA::cpp_*` target in
+such an install. A CMake project can get them in one of two ways:
+
+- Build the standalone C++ wrapper against the installed core (see
+  [Building the C++ wrapper against an installed client](client_installation.md#building-the-c-wrapper-against-an-installed-client)).
+  It installs the `UDACpp` package:
+
+  ```cmake
+  find_package(UDACpp CONFIG REQUIRED)                  # UDA::cpp_static, UDA::cpp_shared
+  ```
+
+  `UDACpp` offers `Shared` and `Static` components, like the core package. `UDA::cpp_shared`
+  exists only if the wrapper was built with `-DBUILD_SHARED_LIBS=ON`. The C++ wrapper package
+  requires the same UDA version as the core package.
+- Use the installed `libuda_cpp` through the `uda-cpp` pkg-config module, for example with CMake's
+  `FindPkgConfig`.
+
+### C++ standard
+
+The C++ wrapper headers need C++17 or later. Below C++17 they stop with an error that says who sets
+the standard. Who that is depends on how the wrapper was installed:
+
+- **The UDA build and the Linux packages (deb, rpm)** install the wrapper with pkg-config modules
+  only. `uda-cpp` and `uda-fat-cpp` deliberately add no `-std` flag, so that a C++20 project stays on
+  C++20, and publish the minimum as a variable instead. Add it to the build line yourself:
+
+  ```sh
+  g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) main.cpp $(pkg-config --cflags --libs uda-cpp)
+  ```
+
+  A CMake project that uses these modules sets `CMAKE_CXX_STANDARD` to 17 or later. This matters on
+  a compiler whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8; GCC 11 and
+  later default to C++17.
+- **The standalone C++ wrapper build** installs the `UDACpp` CMake package. Its `UDA::cpp_static` and
+  `UDA::cpp_shared` targets require `cxx_std_17`, so a project that links them needs no change.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
 `uda-fat-client`, `uda-fat-cpp` and `uda-plugins` and, in Cap'n Proto builds, `uda-serialisation` (`-shared`)
