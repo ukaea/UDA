@@ -40,6 +40,7 @@
 #include <structures/struct.h>
 
 #include "structureTypeIndex.h"
+#include "auth_block_scrub.h"
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
@@ -734,12 +735,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     int err = 0;
 
-    // The client re-sends the CLIENT_BLOCK, bearer token included, on every request, and
-    // initClientBlock zeroes the authentication block. Release the previous request's
-    // decoded payload first — otherwise each request orphans up to
-    // MAX_AUTH_PAYLOAD_LENGTH for the lifetime of the connection.
-    free(client_block->authenticationBlock.payload);
-    client_block->authenticationBlock.payload = nullptr;
+    // Normally the block is already empty here (the handshake scrubbed it and later token blocks are dropped
+    // undecoded), and initClientBlock zeroes it. Scrub it first anyway, so that nothing a decode left behind is orphaned.
+    uda::server::scrub_authentication_block(client_block);
 
     initClientBlock(client_block, 0, "");
 
@@ -769,6 +767,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         return err;
     }
 
+    // A token block here is dropped, not read (discard mode is on): leave the block empty for plugins
+    uda::server::scrub_authentication_block(client_block);
+
     // From here on any reply, an error reply included, is in the layout the client asked for. The client sets the
     // batch flags only if the peers use protocol version 11 or later, and a server cannot be older than its client.
     reply.extended = client_block->version >= UDA_PROTOCOL_2_10 &&
@@ -793,9 +794,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         AUTH_LOG(UDA_LOG_INFO, "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            const auto rec = client_refusal(
+            auto rec = client_refusal(
                 RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired, UDA_AUTH_ERR_TOKEN_EXPIRED,
                 "Session token expired mid-connection; connection closed", client_block->version, client_block->uid);
+            // The token was verified at the handshake, so its sub is trustworthy here
+            rec.oidc_sub = verified_sub(auth_payload);
             record_refused_request(rec);
         }
         *server_closedown = 1;
@@ -1490,6 +1493,12 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     initClientBlock(client_block, 0, "");
 
+    // The handshake is the only message whose bearer token is read, and only by a server that verifies tokens: any
+    // other server drops the payload without storing it. However the handshake ends, the block is scrubbed and later
+    // copies are dropped, so plugins never see the token (see auth_block_scrub.h).
+    udaDiscardAuthenticationPayload(!uda::server::serverAuthConfigured());
+    uda::server::AuthBlockScrubGuard auth_block_scrub{client_block};
+
     // Receive the client block, respecting earlier protocol versions
 
     UDA_LOG(UDA_LOG_DEBUG, "Waiting for Initial Client Block\n");
@@ -1553,37 +1562,31 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             auth_payload = gate.auth_payload;
             // The session lasts for the connection or the token, whichever is shorter.
             auth_session = uda::authentication::make_auth_session(auth_payload, gate.clock_skew_seconds);
+            // The verified identity, in plain text: the one place the server records who a session belongs to
+            // (the access log keeps the client-asserted name). `sub` is token content, so it is made printable.
+            const std::string sub = uda::authentication::verified_sub(auth_payload);
+            const std::string iss = auth_payload.contains("iss") && auth_payload["iss"].is_string()
+                                        ? auth_payload["iss"].get<std::string>()
+                                        : std::string();
             const long remaining = auth_session.seconds_remaining(std::time(nullptr));
-            if (remaining >= 0) {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token expires in %lds, connection will close then\n", remaining);
-            } else {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
-            }
+            const std::string expires_in = remaining >= 0 ? std::to_string(remaining) + "s" : std::string("none");
+            AUTH_LOG(UDA_LOG_INFO, "Auth: session authenticated provider=%s iss=%s sub=%s expires_in=%s\n",
+                     gate.provider_name.c_str(), iss.empty() ? "-" : uda::authentication::for_log_line(iss).c_str(),
+                     sub.empty() ? "-" : uda::authentication::for_log_line(sub).c_str(), expires_in.c_str());
         }
-        // Free the XDR-decoded payload regardless of auth outcome. From here the token has
-        // served its purpose: the session runs on the claims just verified, and later
-        // copies arriving with each request are dropped without being decoded at all.
-        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_BEARER) {
-            free(client_block->authenticationBlock.payload);
-            client_block->authenticationBlock.payload = nullptr;
-        }
-        udaDiscardAuthenticationPayload(true);
     }
 #else
     // Built without OIDC support: if the operator asked for token authentication, refuse
     // rather than silently serving every client unauthenticated (fail closed, as
     // startupServer does for UDA_SERVER_TLS_MODE without SSLAUTHENTICATION).
     if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
-        char msg[512];
-        snprintf(msg, sizeof(msg),
-                 "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
-                 "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
-                 auth_env);
-        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
+        // The detail is for the operator; the client is told only that the server is misconfigured.
+        UDA_LOG(UDA_LOG_ERROR,
+                "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+                "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.\n",
+                auth_env);
         auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
-        UDA_ADD_ERROR(auth_err, msg);
+        UDA_ADD_ERROR(auth_err, "Server authentication is misconfigured; contact the administrator");
         concatUdaError(&server_block->idamerrorstack);
     }
 #endif

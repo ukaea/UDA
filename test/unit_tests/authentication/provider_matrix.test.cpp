@@ -398,7 +398,12 @@ TEST_CASE("Keycloak: stale kid triggers exactly one JWKS refresh", "[provider_ma
 
     JwksCache cache(300);
     PayloadType payload;
-    // First fetch has wrong kid → triggers force-refresh → correct kid found.
+    // The cache already holds the stale set (a token signed under the old kid was verified earlier)
+    TokenBuilder old_tb = tb;
+    old_tb.kid = "old-kid";
+    REQUIRE_NOTHROW(authenticate(old_tb.build(k), cfg, rotating_fetch, cache));
+    REQUIRE(fetch_count == 1);
+    // A token under the new kid: the cached set lacks it → one force-refresh → found.
     REQUIRE_NOTHROW(payload = authenticate(token, cfg, rotating_fetch, cache));
     REQUIRE(fetch_count == 2);
 

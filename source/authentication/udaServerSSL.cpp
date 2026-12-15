@@ -205,8 +205,8 @@ static void configure_server_tls_server_only(SSL_CTX* ctx)
 
 static void configure_server_tls_mutual(SSL_CTX* ctx)
 {
-    const char* ca     = first_env({"UDA_SERVER_TLS_CA_CERT", "UDA_SERVER_CA_TLS_CERT", "UDA_SERVER_CA_SSL_CERT"});
-    const char* crlist = first_env({"UDA_SERVER_TLS_CA_CRL",  "UDA_SERVER_CA_TLS_CRL",  "UDA_SERVER_CA_SSL_CRL"});
+    const char* ca     = first_env({"UDA_SERVER_TLS_CA_CERT", "UDA_SERVER_CA_SSL_CERT"});
+    const char* crlist = first_env({"UDA_SERVER_TLS_CA_CRL", "UDA_SERVER_CA_SSL_CRL"});
 
     load_server_certificate(ctx);
     load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_SERVER_TLS_CA_CERT");

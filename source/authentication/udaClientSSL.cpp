@@ -260,7 +260,7 @@ static void configure_client_tls_server_only(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
@@ -273,7 +273,7 @@ static void configure_client_tls_mutual(SSL_CTX* ctx, const HostData* host)
     const std::string empty;
     const std::string& host_ca = host == nullptr ? empty : host->ca_certificate;
     const char* ca = first_env_or_host(
-        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_TLS_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
+        {"UDA_CLIENT_TLS_CA_CERT", "UDA_CLIENT_CA_SSL_CERT"}, host_ca);
 
     load_ca_certificates(ctx, ca == nullptr ? "" : ca, "UDA_CLIENT_TLS_CA_CERT");
     load_client_certificate(ctx, host);
@@ -314,8 +314,9 @@ static void connect_tls_connection(SSL_CTX* ctx)
         g_state.connected_hostname,
         g_state.host != nullptr ? g_state.host->host_name : "");
 
-    // udaClient.cpp reads the same variable to attach the token; keep the two in step.
-    const bool has_token = std::getenv("UDA_AUTH_TOKEN") != nullptr;
+    // udaClient.cpp reads the same variable to attach the token; keep the two in step (an empty value is no token).
+    const char* token_env = std::getenv("UDA_AUTH_TOKEN");
+    const bool has_token = token_env != nullptr && token_env[0] != '\0';
 
     if (!server_hostname.empty()) {
         // An IP literal is not a valid SNI name (RFC 6066 §3), and it must be matched

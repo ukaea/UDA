@@ -969,6 +969,24 @@ TEST_CASE( "Run test11 - pass struct containing single int", "[plugins][TESTPLUG
     REQUIRE( value.as<int>() == 11 );
 }
 
+#ifdef OIDCAUTHENTICATION
+// TESTPLUGIN::authorise() asks an AuthZEN service; with no service configured, and no verified token, it
+// refuses rather than failing (it was HELP::authorise() before it moved)
+TEST_CASE( "TESTPLUGIN::authorise() refuses when no authorisation service is configured", "[plugins][TESTPLUGIN]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+
+    const uda::Result& result = client.get("TESTPLUGIN::authorise()", "");
+
+    REQUIRE( result.errorCode() == 0 );
+    auto* str = dynamic_cast<uda::String*>(result.data());
+    REQUIRE( str != nullptr );
+    REQUIRE( str->str().rfind("unauthorised", 0) == 0 );
+}
+#endif
+
 TEST_CASE( "Run test12 - pass struct containing 1D array of ints", "[plugins][TESTPLUGIN]" )
 {
 #include "setup.inc"

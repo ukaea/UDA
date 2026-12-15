@@ -3,8 +3,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -138,4 +141,44 @@ TEST_CASE("a plugin is called with the lower of its registered and the caller's 
     plugin.interfaceVersion = 1;
     const Request request(sample_claims(), udaNegotiatePluginInterfaceVersion(&plugin, UDA_PLUGIN_INTERFACE_VERSION));
     CHECK(authPayloadJSONString(&request.pi) == nullptr);
+}
+
+TEST_CASE("claims can be read from several threads at once", "[auth_payload][threads]")
+{
+    // A plugin may call the accessors from its own threads (the server itself is single-threaded). Many distinct
+    // claim names make the cache grow, and rehash, while other threads read.
+    json claims = json::object();
+    for (int i = 0; i < 400; ++i) {
+        claims["claim" + std::to_string(i)] = i + 1000; // not a string: such claims go through the text cache
+    }
+    const Request request(claims);
+
+    std::atomic<int> wrong{0};
+    std::vector<const char*> first(400, nullptr);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&, t] {
+            for (int round = 0; round < 20; ++round) {
+                for (int i = 0; i < 400; ++i) {
+                    const int k = (i + t * 50) % 400;
+                    const char* v = authPayloadValue(("claim" + std::to_string(k)).c_str(), &request.pi);
+                    if (v == nullptr || std::string(v) != std::to_string(k + 1000)) {
+                        ++wrong;
+                    }
+                }
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    CHECK(wrong == 0);
+
+    // Pointers stay valid and stable for the life of the claims
+    for (int i = 0; i < 400; ++i) {
+        const std::string key = "claim" + std::to_string(i);
+        const char* a = authPayloadValue(key.c_str(), &request.pi);
+        const char* b = authPayloadValue(key.c_str(), &request.pi);
+        CHECK(a == b);
+    }
 }

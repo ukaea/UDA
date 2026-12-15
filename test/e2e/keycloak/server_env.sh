@@ -32,6 +32,11 @@ case "$__saved_opts" in *u*) set -u ;; esac
 unset __saved_opts
 
 # Test overrides. These come after the cfg, because the cfg exports its own values.
+# TESTPLUGIN::authorise() is a test plugin: the installed default registry does not register it. Point at the test
+# registry when it exists (it ships beside udaPlugins.conf), so this works before and after that split.
+if [ -f "${UDA_PLUGIN_CONFIG%udaPlugins.conf}udaPlugins.test.conf" ]; then
+    export UDA_PLUGIN_CONFIG="${UDA_PLUGIN_CONFIG%udaPlugins.conf}udaPlugins.test.conf"
+fi
 export UDA_LOG=${UDA_E2E_LOGDIR:-/tmp/uda-e2e-logs}
 export UDA_LOG_LEVEL=DEBUG
 export UDA_LOG_MODE=a
@@ -62,10 +67,10 @@ case "${UDA_E2E_MODE:-oidc}" in
     export UDA_SERVER_OIDC_ALLOW_HTTP=1
     export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
 
-    # HELP::authorise() asks this AuthZEN PDP for a decision, with a claim from the
+    # TESTPLUGIN::authorise() asks this AuthZEN PDP for a decision, with a claim from the
     # verified token as the subject. It is a demonstration of the claim-to-authorisation-
     # service path, not an access control mechanism.
-    export UDA_HELP_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
+    export UDA_TESTPLUGIN_AUTHZ_URL=${AUTHZ_URL:-http://127.0.0.1:${AUTHZ_PORT:-8765}}
     # subject.id defaults to the token's email claim, as the AuthZEN reference server expects.
     ;;
   multi)

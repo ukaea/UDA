@@ -1,5 +1,5 @@
 # Brings up the whole local test rig: a disposable Keycloak with the uda-test realm,
-# and the dummy authorisation service that HELP::authorise() calls.
+# and the dummy authorisation service that TESTPLUGIN::authorise() calls.
 #
 #   docker compose up -d --build
 #   ./run_matrix.sh

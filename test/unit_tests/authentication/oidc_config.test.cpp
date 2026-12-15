@@ -230,3 +230,84 @@ TEST_CASE("OidcConfig::from_env reads UDA_SERVER_OIDC_ALLOW_NO_EXP", "[oidc_conf
         REQUIRE_FALSE( OidcConfig::from_env().allow_no_exp );
     }
 }
+
+// ---------------------------------------------------------------------------
+// ca_bundle: the CA(s) trusted for a provider's HTTPS fetches
+
+#include <cstdio>
+#include <fstream>
+
+#include <unistd.h>
+
+#include <authentication/http_client.h>
+
+namespace {
+// A file that exists, standing in for a PEM bundle: validation checks readability, not content
+struct TempFile {
+    std::string path;
+    TempFile()
+    {
+        char name[] = "/tmp/uda-ca-bundle-XXXXXX";
+        const int fd = mkstemp(name);
+        if (fd >= 0) close(fd);
+        path = name;
+    }
+    ~TempFile() { std::remove(path.c_str()); }
+};
+} // namespace
+
+TEST_CASE("UDA_SERVER_OIDC_CA_BUNDLE is read, and unset means the system store", "[oidc_config][ca_bundle]")
+{
+    EnvCleaner clean{"UDA_SERVER_OIDC_CA_BUNDLE"};
+    CHECK(OidcConfig::from_env().ca_bundle.empty());
+    TempFile bundle;
+    EnvGuard g("UDA_SERVER_OIDC_CA_BUNDLE", bundle.path.c_str());
+    CHECK(OidcConfig::from_env().ca_bundle == bundle.path);
+}
+
+TEST_CASE("a ca_bundle that is not a readable file is a configuration fault naming the path", "[oidc_config][ca_bundle]")
+{
+    OidcConfig cfg;
+    cfg.issuer = "https://idp.example";
+    cfg.policy_none = true;
+    cfg.ca_bundle = "/no/such/dir/bundle.pem";
+    try {
+        cfg.validate("environment");
+        FAIL("expected AuthError");
+    } catch (const AuthError& e) {
+        CHECK(e.code == AuthErrorCode::ConfigInvalid);
+        CHECK(std::string(e.what()).find("/no/such/dir/bundle.pem") != std::string::npos); // for the operator's log
+    }
+    cfg.ca_bundle = "/tmp"; // a directory is not a bundle either
+    CHECK_THROWS_AS(cfg.validate("environment"), AuthError);
+
+    TempFile bundle;
+    cfg.ca_bundle = bundle.path;
+    CHECK_NOTHROW(cfg.validate("environment"));
+}
+
+TEST_CASE("the auth config file takes ca_bundle per provider, and the variable is the default", "[oidc_config][ca_bundle]")
+{
+    TempFile own, shared;
+    EnvCleaner clean{"UDA_SERVER_OIDC_CA_BUNDLE", "UDA_SERVER_AUTH_CONFIG"};
+    const std::string toml = "[[oidc.provider]]\nissuer = \"https://a.example\"\naudience = \"x\"\nca_bundle = \"" + own.path +
+                             "\"\n[[oidc.provider]]\nissuer = \"https://b.example\"\naudience = \"x\"\n";
+    const auto config = AuthConfig::from_toml(toml, "auth.toml");
+    CHECK(config.providers[0].ca_bundle == own.path);
+    CHECK(config.providers[1].ca_bundle.empty());
+
+    // load() applies the variable under the file, without making it a conflict with the file
+    const std::string file = "/tmp/uda-auth-ca-test.toml";
+    std::ofstream(file) << toml;
+    EnvGuard cfg_path("UDA_SERVER_AUTH_CONFIG", file.c_str());
+    EnvGuard bundle("UDA_SERVER_OIDC_CA_BUNDLE", shared.path.c_str());
+    const auto loaded = AuthConfig::load();
+    CHECK(loaded.providers[0].ca_bundle == own.path);    // the provider's own wins
+    CHECK(loaded.providers[1].ca_bundle == shared.path); // the default fills the gap
+    std::remove(file.c_str());
+}
+
+TEST_CASE("HttpOptions has no CA bundle by default", "[oidc_config][ca_bundle]")
+{
+    CHECK(HttpOptions{}.ca_bundle.empty());
+}

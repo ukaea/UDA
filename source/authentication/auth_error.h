@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "clientserver/udaErrors.h"
 
@@ -34,8 +35,13 @@ enum class AuthErrorCode {
 class AuthError : public std::runtime_error {
 public:
     const AuthErrorCode code;
+    // The verified token's sub, set only by a failure that comes after the signature has been checked (a claim
+    // policy failure), so that the refusal record can say whose token it was. Empty otherwise.
+    std::string sub;
     AuthError(AuthErrorCode c, const std::string& msg)
         : std::runtime_error(msg), code(c) {}
+    AuthError(AuthErrorCode c, const std::string& msg, std::string verified_sub)
+        : std::runtime_error(msg), code(c), sub(std::move(verified_sub)) {}
 };
 
 // Map an AuthErrorCode to its stable UDA error code integer.

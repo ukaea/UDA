@@ -396,11 +396,15 @@ const uda::authentication::PayloadType* claims_of(const IDAM_PLUGIN_INTERFACE* p
 // the claims it came from: a plugin can hold the subject while it asks for the roles.
 // The cache is dropped when it is asked about a different set of claims. The UDA server
 // verifies one token per process, so in practice that never happens after the first call.
+//
+// The server is single-threaded, but a plugin may ask from threads of its own, so get() is serialised. The mutex is
+// not a thread_local cache: that would end a pointer's life with its thread.
 class ClaimTextCache {
 public:
     const char* get(const uda::authentication::PayloadType* claims, const std::string& key,
                     const std::function<std::string()>& make)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (claims != owner_) {
             entries_.clear();
             owner_ = claims;
@@ -413,6 +417,7 @@ public:
     }
 
 private:
+    std::mutex mutex_;
     const uda::authentication::PayloadType* owner_ = nullptr;
     std::unordered_map<std::string, std::string> entries_;
 };

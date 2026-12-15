@@ -40,10 +40,11 @@ def free_port():
 class Issuer:
     """A loopback OIDC issuer: discovery document, JWKS, and RS256 token signing."""
 
-    def __init__(self, root):
+    def __init__(self, root, tls=None):
+        """`tls` is (certificate, key) to serve HTTPS as https://localhost:<port> instead of plain HTTP."""
         self.root = root
         self.port = free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.url = f"https://localhost:{self.port}" if tls else f"http://127.0.0.1:{self.port}"
         subprocess.run(["openssl", "genrsa", "-out", str(root / "issuer.key"), "2048"], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         modulus = subprocess.run(["openssl", "rsa", "-in", str(root / "issuer.key"), "-noout", "-modulus"],
@@ -66,12 +67,17 @@ class Issuer:
                 pass
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        if tls:
+            import ssl
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
-    def token(self, groups):
+    def token(self, groups, lifetime=600):
         header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "k1"}).encode())
         claims = b64(json.dumps({"iss": self.url, "aud": "uda", "sub": "user-" + groups[0], "groups": groups,
-                                 "iat": int(time.time()), "exp": int(time.time()) + 600}).encode())
+                                 "iat": int(time.time()), "exp": int(time.time()) + lifetime}).encode())
         signing_input = f"{header}.{claims}".encode()
         signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.root / "issuer.key")],
                                    input=signing_input, check=True, capture_output=True).stdout

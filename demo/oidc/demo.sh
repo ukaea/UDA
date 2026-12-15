@@ -126,7 +126,7 @@ dim "connection never erases an earlier one's record."
 run "docker exec uda-demo-server sh -c 'tail -3 /opt/uda/logs/refused_requests.log' 2>/dev/null | jq -c '{stage, reason_code, uda_error_code, peer_ip, server_pid}' || echo '   (server container not running)'"
 
 # ---------------------------------------------------------------------------------------
-step "8. Authorisation beyond UDA: HELP::authorise()"
+step "8. Authorisation beyond UDA: TESTPLUGIN::authorise()"
 
 dim "UDA verifies the token and hands the claims to plugins. What a plugin does with them"
 dim "is up to the deployment. This one asks an external service about a claim value."

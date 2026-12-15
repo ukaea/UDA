@@ -102,7 +102,7 @@ int main(int argc, char** argv)
     cfg.verify_audience = !audience.empty();
 
     try {
-        const PayloadType payload = authenticate(token, cfg, curl_http_fetch);
+        const PayloadType payload = authenticate(token, cfg, curl_http_fetcher(cfg));
         if (!quiet) {
             const auto text = [&](const char* claim) {
                 const auto value = uda::authentication::resolve_claim(payload, claim);

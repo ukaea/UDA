@@ -937,15 +937,14 @@ TEST_CASE("JWKS cache: second call with same URI uses cached JWKS", "[oidc_verif
     REQUIRE( fetch_count == 1 ); // second call reused the cached JWKS
 }
 
-TEST_CASE("JWKS cache: kid-not-found triggers one force-refresh retry", "[oidc_verify][jwks_cache]")
+TEST_CASE("JWKS cache: kid-not-found in a cached key set triggers one force-refresh retry", "[oidc_verify][jwks_cache]")
 {
     const auto& k = test_key();
-    // Use a unique URI to start with an empty cache for this test.
     const OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience",
                                     "https://kid-retry-unique-1.example.com/jwks");
 
-    // Stale JWKS: same key material but wrong kid — simulates a stale cache entry
-    // where the token's kid is absent. On retry, the correct JWKS is returned.
+    // The cached key set is stale: same key material, but the kid the token carries is absent. The issuer has since
+    // rotated its keys, so a refresh finds the right one.
     json stale_jwks = json::parse(k.jwks_json);
     stale_jwks["keys"][0]["kid"] = "stale-wrong-kid";
     const std::string stale_str = stale_jwks.dump();
@@ -956,11 +955,144 @@ TEST_CASE("JWKS cache: kid-not-found triggers one force-refresh retry", "[oidc_v
         return fetch_count == 1 ? stale_str : k.jwks_json;
     };
 
-    const std::string token = TokenBuilder{}.build(k);
+    JwksCache cache(300);
+    TokenBuilder stale_token;
+    stale_token.kid = "stale-wrong-kid";
+    // Prime the cache with the stale set (this token's kid is in it)
+    REQUIRE_NOTHROW( authenticate(stale_token.build(k), cfg, rotating_fetch, cache) );
+    REQUIRE( fetch_count == 1 );
 
-    // Should succeed: first fetch has wrong kid → force-refresh → correct kid found
-    REQUIRE_NOTHROW( authenticate(token, cfg, rotating_fetch) );
-    REQUIRE( fetch_count == 2 ); // initial fetch + one retry
+    // The token with the rotated key's kid: the cached set lacks it -> one refresh -> found
+    REQUIRE_NOTHROW( authenticate(TokenBuilder{}.build(k), cfg, rotating_fetch, cache) );
+    REQUIRE( fetch_count == 2 ); // the cached fetch plus one refresh
+}
+
+// ---------------------------------------------------------------------------
+// What an unauthenticated connection can make the server fetch (RC4, D5)
+
+namespace {
+
+struct FetchLog {
+    std::vector<std::string> urls;
+    HttpFetcher fetcher(const std::string& jwks)
+    {
+        return [this, jwks](const std::string& url) -> std::string {
+            urls.push_back(url);
+            if (url.find("/.well-known/openid-configuration") != std::string::npos) {
+                return json({{"issuer", "https://test-issuer.example.com"},
+                             {"jwks_uri", "https://test-issuer.example.com/jwks"}}).dump();
+            }
+            return jwks;
+        };
+    }
+};
+
+} // namespace
+
+TEST_CASE("a token that is not a JWT makes no fetch at all", "[oidc_verify][fetch_limits]")
+{
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", ""); // discovery would be needed
+    cfg.verify_issuer = false;
+    FetchLog log;
+    JwksCache cache(300);
+
+    require_auth_error([&]{ authenticate("this.is.junk", cfg, log.fetcher(test_key().jwks_json), cache); },
+                       AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.empty() );
+}
+
+TEST_CASE("a token with an unsupported algorithm makes no fetch", "[oidc_verify][fetch_limits]")
+{
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", "");
+    cfg.verify_issuer = false;
+    FetchLog log;
+    JwksCache cache(300);
+
+    const std::string token = jwt::create().set_type("JWT").set_issuer("x").set_key_id("k")
+                                  .sign(jwt::algorithm::hs256{"a shared secret"});
+    require_auth_error([&]{ authenticate(token, cfg, log.fetcher(test_key().jwks_json), cache); },
+                       AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.empty() );
+}
+
+TEST_CASE("a token whose key id is not a string makes no fetch", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", "");
+    cfg.verify_issuer = false;
+    FetchLog log;
+    JwksCache cache(300);
+
+    const std::string token = jwt::create().set_type("JWT").set_issuer("x")
+                                  .set_header_claim("kid", jwt::claim(json(7)))
+                                  .sign(jwt::algorithm::rs256(k.public_pem, k.private_pem, "", ""));
+    require_auth_error([&]{ authenticate(token, cfg, log.fetcher(k.jwks_json), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.empty() );
+}
+
+TEST_CASE("an unknown key id with nothing cached costs the discovery fetch and one key fetch", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", "");
+    FetchLog log;
+    JwksCache cache(300);
+
+    TokenBuilder tb;
+    tb.kid = "no-such-kid";
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.size() == 2 ); // discovery + keys: the key set was just fetched, so a refresh cannot help
+}
+
+TEST_CASE("an unknown key id against a cached key set refreshes once, never more", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    FetchLog log;
+    JwksCache cache(300);
+
+    REQUIRE_NOTHROW( authenticate(TokenBuilder{}.build(k), cfg, log.fetcher(k.jwks_json), cache) );
+    REQUIRE( log.urls.size() == 1 );
+
+    TokenBuilder tb;
+    tb.kid = "no-such-kid";
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.size() == 2 ); // the cached set lacked the kid: one refresh
+}
+
+TEST_CASE("a configured jwks_uri skips discovery", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg(); // jwks_uri set
+    FetchLog log;
+    JwksCache cache(300);
+
+    REQUIRE_NOTHROW( authenticate(TokenBuilder{}.build(k), cfg, log.fetcher(k.jwks_json), cache) );
+    REQUIRE( log.urls.size() == 1 );
+    CHECK( log.urls[0] == cfg.jwks_uri );
+}
+
+TEST_CASE("a token with no key id never triggers a refresh", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    FetchLog log;
+    JwksCache cache(300);
+
+    json two = json::parse(k.jwks_json);
+    two["keys"].push_back(two["keys"][0]);
+    two["keys"][1]["kid"] = "other";
+
+    TokenBuilder tb;
+    tb.kid = ""; // no kid, and the set has two keys: no key can be selected
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, log.fetcher(two.dump()), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.size() == 1 );
+}
+
+TEST_CASE("outbound identity-provider requests time out in seconds, not tens of seconds", "[oidc_verify][fetch_limits]")
+{
+    const HttpOptions defaults;
+    CHECK( defaults.connect_timeout_ms == 2000 );
+    CHECK( defaults.total_timeout_ms == 5000 );
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,6 +1307,10 @@ TEST_CASE("a failed JWKS refresh is reported as a fetch failure, not unusable ke
         throw std::runtime_error("connection reset");
     };
     JwksCache cache(300);
+    // Prime the cache with the stale set; a refresh is only attempted against a cached key set
+    TokenBuilder primer;
+    primer.kid = "rotated-away";
+    REQUIRE_NOTHROW( authenticate(primer.build(k), make_cfg(), fetch, cache) );
     try {
         authenticate(TokenBuilder{}.build(k), make_cfg(), fetch, cache);
         FAIL("Expected AuthError");
@@ -1182,4 +1318,120 @@ TEST_CASE("a failed JWKS refresh is reported as a fetch failure, not unusable ke
         REQUIRE( e.code == AuthErrorCode::JwksFetchFailed );
         REQUIRE( std::string(e.what()).find("refresh") != std::string::npos );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Audit identity: a refusal carries the token's sub only once the signature has been verified (RC4, item 5)
+
+TEST_CASE("a claim policy failure carries the verified sub", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg();
+    cfg.required_claims = "scope:contains:never-granted";
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("sub", json("alice@example.org"));
+    try {
+        authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json));
+        FAIL("Expected AuthError");
+    } catch (const AuthError& e) {
+        REQUIRE( e.code == AuthErrorCode::ClaimPolicyFailed );
+        CHECK( e.sub == "alice@example.org" );
+    }
+}
+
+TEST_CASE("failures before the signature is verified carry no sub", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    TokenBuilder expired;
+    expired.exp_secs = -3600;
+    expired.raw_claims.emplace_back("sub", json("mallory"));
+    TokenBuilder wrong_issuer;
+    wrong_issuer.issuer = "https://evil.example.com";
+    wrong_issuer.raw_claims.emplace_back("sub", json("mallory"));
+    for (const auto& tb : {expired, wrong_issuer}) {
+        try {
+            authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json));
+            FAIL("Expected AuthError");
+        } catch (const AuthError& e) {
+            CHECK( e.sub.empty() );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Embedded NUL in claims (RC4, item 7): C plugins and the claim matcher would disagree about "admin\0x"
+
+TEST_CASE("a signed token with a NUL in a claim value is refused", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("role", json(std::string("admin\0x", 7)));
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+}
+
+TEST_CASE("a NUL in a nested claim value or in a claim name is refused too", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    {
+        TokenBuilder tb;
+        tb.raw_claims.emplace_back("realm_access", json{{"roles", json::array({"ok", std::string("ad\0min", 6)})}});
+        require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+    }
+    {
+        TokenBuilder tb;
+        tb.raw_claims.emplace_back(std::string("ro\0le", 5), json("x"));
+        require_auth_error([&]{ authenticate(tb.build(k), cfg, make_jwks_fetcher(k.jwks_json)); }, AuthErrorCode::TokenInvalid);
+    }
+}
+
+TEST_CASE("claims without a NUL are unaffected", "[oidc_verify][nul]")
+{
+    const auto& k = test_key();
+    TokenBuilder tb;
+    tb.raw_claims.emplace_back("role", json("admin"));
+    tb.raw_claims.emplace_back("nested", json{{"a", json::array({"b", "c"})}});
+    REQUIRE_NOTHROW( authenticate(tb.build(k), make_cfg(), make_jwks_fetcher(k.jwks_json)) );
+}
+
+// ---------------------------------------------------------------------------
+// Review follow-ups: what an unauthenticated token can put in a log line, and the provider's own algorithm list
+
+TEST_CASE("an unknown key id is made printable in the error text, on both paths", "[oidc_verify][audit]")
+{
+    const auto& k = test_key();
+    const OidcConfig cfg = make_cfg();
+    FetchLog log;
+    JwksCache cache(300);
+    const std::string hostile = "evil\nFORGED LOG LINE\x01";
+    TokenBuilder tb;
+    tb.kid = hostile;
+
+    // No cached key set: the first path
+    for (int round = 0; round < 2; ++round) { // the second round has the key set cached: the refresh path
+        try {
+            authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache);
+            FAIL("Expected AuthError");
+        } catch (const AuthError& e) {
+            const std::string what = e.what();
+            CHECK( what.find('\n') == std::string::npos );
+            CHECK( what.find('\x01') == std::string::npos );
+            CHECK( what.find("evil") != std::string::npos );
+        }
+    }
+}
+
+TEST_CASE("a token signed with an algorithm the provider does not allow makes no fetch", "[oidc_verify][fetch_limits]")
+{
+    const auto& k = test_key();
+    OidcConfig cfg = make_cfg("https://test-issuer.example.com", "test-audience", ""); // allowed: RS256 only
+    FetchLog log;
+    JwksCache cache(300);
+
+    TokenBuilder tb;
+    tb.sign_alg = "RS384";
+    require_auth_error([&]{ authenticate(tb.build(k), cfg, log.fetcher(k.jwks_json), cache); }, AuthErrorCode::TokenInvalid);
+    CHECK( log.urls.empty() );
 }

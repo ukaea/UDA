@@ -239,7 +239,7 @@ skipped against an external server.
 
 ## The authorisation service
 
-`authz_server.py` is a dummy AuthZEN policy decision point (PDP) that `HELP::authorise()`
+`authz_server.py` is a dummy AuthZEN policy decision point (PDP) that `TESTPLUGIN::authorise()`
 calls. It mirrors the request handling of the
 [IMAS AuthZEN reference server](https://github.com/jholloc/imas_authzen_server): it listens
 on `127.0.0.1:8765`, implements `POST /access/v1`, requires `subject.type` `user`,
@@ -261,11 +261,11 @@ access control service.
 For the UDA server:
 
 ```sh
-export UDA_HELP_AUTHZ_URL=http://127.0.0.1:8765        # PDP base URL
-# UDA_HELP_AUTHZ_PATH defaults to /access/v1; UDA_HELP_AUTHZ_CLAIM defaults to email
+export UDA_TESTPLUGIN_AUTHZ_URL=http://127.0.0.1:8765        # PDP base URL
+# UDA_TESTPLUGIN_AUTHZ_PATH defaults to /access/v1; UDA_TESTPLUGIN_AUTHZ_CLAIM defaults to email
 ```
 
-The plugin function accepts both `HELP::authorise()` and `HELP::authorize()`.
+The plugin function is `TESTPLUGIN::authorise()`. TESTPLUGIN is a test plugin: the default plugin registry does not register it, so `server_env.sh` points `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf` (beside `udaPlugins.conf`) when that file exists.
 
 ## Admin console
 

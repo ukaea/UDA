@@ -64,9 +64,6 @@ The preferred variable names use `TLS`. Existing `SSL` names remain valid fallba
 | Client private key | `UDA_CLIENT_TLS_KEY` | `UDA_CLIENT_SSL_KEY` |
 | Client CA for server cert verification | `UDA_CLIENT_TLS_CA_CERT` | `UDA_CLIENT_CA_SSL_CERT` |
 
-The same variables with `CA` and `TLS` swapped (`UDA_SERVER_CA_TLS_CERT`,
-`UDA_SERVER_CA_TLS_CRL`, `UDA_CLIENT_CA_TLS_CERT`) are also accepted.
-
 ## Plain TCP
 
 Plain TCP is the default when no TLS mode or legacy SSL authentication variable is set.
@@ -151,6 +148,14 @@ audience and lifetime, applies the configured claim policy, and makes the verifi
 available to plugins. It does this locally — it does not call the issuer's introspection
 endpoint per request.
 
+### Calls to the identity provider
+
+Discovery and key-set fetches time out after 2 s to connect and 5 s in all (they were 10 s and 30 s), because a
+connection that has not authenticated can cause one. A token that is not a well-formed JWT with a supported
+asymmetric algorithm is refused before anything is fetched, and the key set is re-fetched for an unknown key id only
+when it came from the cache (a set fetched a moment ago cannot be stale). A refused client is told a fixed sentence
+ending `[reason=<REASON_CODE>]`; the detail is in `refused_requests.log` on the server.
+
 ### Building
 
 | CMake option | Effect |
@@ -206,6 +211,7 @@ is never ambiguous which policy is in force.
 | `UDA_SERVER_OIDC_ALLOW_NO_EXP` | `0` | Accept validly signed tokens that carry no `exp` claim. Such a token never expires, so its session lasts as long as the connection. Refused (error 704) by default |
 | `UDA_SERVER_OIDC_JWKS_CACHE_TTL` | `300` | Lifetime of the in-process JWKS cache, seconds. Applies with the config file too. Under inetd each connection is a new process, so the cache is never reused and every connection fetches the keys; see `authentication-deployment.md`, "Requests to the IdP" |
 | `UDA_SERVER_OIDC_POLICY` | unset | `none` accepts any valid token from the issuer — see below. `required` (the default) or `none`; anything else is a configuration error |
+| `UDA_SERVER_OIDC_CA_BUNDLE` | unset | PEM file of the CA(s) that sign the IdP's HTTPS certificate, for a private CA. It **replaces** the system trust store for that provider's discovery and key fetches (redirects included): public CAs are not trusted for it. Unset: the system store, as before. With the config file it is the default for a provider with no `ca_bundle` of its own. The file must exist and be readable or the server refuses every bearer token with 701; the path appears only in the server log. Use an absolute path, and keep the file and its directories unwritable by untrusted users (whoever can change it chooses whom the server trusts). Empty is the same as unset. "Replaces" holds for libcurl's OpenSSL, GnuTLS, wolfSSL, mbedTLS and rustls backends; the old NSS backend (curl before 8.3) also trusts its NSS database. Under Landlock add the file to `UDA_LANDLOCK_READONLY_PATHS`: a missing entry is not caught at load but fails each fetch (702/703) |
 | `UDA_SERVER_OIDC_ALLOW_HTTP` | unset | Permit non-HTTPS discovery/JWKS URLs. Testing only. Applies with the config file too |
 | `UDA_ALLOW_TOKEN_WITHOUT_TLS` | unset | Allow bearer tokens on connections without TLS. Local development only — see below |
 
@@ -275,6 +281,7 @@ Each provider takes these keys:
 | `audience` | — | Required `aud` value. Setting it enables audience verification |
 | `required_claims` | — | Claim policy: an array with one rule per element, or one semicolon-separated string |
 | `jwks_uri` | — | Explicit JWKS endpoint; skips discovery |
+| `ca_bundle` | — | PEM file of the CA(s) trusted for this provider's HTTPS fetches; replaces the system store. Overrides `UDA_SERVER_OIDC_CA_BUNDLE`; `ca_bundle = ""` is the same as absent, so the variable then applies. Same rules: absolute path, not writable by untrusted users |
 | `allowed_algs` | `["RS256"]` | Accepted signing algorithms |
 | `verify_issuer` | `true` | May be `false` only when there is a single provider |
 | `verify_audience` | `true` when an audience is set | Verify the `aud` claim |
@@ -396,7 +403,7 @@ pre-protocol-11 client, which is recorded as `CLIENT_PROTOCOL_TOO_OLD`.
 | --- | --- | --- |
 | 700 | `TOKEN_MISSING` | No token supplied. Set `UDA_AUTH_TOKEN`, or upgrade a pre-protocol-11 client |
 | 701 | `CONFIG_INVALID` | Server OIDC configuration is wrong or has no claim policy, the discovery document names a different issuer, an `http` discovery URL or `jwks_uri` was refused (unless `UDA_SERVER_OIDC_ALLOW_HTTP` is set), or `UDA_SERVER_AUTHENTICATION` is set on a server built without OIDC support |
-| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, no `jwks_uri`), or the issuer's TLS certificate is not trusted (system CA store; see [Identity provider over HTTPS]({{ '/authentication-deployment' | relative_url }}#identity-provider-over-https)) |
+| 702 | `DISCOVERY_FAILED` | The issuer answered, but its discovery document could not be used (HTTP 4xx, not JSON, no `jwks_uri`), or the issuer's TLS certificate is not trusted (system CA store, or the provider's `ca_bundle`; see [Identity provider over HTTPS]({{ '/authentication-deployment' | relative_url }}#identity-provider-over-https)) |
 | 703 | `JWKS_FETCH_FAILED` | The issuer answered, but its signing keys could not be used (HTTP 4xx, not a key set, unusable key material), or the JWKS host's TLS certificate is not trusted |
 | 704 | `TOKEN_INVALID` | Signature invalid, malformed token, unknown key id, no usable `exp` claim (unless `allow_no_exp` is set), or an `exp`, `nbf` or `iat` more than 9e9 seconds from the epoch (year 2255) |
 | 705 | `CLAIM_POLICY_FAILED` | The token is valid but does not satisfy the claim policy |
@@ -414,6 +421,17 @@ The server forks per connection, and its log files are opened in **append** mode
 records from successive connections accumulate. They therefore grow without bound and a
 deployment should rotate them. `UDA_LOG_MODE=w` restores the previous truncate-on-open
 behaviour, in which each new connection discarded the previous connection's logs.
+
+## Who a session belongs to
+
+When a token is accepted, `auth.log` gets one line at the INFO level:
+
+```text
+Auth: session authenticated provider=<name> iss=<issuer> sub=<sub> expires_in=<N>s|none
+```
+
+`sub` is the verified claim in plain text (`-` when the token has none), the one place the server records
+the verified identity. The access log is unchanged: it holds the client-asserted user name.
 
 ## Audit log: `refused_requests.log`
 
@@ -441,7 +459,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | `reason_code` | yes | see below |
 | `server_pid` | yes | the per-connection server process |
 | `uda_error_code` | | the numeric code from the table above |
-| `message` | | human-readable detail |
+| `message` | | the operator's detail. The client is told a fixed, generic sentence ending ` [reason=<reason_code>]`, never this text: it can name configuration paths, policy and the issuer |
 | `peer_ip`, `peer_port` | | the refused client |
 | `client_username`, `client_version` | | from the client block, when decoded |
 | `tls_mode`, `tls_version`, `tls_cipher` | | TLS stages |
@@ -451,6 +469,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | `client_cert_verify_result` | | X509_V_* code; omitted when not applicable |
 | `token_error` | | `missing`, `expired`, `bad_issuer`, `bad_audience`, `claim_policy`, `config`, `idp_unreachable`, `invalid` |
 | `oidc_issuer` | | the issuer the server was configured with |
+| `oidc_sub` | | the token's `sub`, in plain text, only when its signature was verified (a claim policy failure). Absent for a token that did not verify: its `sub` is whatever the sender chose |
 | `decode_error` | | client block / protocol detail |
 
 `reason_code` vocabulary, stable across releases:
@@ -519,7 +538,7 @@ error instead of being called. A plugin that calls another (`callPlugin`) gives 
 the version it was itself given, so a version-1 plugin cannot pass the claims on.
 
 An upgraded installation that keeps its existing `udaPlugins.conf` keeps calling every
-plugin with version 1, so `HELP::authorise()` reports no verified token until the HELP
+plugin with version 1, so `TESTPLUGIN::authorise()` reports no verified token until the TESTPLUGIN
 entry is changed to 2.
 
 UDA authenticates the token and exposes its claims. Authorisation — deciding what a given
@@ -533,20 +552,23 @@ fastest way to tell "the server ignores my token" from "the server was not built
 authentication support". It deliberately reports nothing about the run-time TLS or token
 configuration; the refusal code a client receives and the server log cover that.
 
-`HELP::authorise()` exercises the claim-to-authorisation-service path against an external
+`TESTPLUGIN::authorise()` exercises the claim-to-authorisation-service path against an external
 policy decision point (PDP), using the OpenID AuthZEN Access Evaluation request and
-response. It sends `POST {UDA_HELP_AUTHZ_URL}{UDA_HELP_AUTHZ_PATH}` with the token claim
-named by `UDA_HELP_AUTHZ_CLAIM` (default `email`) as `subject.id`, `IDS`/`summary` as the
+response. It sends `POST {UDA_TESTPLUGIN_AUTHZ_URL}{UDA_TESTPLUGIN_AUTHZ_PATH}` with the token claim
+named by `UDA_TESTPLUGIN_AUTHZ_CLAIM` (default `email`) as `subject.id`, `IDS`/`summary` as the
 resource, `can_read` as the action, and the verified claims under `context.claims`. It
 reports `authorised` only when the reply is `{"decision": true}`.
 
-`UDA_HELP_AUTHZ_PATH` defaults to `/access/v1`, the path served by the
+`UDA_TESTPLUGIN_AUTHZ_PATH` defaults to `/access/v1`, the path served by the
 [IMAS AuthZEN reference server](https://github.com/jholloc/imas_authzen_server). A PDP
 that uses the AuthZEN 1.0 specification path needs
-`UDA_HELP_AUTHZ_PATH=/access/v1/evaluation`. The request is never redirected, because
+`UDA_TESTPLUGIN_AUTHZ_PATH=/access/v1/evaluation`. The request is never redirected, because
 its body carries the caller's claims.
 
-It is a test and demonstration function, not an access control mechanism.
+It is a test and demonstration function, not an access control mechanism. It is part of TESTPLUGIN, not the
+HELP plugin, so that the default plugin set has no HTTP client and no environment variables that call out from
+the server. TESTPLUGIN is installed but is not registered unless an administrator adds it to the plugin
+configuration (the Keycloak test rig and the OIDC demo do).
 
 ## Session lifetime
 
@@ -561,11 +583,17 @@ That is the whole rule. The detail behind it:
 
 - **The token is verified once, not per request.** Verification happens at the handshake.
   No signature check, no JWKS lookup and no claim evaluation happens on the data path.
-- **The token sent with later requests is ignored, not examined.** The client re-sends the
-  client block, token included, with every request, because the wire format is fixed by
-  the protocol version. From the handshake onwards the server reads those bytes and drops
-  them without decoding: nothing is allocated, nothing is parsed, and no later token is
-  ever trusted.
+- **The server keeps no copy of the token.** It decodes the token at the handshake only when it verifies tokens,
+  overwrites and frees it as soon as the gate has answered, and never decodes it otherwise: a server without
+  `UDA_SERVER_AUTHENTICATION` drops the payload as it reads it. Plugins see an empty authentication block, never
+  the token.
+- **The client sends the token once per connection, in the handshake.** Every later request on the connection has
+  `CLIENTFLAG_AUTHENTICATE` cleared and carries no token bytes. A new connection (age timeout, cancel, a server that
+  died, a switch of endpoint) is a new handshake, which attaches whatever `UDA_AUTH_TOKEN` is then. A fat client has
+  no handshake and attaches nothing: OIDC needs the client/server build.
+- **A token that arrives later anyway is dropped, not examined.** A server that receives the flag after the
+  handshake (an older 2.10 build, or another implementation) reads the bytes into a scratch buffer and discards
+  them, silently: nothing is stored, parsed or trusted.
 - **Expiry is enforced before each request is served**, using the expiry from the token
   verified at the handshake, and the same clock skew allowance used to verify it. Once it
   passes, the server refuses with error **706** and closes the connection. The client
@@ -574,12 +602,20 @@ That is the whole rule. The detail behind it:
 - **A connection may therefore end at any time**, when its token expires. Clients that
   hold long-lived connections should expect 706 and reconnect with a fresh token.
 
+### Older servers
+
+A 2.10 client with `UDA_AUTH_TOKEN` set sends the token once to a 2.9.3 server: the handshake is sent at protocol 11
+before the server's version is known. The 2.9.3 server skips the fields it does not know, so the token is ignored,
+and from then on the negotiated version is 10 and no message carries it. The client refuses to send the token over an
+unencrypted connection unless `UDA_ALLOW_TOKEN_WITHOUT_TLS=1`.
+
 ### Changing token mid-session is not supported
 
 A client cannot change identity on an existing connection. A different token sent on a
 connection that is already established is ignored — not honoured, and not rejected.
 
-**To use a new token, open a new connection.** That is the client's responsibility: UDA
+**To use a new token, open a new connection.** Setting `UDA_AUTH_TOKEN` partway through a session takes effect at
+the next connection, since the client reads it only when it sends a handshake. That is the client's responsibility: UDA
 has no mechanism for a server to answer a request while also saying "by the way, the token
 you just sent was ignored", and inventing one for this case is not worth the protocol
 surface.
@@ -594,6 +630,13 @@ Caveats worth stating plainly:
 - Nothing in a response identifies which token authorised it. Recording a token
   fingerprint against each request is a natural extension when provenance work needs it,
   and would be the point at which a server could report the token actually in scope.
+
+## Client caches
+
+A client with `UDA_AUTH_TOKEN` set does not read or write its file or memcached caches, whatever the `fileCache`
+and `cache` properties say (the properties still read back as set). A cache is keyed by request, not by identity,
+so data one identity was allowed to read would be served to the next process that asks. The client logs
+"client cache disabled because UDA_AUTH_TOKEN is set" once, at INFO.
 
 ## Client compatibility
 
