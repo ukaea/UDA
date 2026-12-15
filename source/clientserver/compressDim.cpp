@@ -257,8 +257,11 @@ int compress(DIMS* ddim, bool legacy_client)
         }
         for (int m = 0; m < n_methods; ++m) {
             const int method = modern_methods[m];
+            // A model sent to a legacy peer is also expanded by this release: it is cached at an older protocol and read
+            // back with uncompressDim, and a plugin or another server may forward it on. So it must be exact under both
+            // decoders (cumulative addition there, origin + i*step here) or not be sent as a model at all.
             const bool exact = legacy_client
-                               ? legacy_decoder_exact(x, n, origin, step)
+                               ? legacy_decoder_exact(x, n, origin, step) && model_exact(x, n, method, origin, step)
                                : model_exact(x, n, method, origin, step);
             if (exact) {
                 ddim->compressed = 1;

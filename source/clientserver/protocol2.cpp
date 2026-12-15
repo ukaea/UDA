@@ -1004,10 +1004,19 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
                 err = UDA_PROTOCOL_ERROR_1;
                 break;
             }
+            if (data_block_list->count < 0) {
+                err = UDA_PROTOCOL_ERROR_1;
+                data_block_list->count = 0;
+                break;
+            }
             data_block_list->data = (DATA_BLOCK*)malloc(data_block_list->count * sizeof(DATA_BLOCK));
+            // Every block is initialised before the first is decoded, so that a failure part way leaves the rest in a
+            // state the caller can free
+            for (int i = 0; i < data_block_list->count; ++i) {
+                initDataBlock(&data_block_list->data[i]);
+            }
             for (int i = 0; i < data_block_list->count; ++i) {
                 DATA_BLOCK* data_block = &data_block_list->data[i];
-                initDataBlock(data_block);
                 err = handle_data_block(xdrs, XDR_RECEIVE, data_block, protocolVersion);
                 if (err != 0) {
                     err = UDA_PROTOCOL_ERROR_2;

@@ -43,6 +43,7 @@ int udaFileCacheWrite(const DATA_BLOCK* data_block, const REQUEST_BLOCK* request
 #else
 
 #include "cache.h"
+#include "cacheGuard.hpp"
 
 #include <fcntl.h>
 #include <cstdlib>
@@ -383,6 +384,8 @@ DATA_BLOCK*
 udaFileCacheRead(const REQUEST_DATA* request, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
                  int protocolVersion, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags, int malloc_source)
 {
+    uda::cache::CacheGuard guard("read of the file cache entry", uda::cache::CacheGuard::Use::READ);
+
     auto maybe_entry = find_cache_entry(request);
     if (!maybe_entry) {
         return nullptr;
@@ -620,6 +623,8 @@ int udaFileCacheWrite(const DATA_BLOCK* data_block, const REQUEST_BLOCK* request
                       unsigned int private_flags, int malloc_source)
 {
     REQUEST_DATA* request = &request_block->requests[0];
+
+    uda::cache::CacheGuard guard("write of the file cache entry", uda::cache::CacheGuard::Use::WRITE);
 
     auto maybe_entry = find_cache_entry(request);
     if (maybe_entry) {

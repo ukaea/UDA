@@ -1,4 +1,5 @@
 #include "errorLog.h"
+#include "errorLogInternal.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -92,6 +93,29 @@ void printIdamErrorStack()
 void addIdamError(int type, const char* location, int code, const char* msg)
 {
     udaerrorstack.push_back(udaMakeError(type, location, code, msg));
+}
+
+// Remove the errors recorded since the stack held mark errors, and return how many were removed. The first removed message
+// is copied to first_msg (when it is not null; len is its size).
+int udaDiscardErrorsSince(int mark, char* first_msg, size_t len)
+{
+    if (mark < 0) {
+        mark = 0;
+    }
+    const size_t keep = static_cast<size_t>(mark);
+    if (udaerrorstack.size() <= keep) {
+        if (first_msg != nullptr && len > 0) {
+            first_msg[0] = '\0';
+        }
+        return 0;
+    }
+    if (first_msg != nullptr && len > 0) {
+        strncpy(first_msg, udaerrorstack[keep].msg, len - 1);
+        first_msg[len - 1] = '\0';
+    }
+    const int removed = static_cast<int>(udaerrorstack.size() - keep);
+    udaerrorstack.resize(keep);
+    return removed;
 }
 
 // Concatenate Error Stack structures

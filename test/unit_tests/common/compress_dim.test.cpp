@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -666,6 +667,120 @@ TEST_CASE("A method 4 dimension is never sent to a peer that did not negotiate i
         }
         REQUIRE(dim.d.compressed == 1);
     }
+}
+
+// A time base built by repeated addition (t[i] = t[i-1] + dt) is exactly what the cumulative decoder of a client older than
+// protocol 11 reproduces; this release decodes method 0 as origin + i*step, which can differ in the last bit. A dimension
+// compressed for a legacy peer is also expanded by this release (the server cache stores at an older protocol and reads it
+// back with uncompressDim), so the model must be exact under both decoders or not be a model at all.
+template <typename T>
+std::vector<T> cumulative_producer(T t0, T dt, int n)
+{
+    std::vector<T> v(n);
+    v[0] = t0;
+    for (int i = 1; i < n; ++i) {
+        volatile T sum = v[i - 1] + dt;
+        v[i] = sum;
+    }
+    return v;
+}
+
+template <typename T>
+void require_legacy_compression_lossless(int type, T t0, T dt, int n, int protocol, int& compressed_count)
+{
+    const auto original = cumulative_producer<T>(t0, dt, n);
+    Dim dim(type, original);
+    if (compressDimForProtocol(&dim.d, protocol) != 0) {
+        return;
+    }
+    ++compressed_count;
+    INFO("n=" << n << " t0=" << t0 << " dt=" << dt);
+    REQUIRE(dim.d.method == UDA_DIM_METHOD_LINEAR);
+    REQUIRE(bitwise_equal(legacy_decode<T>(dim.d), original));    // what a 2.9.3 client makes of it
+    dim.drop_array();
+    REQUIRE(uncompressDim(&dim.d) == 0);                          // what this release makes of it
+    REQUIRE(bitwise_equal(dim.values<T>(), original));
+}
+
+TEST_CASE("A dimension compressed for a legacy peer is exact under this release's decoder too", "[compressDim][legacy]")
+{
+    for (int protocol : {8, 10}) {
+        int compressed = 0;
+        SECTION("float time bases built by repeated addition, protocol " + std::to_string(protocol)) {
+            for (float dt : {0.0100002f, 0.0240059979f / 6.0f, 1e-3f, 0.1f, 1.0f / 3.0f, 7.5e-4f, 0.5f, 0.25f}) {
+                for (float t0 : {0.0f, 0.1f, -0.25f, 0.114001207f}) {
+                    for (int n = 3; n <= 200; ++n) {
+                        require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, t0, dt, n, protocol, compressed);
+                    }
+                }
+            }
+            CHECK(compressed > 0);      // exactly representable steps are still compressed: the check is not vacuous
+        }
+        SECTION("double time bases built by repeated addition, protocol " + std::to_string(protocol)) {
+            for (double dt : {1e-6, 0.1, 1.0 / 3.0, 2.5e-4, 0.0100002, 0.5, 0.125}) {
+                for (double t0 : {0.0, -0.1, 0.5}) {
+                    for (int n = 3; n <= 200; ++n) {
+                        require_legacy_compression_lossless<double>(UDA_TYPE_DOUBLE, t0, dt, n, protocol, compressed);
+                    }
+                }
+            }
+            CHECK(compressed > 0);
+        }
+        SECTION("descending and long series, protocol " + std::to_string(protocol)) {
+            // t0=0.249f dt=-0.0043659f n=176 was compressed and decoded wrongly before the legacy check applied to both decoders
+            require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.249f, -0.0043659f, 176, protocol, compressed);
+            for (float dt : {-0.0043659f, -0.0100002f, -1e-3f, -0.5f}) {
+                for (float t0 : {0.249f, 0.0f, 1.0f}) {
+                    for (int n = 3; n <= 400; ++n) {
+                        require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, t0, dt, n, protocol, compressed);
+                    }
+                }
+            }
+            for (double dt : {-1e-6, -0.1, -2.5e-4}) {
+                for (int n : {500, 2048, 10000, 100000}) {
+                    require_legacy_compression_lossless<double>(UDA_TYPE_DOUBLE, 0.5, dt, n, protocol, compressed);
+                }
+            }
+            for (float dt : {1e-3f, 0.0100002f, 0.5f}) {
+                for (int n : {1000, 10000, 100000}) {
+                    require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.1f, dt, n, protocol, compressed);
+                }
+            }
+            CHECK(compressed > 0);      // exactly representable steps are still compressed: not vacuous
+        }
+        SECTION("the probe series of the release review, protocol " + std::to_string(protocol)) {
+            // float series whose element 2 (n=11), 6 (n=15, 17) the unfused decoder got wrong
+            for (int n : {11, 15, 17}) {
+                for (float dt : {0.0100002f, 0.0120030f, 0.0240059979f / 4.0f}) {
+                    require_legacy_compression_lossless<float>(UDA_TYPE_FLOAT, 0.1f, dt, n, protocol, compressed);
+                }
+            }
+        }
+    }
+}
+
+// Decision (uda-8xg.68): a method 0 model decodes as origin + i*step in the dimension's type, whatever protocol it came at.
+// It is not decoded by cumulative addition even where that is what a 2.9.3 client would show: for an axis 2.9.3
+// compressed, origin + i*step is the more accurate (the cumulative sum drifts by tens of steps at n = 1e5 in float).
+TEST_CASE("A method 0 model decodes as origin + i*step, not by cumulative addition", "[compressDim][legacy]")
+{
+    const int n = 100000;
+    const float t0 = 0.0f;
+    const float dt = 1e-6f;
+    const auto original = unfused_producer<float>(t0, dt, n);
+
+    Dim dim;
+    dim.d.data_type = UDA_TYPE_FLOAT;
+    dim.d.dim_n = n;
+    dim.d.compressed = 1;
+    dim.d.method = 0;
+    dim.d.dim0 = t0;
+    dim.d.diff = dt;
+    REQUIRE(uncompressDim(&dim.d) == 0);
+    REQUIRE(bitwise_equal(dim.values<float>(), original));
+
+    const auto cumulative = cumulative_producer<float>(t0, dt, n);
+    CHECK_FALSE(bitwise_equal(dim.values<float>(), cumulative));    // the two really differ here
 }
 
 TEST_CASE("A method 0 model is sent to an old peer only if its cumulative decoder reproduces it", "[compressDim][legacy]")
