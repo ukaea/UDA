@@ -94,7 +94,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   when upgrading, or wait until existing entries expire (`UDA_CACHE_EXPIRY`, default 24 h). Older entries
   can hold compressed dimension models, which a 2.10 client rebuilds as above. 2.10 stores dimensions
   expanded, so entries are larger: consider raising `memcached -I` (1 MB by default). An entry that does
-  not fit is skipped with a warning, and the result is returned uncached.
+  not fit is skipped with a warning in the log, and the result is returned uncached. Only the first
+  failed cache write in a process is logged at WARN, and the server runs one process per connection.
 - If you upgrade the server first, 2.9.x clients see the data changes too: compressed axes reach them
   exactly or uncompressed (some transfers are larger), and the server-side subsetting, `get_scalar` and
   44/45 changes apply to them.
