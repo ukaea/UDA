@@ -120,10 +120,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - The C++ wrapper headers need C++17. The `uda-cpp` and `uda-fat-cpp` pkg-config modules add no `-std`
   flag, so on a compiler that defaults to C++14 (GCC 8 on Rocky or RHEL 8) add
   `-std=c++$(pkg-config --variable=cxx_std uda-cpp)`. The standalone C++ wrapper's CMake package sets it.
-- pkg-config: the plain modules have no `Requires.private`; the libraries needed only for static linking
-  are in `Libs.private`, so `pkg-config --cflags --libs uda-client` needs no fmt or libxml2 development
-  packages. When shared libraries are built, `-shared` variants (`uda-client-shared` and so on) list only
-  the shared libraries.
+- pkg-config: the plain modules no longer add libxml2's flags, `Requires: fmt`, `-luda_serialisation` or
+  the memcached libraries, as 2.9.3's did; `Requires` is `libtirpc` only, where needed. The libraries needed
+  only for static linking (OpenSSL, fmt, libxml2, memcached) are in `Libs.private`: static consumers must
+  add `--static`. If you took the libxml2 include path or fmt from `uda-client`, use their own modules.
+  Cap'n Proto builds have a `uda-serialisation` module for the serialisation API. When shared libraries
+  are built, `-shared` variants (`uda-client-shared` and so on) list only the shared libraries.
 - Installed headers: `server/pluginInterface.h` (host functions, `extern "C"`) is new; `udaGetData()` takes
   an opaque `const AUTH_PAYLOAD*`, so no installed header needs nlohmann/json.
 - The Java wrapper and `uda_server2` are no longer built by default.
