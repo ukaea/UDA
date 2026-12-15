@@ -79,8 +79,10 @@ static void configuration()
                 policy.execute_paths.empty(),
             "unset policy in a Landlock build must enforce with no grants");
     require(!policy_from_environment(false).enabled, "unset policy without Landlock support must be disabled");
-    setenv("UDA_LANDLOCK_READONLY_PATHS", "", 1);
+    setenv("UDA_LANDLOCK_READONLY_PATHS", "/usr", 1);
     require(policy_from_environment(false).enabled, "a configured path list must request enforcement");
+    setenv("UDA_LANDLOCK_READONLY_PATHS", "", 1);
+    require(!policy_from_environment(false).enabled, "an empty path list is unset: it requests no enforcement");
     for (const char* invalid : {"relative", "/tmp:relative", " /tmp"}) {
         setenv("UDA_LANDLOCK_READONLY_PATHS", invalid, 1);
         expect_failure([] { policy_from_environment(true); }, "UDA_LANDLOCK_READONLY_PATHS");
