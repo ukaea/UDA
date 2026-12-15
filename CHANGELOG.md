@@ -69,6 +69,9 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - Dimension values from plugin-supplied models (methods 0, 1 and 3) are decoded with corrected
   arithmetic, so a float axis can change in its last bits.
 - A malformed dimension model fails the request with error 44 or 45 instead of returning bad data.
+- With a memcached cache (server or client): flush memcached when upgrading, or wait until existing entries
+  expire (`UDA_CACHE_EXPIRY`, default 24 h). Older entries can hold compressed dimension models, which 2.10
+  decodes with values that can differ in the last bits; 2.10 stores dimensions expanded.
 - `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
   is kept.
 - Subsets: `[0:10:3]` returns four values with a four-point dimension (2.9.3 gave a three-point
