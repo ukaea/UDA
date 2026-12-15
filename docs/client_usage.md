@@ -293,7 +293,7 @@ request can only be read on the thread that made it.
 - Windows (client only): Ctrl-C in a console works through `SetConsoleCtrlHandler`;
   Ctrl-Break is not handled; the Jupyter interrupt button does not send Ctrl-C. It needs
   the library and the application to share a C runtime (MSVC `/MD`).
-- Not wired up: Fortran, IDL, MATLAB, Java.
+- Not wired up: IDL, MATLAB, Java.
 
 ## TODO: The get and put APIs
 
