@@ -151,7 +151,7 @@ are cache variables rather than `option()` switches.
 |UDA_SERVER_HOST:STRING | `hostname` | define hostname in server configuration files|
 |UDA_SERVER_PORT:STRING | 56565 | define port number in server configuration files|
 |CLIENT_ONLY:BOOL | OFF | Only build UDA client|
-|UDA_CLIENT_UNIT_TESTS:BOOL | OFF | Build the client-side unit tests in a `CLIENT_ONLY` build|
+|UDA_CLIENT_UNIT_TESTS:BOOL | OFF | Build the client-side unit tests in a `CLIENT_ONLY` build (also needs `UDA_BUILD_TESTS`)|
 |SERVER_ONLY:BOOL | OFF | Only build UDA server|
 |ENABLE_SERVER2:BOOL | OFF | Removed in 2.10: `uda_server2` is not built, and `-DENABLE_SERVER2=ON` is an error|
 |ENABLE_CAPNP:BOOL | OFF | Enable Cap’n Proto serialisation|
