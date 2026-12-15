@@ -132,6 +132,13 @@ def scenario(server, library, plugin, root, name, server_modes, client_mode, hos
         endpoints[server_name] = Endpoint(server, env)
 
     client_env = dict(base, UDA_LOG=str(root / f"{name}-client") + "/")
+    # The client runs in a process that dlopens libuda_client (Python/ctypes). Under ASan, libasan's own xdrrec_create
+    # interceptor then forwards to glibc's xdrrec_create unless libtirpc is already in scope, so the record stream is built
+    # with glibc's layout and flushed by libtirpc: a jump into the heap at the first request. The ASan lane preloads
+    # libasan, libubsan and libtirpc.so.3 for exactly this reason, so the client keeps the preload. The servers are
+    # ordinary executables linked against libtirpc and must not have it, which is why `base` drops it.
+    if "LD_PRELOAD" in os.environ:
+        client_env["LD_PRELOAD"] = os.environ["LD_PRELOAD"]
     if client_mode is not None:
         client_env["UDA_CLIENT_TLS_MODE"] = client_mode
     (root / f"{name}-client").mkdir()
