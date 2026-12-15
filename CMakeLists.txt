@@ -173,7 +173,7 @@ option( BUILD_SHARED_LIBS "Build shared libraries" OFF )
 # Memcached support is disabled in 2.10: NO_MEMCACHE stays accepted (ON), but cannot be turned off
 option( NO_MEMCACHE "Do not attempt to build with libmemcached support (always ON in UDA 2.10)" ON )
 if( NOT NO_MEMCACHE )
-  message( FATAL_ERROR "NO_MEMCACHE=OFF: memcached support is disabled in UDA 2.10" )
+  message( FATAL_ERROR "NO_MEMCACHE=OFF: memcached support is disabled in UDA 2.10; configure with -DNO_MEMCACHE=ON (or delete the cache entry)" )
 endif()
 option( ENABLE_CAPNP "Enable Cap’n Proto serialisation" OFF )
 option( ENABLE_LANDLOCK "Enable landlock file restriction" OFF )
