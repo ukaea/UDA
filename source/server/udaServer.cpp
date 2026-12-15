@@ -39,6 +39,7 @@
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
 
+#include "structureTypeIndex.h"
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
@@ -224,6 +225,8 @@ struct BatchReply {
     bool collect = false;                  // Report a failed request in its data block instead of failing the call
     int failed_index = -1;                 // The request a failed reply is attributed to; -1 if none
     std::vector<METADATA_BLOCK> metadata;  // Metadata of each request, when the client asked for it
+    // Where each structured result's type definition sits in the request's type list, or -1 (structureTypeIndex.h)
+    std::vector<std::ptrdiff_t> type_index;
 };
 
 static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
@@ -675,6 +678,7 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
         int err = fetchBatchItem(request, data_block, metadata, *client_block, actions_desc, actions_sig, cache,
                                  log_struct_list, private_flags, user_defined_type_list, auth_payload);
         if (err == 0) {
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
         if (!reply.collect) {
@@ -1089,6 +1093,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
     }
 
+    reply.type_index.assign(request_block->num_requests, -1);
+
     if (reply.extended) {
         if (client_block->get_meta) {
             reply.metadata.assign(request_block->num_requests, METADATA_BLOCK{});
@@ -1130,6 +1136,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                                       CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         if (cache_block != nullptr) {
             data_block_list->data[i] = *cache_block;
+            reply.type_index[i] = structureTypeIndex(&data_block_list->data[i], user_defined_type_list);
             continue;
         }
 
@@ -1152,7 +1159,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
                         CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         }
+        reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
     }
+
+    // A request that came after a structured one may have moved the type list: server-side processing below reads
+    // the definitions
+    rebindStructureTypes(reply.type_index, data_block_list, user_defined_type_list);
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         request_block->requests[i].function[0] = '\0';
@@ -1274,6 +1286,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
                             total_datablock_size, server_timeout, request_types.get(), auth_payload,
                             auth_session, abort_deferral);
+        rebindStructureTypes(reply.type_index, data_block_list, request_types.get());
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
