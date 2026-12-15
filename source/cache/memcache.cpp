@@ -249,7 +249,7 @@ uda::cache::cache_write(uda::cache::UdaCache* cache, const REQUEST_DATA* request
         return -1;      // no cache is open (none configured, or the server does not cache under authentication)
     }
 
-    CacheWriteGuard guard("memcache entry");
+    CacheGuard guard("write of the memcache entry");
 
 #ifdef CACHEDEV
     if (!data_block->cachePermission) {
@@ -292,6 +292,8 @@ DATA_BLOCK* uda::cache::cache_read(uda::cache::UdaCache* cache, const REQUEST_DA
     if (cache == nullptr) {
         return nullptr; // no cache is open (none configured, or the server does not cache under authentication)
     }
+
+    CacheGuard guard("read of the memcache entry");
 
     auto key = generate_cache_key(request_data, environment, flags, private_flags);
     if (key.empty()) {

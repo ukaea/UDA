@@ -384,6 +384,8 @@ DATA_BLOCK*
 udaFileCacheRead(const REQUEST_DATA* request, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
                  int protocolVersion, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags, int malloc_source)
 {
+    uda::cache::CacheGuard guard("read of the file cache entry");
+
     auto maybe_entry = find_cache_entry(request);
     if (!maybe_entry) {
         return nullptr;
@@ -622,7 +624,7 @@ int udaFileCacheWrite(const DATA_BLOCK* data_block, const REQUEST_BLOCK* request
 {
     REQUEST_DATA* request = &request_block->requests[0];
 
-    uda::cache::CacheWriteGuard guard("file cache entry");
+    uda::cache::CacheGuard guard("write of the file cache entry");
 
     auto maybe_entry = find_cache_entry(request);
     if (maybe_entry) {

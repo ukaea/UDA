@@ -1,4 +1,5 @@
 #include "errorLog.h"
+#include "errorLogInternal.h"
 
 #include <algorithm>
 #include <cstdlib>

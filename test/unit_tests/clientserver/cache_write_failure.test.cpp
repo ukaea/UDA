@@ -9,6 +9,7 @@
 #include <clientserver/udaTypes.h>
 
 #include <cstdlib>
+#include <string>
 #include <cstring>
 #include <vector>
 
@@ -34,6 +35,24 @@ struct Scalar {
     }
 };
 
+// An error that is on the stack before the cache is used belongs to the request and must still be there, and be the only one
+void record_request_error()
+{
+    initUdaErrorStack();
+    addIdamError(UDA_CODE_ERROR_TYPE, "test", 42, "an error from the request");
+}
+
+void require_only_request_error()
+{
+    REQUIRE(udaNumErrors() == 1);
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    REQUIRE(errors.nerrors == 1);
+    CHECK(errors.idamerror[0].code == 42);
+    CHECK(std::string(errors.idamerror[0].msg) == "an error from the request");
+}
+
 } // namespace
 
 TEST_CASE("A failed file cache write adds nothing to the error stack", "[cache]")
@@ -44,6 +63,21 @@ TEST_CASE("A failed file cache write adds nothing to the error stack", "[cache]"
     Scalar scalar;
     udaFileCacheWrite(&scalar.block, &scalar.request_block, nullptr, nullptr, 8, nullptr, 0, 0);
     CHECK(udaNumErrors() == 0);
+
+    record_request_error();
+    udaFileCacheWrite(&scalar.block, &scalar.request_block, nullptr, nullptr, 8, nullptr, 0, 0);
+    require_only_request_error();
+    unsetenv("UDA_CACHE_DIR");
+}
+
+TEST_CASE("A failed file cache read adds nothing to the error stack", "[cache]")
+{
+    setenv("UDA_CACHE_DIR", "/nonexistent-uda-cache-dir/for/test", 1);
+    Scalar scalar;
+    record_request_error();
+    DATA_BLOCK* read = udaFileCacheRead(&scalar.request, nullptr, nullptr, 8, nullptr, 0, 0);
+    CHECK(read == nullptr);
+    require_only_request_error();
     unsetenv("UDA_CACHE_DIR");
 }
 
@@ -62,6 +96,16 @@ TEST_CASE("A failed memcache write adds nothing to the error stack", "[cache]")
                                            CLIENTFLAG_CACHE, nullptr, 0, 0);
     CHECK(rc != 0);                     // the caller is told
     CHECK(udaNumErrors() == 0);         // but the request is not failed
+
+    record_request_error();
+    uda::cache::cache_write(cache, &scalar.request, &scalar.block, nullptr, nullptr, environment, 8, CLIENTFLAG_CACHE,
+                            nullptr, 0, 0);
+    require_only_request_error();
+
+    record_request_error();
+    CHECK(uda::cache::cache_read(cache, &scalar.request, nullptr, nullptr, environment, 8, CLIENTFLAG_CACHE, nullptr, 0,
+                                 0) == nullptr);
+    require_only_request_error();
     uda::cache::free_cache();
 }
 #endif
