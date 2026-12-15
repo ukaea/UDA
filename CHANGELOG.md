@@ -62,15 +62,14 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   token `UDA_AUTH_TOKEN` then holds.
 - An identity provider on a private CA: instead of installing the CA system-wide, you can name it with
   `UDA_SERVER_OIDC_CA_BUNDLE` (or `ca_bundle` per provider, which wins). It replaces the system trust store
-  for that provider's fetches. A missing or unreadable file gives 701.
-
-<!-- Pending review on fix/rc4-auth-2.10 @391e69e5: the UDA_SERVER_OIDC_CA_BUNDLE item above and the
-     Landlock item below. Sync with the release notes when it is reviewed. -->
+  for that provider's fetches. A missing or unreadable file gives 701. Use an absolute path that untrusted
+  users cannot write to.
 
 **Landlock (source builds with `ENABLE_LANDLOCK=ON` only).**
 - Experimental in 2.10. It fails closed: on a kernel with Landlock ABI below 3 every connection is
   dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10 `udaserver.cfg`.
-- With an OIDC CA bundle set, list that file in `UDA_LANDLOCK_READONLY_PATHS`.
+- With an OIDC CA bundle set, list that file in `UDA_LANDLOCK_READONLY_PATHS`. A missing entry is not
+  caught at start-up; the identity-provider fetches fail instead (702 or 703).
 
 **Data values and shapes.**
 - Dimension values from plugin-supplied models (methods 0, 1 and 3) are decoded with corrected
