@@ -46,7 +46,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 
 **TLS and authentication.**
 - Clients verify the server's hostname on mutual-TLS connections too. A client that connects by an alias
-  or an IP address not in the server certificate fails after the upgrade.
+  or an IP address not in the server certificate fails after the upgrade. Only
+  `UDA_CLIENT_TLS_VERIFY_HOSTNAME=0` (or `false`, `no`, `off`) turns the check off.
 - `-DSSLAUTHENTICATION=ON` now means TLS plus OIDC (libcurl, jwt-cpp and toml++). For TLS only, build
   with `-DENABLE_TLS=ON`.
 - A misspelt `UDA_SERVER_TLS_MODE` or `UDA_CLIENT_TLS_MODE`, or `UDA_SERVER_AUTHENTICATION` on a server
@@ -57,7 +58,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
   server's `refused_requests.log`.
 - While `UDA_AUTH_TOKEN` is set, the client does not use its file or memcached caches. An empty
-  `UDA_AUTH_TOKEN` counts as unset: no token is sent and the caches stay in use.
+  `UDA_AUTH_TOKEN` counts as unset: no token is sent and the caches stay in use. client2 (experimental, off
+  by default) does not apply this.
 - After a 706 (token expired) the client closes the connection, and the next request reconnects with the
   token `UDA_AUTH_TOKEN` then holds.
 - An identity provider on a private CA: instead of installing the CA system-wide, you can name it with
@@ -66,8 +68,11 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   users cannot write to.
 
 **Landlock (source builds with `ENABLE_LANDLOCK=ON` only).**
-- Experimental in 2.10. It fails closed: on a kernel with Landlock ABI below 3 every connection is
-  dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10 `udaserver.cfg`.
+- Experimental in 2.10. It fails closed: on a kernel without Landlock enabled or with Landlock ABI below 3
+  every connection is dropped, and a `udaserver.cfg` kept from 2.9.3 grants no paths. Start from the 2.10
+  `udaserver.cfg`.
+- `UDA_LANDLOCK` is strict: an empty or unrecognised value drops every connection. In builds without
+  Landlock (the packages), leave it and the `UDA_LANDLOCK_*_PATHS` variables unset, or set it off.
 - With an OIDC CA bundle set, list that file in `UDA_LANDLOCK_READONLY_PATHS`. A missing entry is not
   caught at start-up; the identity-provider fetches fail instead (702 or 703).
 
@@ -79,9 +84,14 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   100 steps at 100,000 points, about 9,500 at 1,000,000; about 1e-5 of a step on `double` axes). The 2.10
   values were closer to the original data in every measured case.
 - A malformed dimension model fails the request with error 44 or 45 instead of returning bad data.
-- With a memcached cache (server or client): flush memcached when upgrading, or wait until existing entries
-  expire (`UDA_CACHE_EXPIRY`, default 24 h). Older entries can hold compressed dimension models, which a
-  2.10 client rebuilds as above; 2.10 stores dimensions expanded.
+- With a memcached cache (server or client; source builds with `-DNO_MEMCACHE=OFF` only): flush memcached
+  when upgrading, or wait until existing entries expire (`UDA_CACHE_EXPIRY`, default 24 h). Older entries
+  can hold compressed dimension models, which a 2.10 client rebuilds as above. 2.10 stores dimensions
+  expanded, so entries are larger: consider raising `memcached -I` (1 MB by default). An entry that does
+  not fit is skipped with a warning, and the result is returned uncached.
+- If you upgrade the server first, 2.9.x clients see the data changes too: compressed axes reach them
+  exactly or uncompressed (some transfers are larger), and the server-side subsetting, `get_scalar` and
+  44/45 changes apply to them.
 - `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
   is kept.
 - Subsets: `[0:10:3]` returns four values with a four-point dimension (2.9.3 gave a three-point
