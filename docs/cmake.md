@@ -44,7 +44,8 @@ client's dependencies.
 The C++ wrapper package requires the same UDA version as the core package.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
-`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` (`UDA_INSTALL_PKGCONFIG`, on by default).
+`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` and, in Cap'n Proto builds, `uda-serialisation` (`-shared`)
+(`UDA_INSTALL_PKGCONFIG`, on by default).
 The plain modules list the link flags of the archives' dependencies (OpenSSL, fmt, libxml2) in `Libs.private`, which
 `pkg-config --static` adds; they name no private requirement, so no consumer needs the `.pc` files or headers of those
 libraries. The `-shared` variants, such as `uda-client-shared`, carry no private flags. For a static consumer, stage the

@@ -402,7 +402,7 @@ to describe the in-tree wrapper, whose archive includes the core objects.
 ## Legacy pkg-config integrations
 
 Existing Unix integrations can continue to use `uda-client`, `uda-cpp`,
-`uda-fat-client`, `uda-fat-cpp` and `uda-plugins`. Only modules whose libraries
+`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` and, in Cap'n Proto builds, `uda-serialisation` (`-shared`). Only modules whose libraries
 are built are installed. They require the public RPC headers' package (libtirpc, where used) and list the link flags of
 the static archives' dependencies (OpenSSL, fmt, libxml2) as `Libs.private`, which `--static` adds. The modules name no
 private requirement, so a consumer needs neither the `.pc` files nor the headers of those libraries. The `-shared` modules
