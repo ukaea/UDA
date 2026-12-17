@@ -17,7 +17,7 @@ target_include_directories( test_server_subset PRIVATE ${CMAKE_SOURCE_DIR}/sourc
 target_link_libraries( test_server_subset PRIVATE server-static client-static Catch2::Catch2WithMain )
 foreach( CASE rank1_stride3 rank1_stride3_errors rank1_stride_exact rank1_negative_stride rank1_stride0
               rank2_dim0_stride1 rank2_dim1_stride1 rank2_dim0_stride3 rank2_dim1_stride3 rank2_both_stride rank2_negative_stride
-              range_checks empty_slice rank3_rejected value_rank1 value_rank2 value_nearest value_errors value_unsigned value_float value_compressed )
+              range_checks stride_large empty_slice rank3_rejected value_rank1 value_rank2 value_nearest value_errors value_unsigned value_float value_compressed )
   add_test( NAME ServerSubset_${CASE} COMMAND test_server_subset "[${CASE}]" )
 endforeach()
 
