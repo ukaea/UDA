@@ -10,12 +10,21 @@ an inference from a successful reply.
 
 Cells (each is one client connection to a server started for it, inetd style):
 
-  * RS256, ES256, ES384 and ES512 tokens are accepted, and the decision point receives exactly the claims signed;
+  * RS256, ES256, ES384 and ES512 tokens are accepted over TLS (the server's auth.log records the handshake), and the
+    decision point receives the seven claims named in the cell (iss aud sub email groups realm_access exp) as signed;
+  * a claim policy (UDA_SERVER_OIDC_REQUIRED_CLAIMS) that the token meets is accepted, one it does not meet is refused
+    with 705 and the plugin never runs;
   * three requests on one TLS connection: one connection, the token attached once, the plugin ran three times;
   * refused, and the plugin never runs: a bad signature (right kid, wrong key), an expired token, a wrong issuer, a
     wrong audience, an unknown kid, no token at all;
   * the overrides really are not needed and really are not implied: a plain-TCP client holding a token is refused
-    by the client; a plain-HTTP issuer is refused by the server.
+    by the client with 710; a plain-HTTP issuer is refused by the server.
+
+Not exercised: UDA_LANDLOCK=false here, so the Linux default of a Landlock sandbox plus a CA bundle that must be on the
+read-only list (authentication.md) is not covered.
+
+The environment is scrubbed for every process the rig starts (UDA_*, proxies, SSL_CERT_*, HOME), so the caller's
+settings cannot turn a pass into a failure or the reverse.
 
 usage: e2e_tls.py <uda_server> <client library> <testplugin library>
 """
@@ -37,6 +46,9 @@ import time
 SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
 REQUEST = "TESTPLUGIN::authorise()"
 AUDIENCE = "uda"
+RIGS = []  # every rig made, newest last, so that a failure can print the logs of the cell that failed
+SCRUBBED = {"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "no_proxy", "NO_PROXY",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "HOME", "XDG_CONFIG_HOME"}
 EC = {"ES256": ("prime256v1", "P-256", "sha256", 32),
       "ES384": ("secp384r1", "P-384", "sha384", 48),
       "ES512": ("secp521r1", "P-521", "sha512", 66)}
@@ -48,12 +60,6 @@ def b64(data):
 
 def openssl(*args, cwd=None, data=None):
     return subprocess.run(["openssl", *args], cwd=cwd, input=data, check=True, capture_output=True).stdout
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def der_signature_to_jws(der, size):
@@ -113,11 +119,8 @@ class Issuer:
     """A mock OpenID provider on https://localhost:<port> with a certificate signed by the test CA."""
 
     def __init__(self, root, keys, cert, key, scheme="https"):
-        self.port = free_port()
-        self.url = f"{scheme}://localhost:{self.port}"
         self.keys = keys
-        documents = {"/.well-known/openid-configuration": {"issuer": self.url, "jwks_uri": self.url + "/jwks"},
-                     "/jwks": {"keys": keys.jwks}}
+        documents = {}
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(handler):
@@ -131,7 +134,11 @@ class Issuer:
             def log_message(handler, *args):
                 pass
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # port 0: no probe-then-rebind race
+        self.port = self.httpd.server_address[1]
+        self.url = f"{scheme}://localhost:{self.port}"
+        documents.update({"/.well-known/openid-configuration": {"issuer": self.url, "jwks_uri": self.url + "/jwks"},
+                          "/jwks": {"keys": keys.jwks}})
         if scheme == "https":
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(cert, key)
@@ -153,7 +160,6 @@ class DecisionPoint:
     """A mock policy decision point: records every request body, always permits."""
 
     def __init__(self):
-        self.port = free_port()
         self.requests = []
         outer = self
 
@@ -171,7 +177,8 @@ class DecisionPoint:
             def log_message(handler, *args):
                 pass
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def close(self):
@@ -207,14 +214,18 @@ class Rig:
     """TLS server per connection + client process, an HTTPS issuer and a decision point."""
 
     def __init__(self, root, certs, keys, server, library, plugin, make_token, client_tls="server",
-                 issuer_scheme="https", ca_bundle=True):
+                 issuer_scheme="https", ca_bundle=True, extra_env=None):
         self.root, self.server = root, server
         ca, srv_cert, srv_key, idp_cert, idp_key = certs
         self.issuer = Issuer(root, keys, idp_cert, idp_key, scheme=issuer_scheme)
         self.pdp = DecisionPoint()
         (root / "plugins.conf").write_text(
             f"TESTPLUGIN,function,testplugin,{Path(plugin).name},*,2,1,1,Test,TESTPLUGIN::authorise()\n")
-        base = {k: v for k, v in os.environ.items() if not k.startswith("UDA_") and k != "LD_PRELOAD"}
+        RIGS.append(self)
+        (root / "home").mkdir()  # an empty HOME: no ~/.uda/hosts.cfg of the caller's can alias localhost
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith("UDA_") and k != "LD_PRELOAD" and k not in SCRUBBED}
+        base.update(HOME=str(root / "home"), NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
         build_root = Path(server).resolve().parents[2]
         paths = sorted({str(p.parent) for p in build_root.rglob("*.so")} |
                        {str(p.parent) for p in build_root.rglob("*.dylib")})
@@ -231,6 +242,7 @@ class Rig:
             UDA_SERVER_OIDC_ALLOWED_ALGS="RS256,ES256,ES384,ES512")
         if ca_bundle:
             self.server_env["UDA_SERVER_OIDC_CA_BUNDLE"] = str(ca)
+        self.server_env.update(extra_env or {})
         for forbidden in ("UDA_ALLOW_TOKEN_WITHOUT_TLS", "UDA_SERVER_OIDC_ALLOW_HTTP"):
             assert forbidden not in self.server_env
         self.listener = socket.socket()
@@ -307,121 +319,159 @@ def make_certs(root):
     return tuple(str(root / f) for f in ("ca.pem", "srv.pem", "srv.key", "idp.pem", "idp.key"))
 
 
+def dump_logs():
+    """On a failure: the server's auth.log and the end of its debug log, and the client's log, for the newest rig."""
+    if not RIGS:
+        return
+    rig = RIGS[-1]
+    print(f"--- logs of the failing cell ({rig.root.name}); issuer {rig.issuer.url}", file=sys.stderr)
+    for d in sorted(rig.root.glob("server-*")):
+        for p in sorted(d.glob("*")):
+            lines = p.read_text(errors="replace").splitlines()
+            print(f"--- {d.name}/{p.name} ({len(lines)} lines{', last 40' if p.name != 'auth.log' else ''})", file=sys.stderr)
+            print("\n".join(lines if p.name == "auth.log" else lines[-40:]), file=sys.stderr)
+    print("--- client log (last 40)\n" + "\n".join(rig.client_log().splitlines()[-40:]), file=sys.stderr)
+
+
 ATTACHED = "attached authentication block"
+HANDSHAKE = "TLS handshake succeeded"
 AUTHENTICATED = "session authenticated"
 
 
 def integration(server, library, plugin):
     with tempfile.TemporaryDirectory(prefix="uda-auth-e2e-") as temporary:
-        base = Path(temporary)
-        certs = make_certs(base)
-        keys = Keys(base)
+        try:
+            base = Path(temporary)
+            certs = make_certs(base)
+            keys = Keys(base)
 
-        def run_cell(name, claims=None, alg="RS256", kid=None, rogue=False, token="make", requests=1, **options):
-            """One rig; returns (rig, the results of `requests` requests, the claims that were signed)."""
-            signed = {}
+            def run_cell(name, claims=None, alg="RS256", kid=None, rogue=False, token="make", requests=1, **options):
+                """One rig; returns (rig, the results of `requests` requests, the claims that were signed)."""
+                signed = {}
 
-            def make_token(issuer):
-                if token is None:
-                    return None
-                if token != "make":
-                    return token
-                signed.update(issuer.claims(**(claims or {})))
-                return keys.sign(alg, kid or f"k-{alg}", signed, rogue=rogue)
+                def make_token(issuer):
+                    if token is None:
+                        return None
+                    if token != "make":
+                        return token
+                    signed.update(issuer.claims(**(claims or {})))
+                    return keys.sign(alg, kid or f"k-{alg}", signed, rogue=rogue)
 
-            work = base / name
-            work.mkdir()
-            rig = Rig(work, certs, keys, server, library, plugin, make_token, **options)
+                work = base / name
+                work.mkdir()
+                rig = Rig(work, certs, keys, server, library, plugin, make_token, **options)
+                try:
+                    return rig, [rig.get() for _ in range(requests)], signed
+                except BaseException:
+                    rig.close()
+                    raise
+
+            # Accepted: every algorithm the code advertises, and the plugin sees the claims
+            for alg in ("RS256", "ES256", "ES384", "ES512"):
+                rig, results, claims = run_cell(f"ok-{alg}", alg=alg)
+                try:
+                    assert results[0]["error"] == 0, f"{alg}: expected success, got {results[0]}"
+                    assert results[0]["data"] == "authorised", f"{alg}: the plugin did not report a decision: {results[0]}"
+                    assert rig.server_logs("auth.log").count(HANDSHAKE) == 1, f"{alg}: no TLS handshake recorded in auth.log"
+                    assert len(rig.pdp.requests) == 1, f"{alg}: the plugin should have asked the decision point once"
+                    seen = rig.pdp.requests[0]
+                    assert seen["subject"]["id"] == "alice", f"{alg}: the plugin read sub={seen['subject']}"
+                    for claim in ("iss", "aud", "sub", "email", "groups", "realm_access", "exp"):
+                        assert seen["context"]["claims"].get(claim) == claims[claim], \
+                            f"{alg}: claim {claim}: signed {claims[claim]!r}, plugin saw {seen['context']['claims'].get(claim)!r}"
+                finally:
+                    rig.close()
+                print(f"ok {alg}")
+
+            # One TLS connection, three requests: one handshake, the token sent once, the plugin run three times
+            rig, results, _ = run_cell("one-connection", requests=3)
             try:
-                return rig, [rig.get() for _ in range(requests)], signed
-            except BaseException:
-                rig.close()
-                raise
-
-        # Accepted: every algorithm the code advertises, and the plugin sees the claims
-        for alg in ("RS256", "ES256", "ES384", "ES512"):
-            rig, results, claims = run_cell(f"ok-{alg}", alg=alg)
-            try:
-                assert results[0]["error"] == 0, f"{alg}: expected success, got {results[0]}"
-                assert results[0]["data"] == "authorised", f"{alg}: the plugin did not report a decision: {results[0]}"
-                assert len(rig.pdp.requests) == 1, f"{alg}: the plugin should have asked the decision point once"
-                seen = rig.pdp.requests[0]
-                assert seen["subject"]["id"] == "alice", f"{alg}: the plugin read sub={seen['subject']}"
-                for claim in ("iss", "aud", "sub", "email", "groups", "realm_access", "exp"):
-                    assert seen["context"]["claims"].get(claim) == claims[claim], \
-                        f"{alg}: claim {claim}: signed {claims[claim]!r}, plugin saw {seen['context']['claims'].get(claim)!r}"
+                assert all(r["error"] == 0 for r in results), f"three requests: {results}"
+                assert len(rig.servers) == 1, f"three requests opened {len(rig.servers)} connections"
+                attached = rig.client_log().count(ATTACHED)
+                assert attached == 1, f"the token was attached {attached} times for 3 requests on one connection"
+                assert len(rig.pdp.requests) == 3, f"plugin ran {len(rig.pdp.requests)} times, expected 3"
+                assert rig.server_logs("auth.log").count(AUTHENTICATED) == 1, "expected one authenticated session in auth.log"
+                assert rig.server_logs("auth.log").count(HANDSHAKE) == 1, "expected one TLS handshake for the one connection"
             finally:
                 rig.close()
-            print(f"ok {alg}")
+            print("ok one connection")
 
-        # One TLS connection, three requests: one handshake, the token sent once, the plugin run three times
-        rig, results, _ = run_cell("one-connection", requests=3)
-        try:
-            assert all(r["error"] == 0 for r in results), f"three requests: {results}"
-            assert len(rig.servers) == 1, f"three requests opened {len(rig.servers)} connections"
-            attached = rig.client_log().count(ATTACHED)
-            assert attached == 1, f"the token was attached {attached} times for 3 requests on one connection"
-            assert len(rig.pdp.requests) == 3, f"plugin ran {len(rig.pdp.requests)} times, expected 3"
-            assert rig.server_logs("auth.log").count(AUTHENTICATED) == 1, "expected one authenticated session in auth.log"
-        finally:
-            rig.close()
-        print("ok one connection")
+            # Refused, and the plugin never runs
+            # The codes are the documented ones (docs/authentication.md, udaErrors.h), not whatever a run prints.
+            now = int(time.time())
+            refusals = [
+                ("bad-signature", dict(rogue=True), {704}),
+                ("expired", dict(claims={"iat": now - 7200, "exp": now - 3600}), {706}),
+                ("wrong-issuer", dict(claims={"iss": "https://other.example"}), {707}),
+                ("wrong-audience", dict(claims={"aud": "someone-else"}), {708}),
+                ("unknown-kid", dict(kid="no-such-key"), {704}),
+            ]
+            for name, options, codes in refusals:
+                rig, results, _ = run_cell(f"refused-{name}", **options)
+                try:
+                    got = abs(results[0]["error"])
+                    assert got in codes, f"{name}: expected one of {sorted(codes)}, got {results[0]}"
+                    assert not rig.pdp.requests, f"{name}: the plugin ran for a refused token: {rig.pdp.requests}"
+                finally:
+                    rig.close()
+                print(f"ok refused {name} -> {got}")
 
-        # Refused, and the plugin never runs
-        # The codes are the documented ones (docs/authentication.md, udaErrors.h), not whatever a run prints.
-        now = int(time.time())
-        refusals = [
-            ("bad-signature", dict(rogue=True), {704}),
-            ("expired", dict(claims={"iat": now - 7200, "exp": now - 3600}), {706}),
-            ("wrong-issuer", dict(claims={"iss": "https://other.example"}), {707}),
-            ("wrong-audience", dict(claims={"aud": "someone-else"}), {708}),
-            ("unknown-kid", dict(kid="no-such-key"), {704}),
-        ]
-        for name, options, codes in refusals:
-            rig, results, _ = run_cell(f"refused-{name}", **options)
+            rig, results, _ = run_cell("refused-no-token", token=None)
             try:
-                got = abs(results[0]["error"])
-                assert got in codes, f"{name}: expected one of {sorted(codes)}, got {results[0]}"
-                assert not rig.pdp.requests, f"{name}: the plugin ran for a refused token: {rig.pdp.requests}"
+                assert abs(results[0]["error"]) == 700, f"no token: expected 700, got {results[0]}"
+                assert not rig.pdp.requests, "no token: the plugin ran"
             finally:
                 rig.close()
-            print(f"ok refused {name} -> {got}")
+            print("ok refused no token -> 700")
 
-        rig, results, _ = run_cell("refused-no-token", token=None)
-        try:
-            assert abs(results[0]["error"]) == 700, f"no token: expected 700, got {results[0]}"
-            assert not rig.pdp.requests, "no token: the plugin ran"
-        finally:
-            rig.close()
-        print("ok refused no token -> 700")
+            # Claim policy: the token's groups are ["fusion", "ops"]
+            rig, results, _ = run_cell("policy-met", extra_env={"UDA_SERVER_OIDC_REQUIRED_CLAIMS": "groups:contains:fusion"})
+            try:
+                assert results[0]["error"] == 0 and results[0]["data"] == "authorised", f"policy met: {results[0]}"
+                assert len(rig.pdp.requests) == 1, "policy met: the plugin should have run once"
+            finally:
+                rig.close()
+            print("ok claim policy met")
+            rig, results, _ = run_cell("policy-unmet", extra_env={"UDA_SERVER_OIDC_REQUIRED_CLAIMS": "groups:contains:admins"})
+            try:
+                assert abs(results[0]["error"]) == 705, f"policy not met: expected 705, got {results[0]}"
+                assert not rig.pdp.requests, "policy not met: the plugin ran"
+            finally:
+                rig.close()
+            print("ok claim policy not met -> 705")
 
-        # The overrides are not implied: a plain-TCP client holding a token does not send it
-        rig, results, _ = run_cell("plain-client", client_tls="off")
-        try:
-            assert results[0]["error"] != 0, f"a token over plain TCP must be refused: {results[0]}"
-            assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
-            assert ATTACHED not in rig.client_log(), "the client attached a token to a plain-TCP connection"
-        finally:
-            rig.close()
-        print("ok token not sent over plain TCP")
+            # The overrides are not implied: a plain-TCP client holding a token does not send it
+            rig, results, _ = run_cell("plain-client", client_tls="off")
+            try:
+                assert abs(results[0]["error"]) == 710, f"a token over plain TCP: the client must refuse with 710: {results[0]}"
+                assert HANDSHAKE not in rig.server_logs("auth.log"), "a TLS handshake happened for the plain-TCP client"
+                assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
+                assert ATTACHED not in rig.client_log(), "the client attached a token to a plain-TCP connection"
+            finally:
+                rig.close()
+            print("ok token not sent over plain TCP")
 
-        # An HTTPS issuer whose CA the server does not trust (no UDA_SERVER_OIDC_CA_BUNDLE): 702, documented for exactly this
-        rig, results, _ = run_cell("untrusted-issuer-ca", ca_bundle=False)
-        try:
-            assert abs(results[0]["error"]) == 702, f"an issuer with an untrusted certificate must be refused with 702: {results[0]}"
-            assert not rig.pdp.requests, "the plugin ran although the issuer's certificate is not trusted"
-        finally:
-            rig.close()
-        print("ok untrusted issuer certificate refused -> 702")
+            # An HTTPS issuer whose CA the server does not trust (no UDA_SERVER_OIDC_CA_BUNDLE): 702, documented for exactly this
+            rig, results, _ = run_cell("untrusted-issuer-ca", ca_bundle=False)
+            try:
+                assert abs(results[0]["error"]) == 702, f"an issuer with an untrusted certificate must be refused with 702: {results[0]}"
+                assert not rig.pdp.requests, "the plugin ran although the issuer's certificate is not trusted"
+            finally:
+                rig.close()
+            print("ok untrusted issuer certificate refused -> 702")
 
-        # A plain-HTTP issuer is refused by the server without the HTTP override
-        rig, results, _ = run_cell("http-issuer", issuer_scheme="http", ca_bundle=False)
-        try:
-            assert abs(results[0]["error"]) == 701, f"a plain-HTTP issuer must be refused with 701 (authentication.md): {results[0]}"
-            assert not rig.pdp.requests, "the plugin ran with a plain-HTTP issuer"
-        finally:
-            rig.close()
-        print("ok http issuer refused")
+            # A plain-HTTP issuer is refused by the server without the HTTP override
+            rig, results, _ = run_cell("http-issuer", issuer_scheme="http", ca_bundle=False)
+            try:
+                assert abs(results[0]["error"]) == 701, f"a plain-HTTP issuer must be refused with 701 (authentication.md): {results[0]}"
+                assert not rig.pdp.requests, "the plugin ran with a plain-HTTP issuer"
+            finally:
+                rig.close()
+            print("ok http issuer refused")
+        except BaseException:
+            dump_logs()
+            raise
     print("ok")
     return 0
 
