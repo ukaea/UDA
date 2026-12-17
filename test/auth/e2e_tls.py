@@ -18,10 +18,14 @@ Cells (each is one client connection to a server started for it, inetd style):
   * refused, and the plugin never runs: a bad signature (right kid, wrong key), an expired token, a wrong issuer, a
     wrong audience, an unknown kid, no token at all;
   * the overrides really are not needed and really are not implied: a plain-TCP client holding a token is refused
-    by the client with 710; a plain-HTTP issuer is refused by the server.
+    by the client with 710 (the client may open the TCP connection, which TLS setup follows; it never sends the token,
+    and no server log records one); a plain-HTTP issuer is refused by the server.
 
 Not exercised: UDA_LANDLOCK=false here, so the Linux default of a Landlock sandbox plus a CA bundle that must be on the
 read-only list (authentication.md) is not covered.
+
+Logs are read only after the client has been closed and every server process has exited (Rig.quiesce), so a log or the
+server list is never read while a server is still starting or writing.
 
 The environment is scrubbed for every process the rig starts (UDA_*, proxies, SSL_CERT_*, HOME), so the caller's
 settings cannot turn a pass into a failure or the reverse.
@@ -254,6 +258,7 @@ class Rig:
         self.listener.listen(5)
         self.port = self.listener.getsockname()[1]
         self.servers = []
+        self.peers = []  # the client address of every connection accepted and handled, in order
         threading.Thread(target=self.accept_loop, daemon=True).start()
         client_dir = root / "client"
         client_dir.mkdir()
@@ -271,7 +276,7 @@ class Rig:
     def accept_loop(self):
         while True:
             try:
-                connection = self.listener.accept()[0]
+                connection, peer = self.listener.accept()
             except OSError:
                 return
             logdir = self.root / f"server-{len(self.servers)}"
@@ -280,11 +285,37 @@ class Rig:
             self.servers.append(subprocess.Popen([self.server], env=env, stdin=connection,
                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             connection.close()
+            self.peers.append(peer)
 
     def get(self):
         self.client.stdin.write("get\n")
         self.client.stdin.flush()
         return json.loads(self.client.stdout.readline())
+
+    def quiesce(self):
+        """Close the client, then wait until every connection it made has been handed to a server process and every
+        server process has exited, so that the logs are complete. The accept loop is sequential: once a connection of
+        ours made after the client has gone has been handled, so has everything the client opened."""
+        try:
+            self.client.stdin.close()
+            self.client.wait(timeout=20 * SCALE)
+        except Exception:
+            self.client.kill()
+        with socket.create_connection(("127.0.0.1", self.port)) as barrier:
+            marker = barrier.getsockname()
+            deadline = time.monotonic() + 20 * SCALE
+            while marker not in self.peers:
+                assert time.monotonic() < deadline, "the accept loop did not handle the barrier connection"
+                time.sleep(0.01)
+        # the barrier's own server is the last one started; it is not the client's, so it leaves the list (and its log
+        # directory is renamed out of the server-* pattern)
+        self.barrier_server = self.servers.pop()
+        (self.root / f"server-{len(self.servers)}").rename(self.root / "barrier")
+        for server in list(self.servers) + [self.barrier_server]:
+            try:
+                server.wait(timeout=20 * SCALE)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("a server process did not exit after the client closed")
 
     def client_log(self):
         return "".join(p.read_text(errors="replace") for p in sorted(self.client_dir.glob("*")) if p.is_file())
@@ -301,7 +332,9 @@ class Rig:
         except Exception:
             self.client.kill()
         self.listener.close()
-        for s in self.servers:
+        for s in self.servers + [getattr(self, "barrier_server", None)]:
+            if s is None:
+                continue
             if s.poll() is None:
                 s.kill()
         self.issuer.close()
@@ -375,6 +408,7 @@ def integration(server, library, plugin):
                 rig, results, claims = run_cell(f"ok-{alg}", alg=alg)
                 try:
                     assert results[0]["error"] == 0, f"{alg}: expected success, got {results[0]}"
+                    rig.quiesce()
                     assert results[0]["data"] == "authorised", f"{alg}: the plugin did not report a decision: {results[0]}"
                     assert rig.server_logs("auth.log").count(HANDSHAKE) == 1, f"{alg}: no TLS handshake recorded in auth.log"
                     assert len(rig.pdp.requests) == 1, f"{alg}: the plugin should have asked the decision point once"
@@ -391,6 +425,7 @@ def integration(server, library, plugin):
             rig, results, _ = run_cell("one-connection", requests=3)
             try:
                 assert all(r["error"] == 0 for r in results), f"three requests: {results}"
+                rig.quiesce()
                 assert len(rig.servers) == 1, f"three requests opened {len(rig.servers)} connections"
                 attached = rig.client_log().count(ATTACHED)
                 assert attached == 1, f"the token was attached {attached} times for 3 requests on one connection"
@@ -458,13 +493,18 @@ def integration(server, library, plugin):
                     rig.close()
                 print(f"ok rule-less claim policy {empty!r} and no audience refused -> 701")
 
-            # The overrides are not implied: a plain-TCP client holding a token does not send it
+            # The overrides are not implied: a plain-TCP client holding a token does not send it. The client opens the TCP
+            # connection first (TLS mode is resolved after it), then refuses with 710 before it builds the handshake block;
+            # so whether a server process was started is not asserted, only that nothing recorded a token.
             rig, results, _ = run_cell("plain-client", client_tls="off")
             try:
                 assert abs(results[0]["error"]) == 710, f"a token over plain TCP: the client must refuse with 710: {results[0]}"
-                assert not rig.servers, "the client connected: it must refuse a token on plain TCP before opening the connection"
                 assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
+                rig.quiesce()
                 assert ATTACHED not in rig.client_log(), "the client attached a token to a plain-TCP connection"
+                logs = rig.server_logs()
+                for marker in (HANDSHAKE, AUTHENTICATED, "authentication block", "token validation started"):
+                    assert marker not in logs, f"a server recorded {marker!r} for the plain-TCP client"
             finally:
                 rig.close()
             print("ok token not sent over plain TCP")
