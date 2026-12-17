@@ -275,7 +275,7 @@ TEST_CASE("a rule-less required_claims from the environment: legacy azp still en
 {
     EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_CLIENT_ID",
                      "UDA_SERVER_OIDC_AUDIENCE", "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY",
-                     "UDA_SERVER_KEYCLOAK_ISSUER", "UDA_SERVER_KEYCLOAK_CLIENT_ID"};
+                     "UDA_SERVER_KEYCLOAK_REALM", "UDA_SERVER_KEYCLOAK_CLIENT_ID"};
     EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", ISSUER_A.c_str());
     EnvGuard client("UDA_SERVER_KEYCLOAK_CLIENT_ID", "uda-client");
     EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", ";");
@@ -304,8 +304,9 @@ TEST_CASE("a rule-less required_claims from the environment: legacy azp still en
 
 TEST_CASE("policy none with a rule-less required_claims from the environment", "[auth_config][claim_policy]")
 {
-    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_AUDIENCE",
-                     "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY"};
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_CLIENT_ID",
+                     "UDA_SERVER_OIDC_AUDIENCE", "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY",
+                     "UDA_SERVER_KEYCLOAK_REALM", "UDA_SERVER_KEYCLOAK_CLIENT_ID"};
     EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", ISSUER_A.c_str());
     EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", ";");
     EnvGuard policy("UDA_SERVER_OIDC_POLICY", "none");
