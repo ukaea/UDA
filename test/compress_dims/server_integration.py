@@ -57,8 +57,8 @@ def null_dims_client(library, port):
         check_good()
 
 
-def client(library, port, disable_compression):
-    if disable_compression == "nulldims":
+def client(library, port, mode):
+    if mode == "nulldims":
         return null_dims_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
@@ -72,7 +72,7 @@ def client(library, port, disable_compression):
     uda.udaSetProperty.argtypes = [ctypes.c_char_p]
     uda.udaGetProperty.argtypes = [ctypes.c_char_p]
 
-    if disable_compression == "1":
+    if mode == "1":
         uda.udaSetProperty(b"noDimCompression")
         assert uda.udaGetProperty(b"noDimCompression") == 1
 
@@ -85,7 +85,7 @@ def client(library, port, disable_compression):
     data = uda.getIdamDimData(handle, 0)
     values = [data[i] for i in range(dim_n)]
     assert values == EXPECTED, values[:10]
-    expected_compressed = 0 if disable_compression == "1" else 1
+    expected_compressed = 0 if mode == "1" else 1
     assert compressed == expected_compressed, f"compressed on the wire: {compressed}"
 
 
@@ -111,7 +111,7 @@ def integration(server, library, plugin, modes=("0", "1")):
         def logs():
             return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
 
-        for disable_compression in modes:
+        for mode in modes:
             for path in root.glob("*.log"):
                 path.unlink()
             with socket.socket() as listener:
@@ -119,7 +119,7 @@ def integration(server, library, plugin, modes=("0", "1")):
                 listener.listen(1)
                 listener.settimeout(15 * SCALE)
                 request = subprocess.Popen([sys.executable, __file__, "--client", library,
-                                            str(listener.getsockname()[1]), disable_compression], env=env,
+                                            str(listener.getsockname()[1]), mode], env=env,
                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 process = None
                 try:
@@ -134,7 +134,7 @@ def integration(server, library, plugin, modes=("0", "1")):
                             child.kill()
                             child.wait()
             text = output.decode(errors="replace")
-            assert request.returncode == 0, f"noDimCompression={disable_compression}:\n{text}\n{logs()}"
+            assert request.returncode == 0, f"noDimCompression={mode}:\n{text}\n{logs()}"
             assert process.returncode == 0, f"server exited {process.returncode}"
             assert "protocolVersion 11" in logs(), "protocol version 11 was not negotiated"
 
