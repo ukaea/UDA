@@ -353,6 +353,25 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: ctest --test-dir build/test -R SessionCancel --output-on-failure
 
+      # Authentication tests (uda-8xg.70). AuthE2eTls is the one with no plaintext override: a real token over TLS,
+      # claims read by a plugin. AuthHandshakeToken (token attached once per connection) deliberately uses the
+      # plaintext overrides, since it tests handshake mechanics, not transport security; AuthIdpCaBundle tests the
+      # identity provider's private CA; AuthTokenNotKept checks that a server without authentication does not hand the
+      # client's token to plugins. Only configured on the ssl=ON job.
+      # ctest exits 0 when a test SKIPs (AuthE2eTls does without the openssl tool), so this step fails itself if
+      # fewer than the four tests are registered or any of them reports Skipped / Not Run.
+      - name: Run authentication tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          set -o pipefail
+          re='^Auth(E2eTls|HandshakeToken|IdpCaBundle|TokenNotKept)$'
+          n=$(ctest --test-dir build/test -N -R "$re" | sed -n 's/^Total Tests: //p')
+          [ "$n" = 4 ] || { echo "expected 4 authentication tests registered, found $n"; exit 1; }
+          ctest --test-dir build/test -R "$re" --output-on-failure --no-tests=error | tee auth-ctest.log
+          if grep -Eq 'Skipped|Not Run' auth-ctest.log; then
+            echo "an authentication test was skipped or did not run"; exit 1
+          fi
+
       # plugin_test_legacytest checks that legacy (deprecated-API) plugins called by other plugins report their errors
       # and log to the server. UDA_TEST_SERVER_LOG_DIR is the server's log directory, read from the installed config.
       # NB: on Linux these cases do not distinguish fixed from reverted code (symbol interposition makes the legacy
