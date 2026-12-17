@@ -27,6 +27,10 @@
 #  include <ws2tcpip.h>
 #endif
 
+#ifndef O_CLOEXEC
+#  define O_CLOEXEC 0 // platforms without it (Windows) have no exec inheritance of this kind to prevent
+#endif
+
 namespace uda { namespace authentication {
 
 // ---------------------------------------------------------------------------
