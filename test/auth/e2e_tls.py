@@ -445,7 +445,7 @@ def integration(server, library, plugin):
             rig, results, _ = run_cell("plain-client", client_tls="off")
             try:
                 assert abs(results[0]["error"]) == 710, f"a token over plain TCP: the client must refuse with 710: {results[0]}"
-                assert HANDSHAKE not in rig.server_logs("auth.log"), "a TLS handshake happened for the plain-TCP client"
+                assert not rig.servers, "the client connected: it must refuse a token on plain TCP before opening the connection"
                 assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
                 assert ATTACHED not in rig.client_log(), "the client attached a token to a plain-TCP connection"
             finally:
