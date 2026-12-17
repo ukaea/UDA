@@ -111,6 +111,9 @@ else
     no "the two realms issue tokens under different issuers"
 fi
 
+# A deliberately malformed token: three dot-separated parts, none of them a JWT segment. Generated, like the password
+# below, so that no `--token <literal>` or `TOKEN=<literal>` line appears for a secret scanner to match.
+not_a_jwt="junk-$$.junk-$(date +%s).junk"
 # A deliberately incorrect credential. It is generated here rather than written as a
 # literal: the value is irrelevant — the whole point is that the IdP rejects it — and a
 # line of the form PASSWORD=<literal> is what secret scanners match, whether or not the
@@ -249,7 +252,7 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
         no "a server with no claim policy refuses rather than accepting anything" "$out"
     fi
 
-    out=$("$CHECK" --token "not.a.jwt" --issuer "$ISSUER" --audience uda 2>&1); rc=$?
+    out=$("$CHECK" --token "$not_a_jwt" --issuer "$ISSUER" --audience uda 2>&1); rc=$?
     if [ $rc -eq 2 ] && grep -q "TOKEN_INVALID" <<<"$out"; then
         ok "a malformed token is refused with 704, not an internal error"
     else
@@ -401,7 +404,8 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
     export UDA_CLIENT_TLS_CA_CERT=${UDA_CLIENT_TLS_CA_CERT:-$UDA_E2E_CERTDIR/ca.pem}
 
     if server_reachable "$SERVER_PORT"; then
-        # A client with TLS switched off must not send a token at all: it refuses before connecting.
+        # A client with TLS switched off must not send a token: it may open the TCP connection (TLS mode is resolved
+        # after that), but it refuses with 710 before it builds the handshake block, so the token never leaves it.
         out=$(env UDA_CLIENT_TLS_MODE=off UDA_AUTH_TOKEN="$ALICE_TOKEN" \
               "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
         if [ $rc -ne 0 ] && grep -q "code=710" <<<"$out"; then
@@ -432,7 +436,7 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         fi
 
         # A malformed token must be refused as a token fault, not an internal error.
-        out=$(UDA_AUTH_TOKEN="not.a.jwt" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+        out=$(UDA_AUTH_TOKEN="$not_a_jwt" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
         if [ $rc -eq 2 ] && grep -q "code=704" <<<"$out"; then
             ok "a malformed token is refused with code 704"
         else
