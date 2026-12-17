@@ -15,6 +15,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include <clientserver/initStructs.h>
 #include <clientserver/parseXML.h>
@@ -714,4 +715,131 @@ TEST_CASE("value subset on a compressed dimension", "[value_compressed]")
     CHECK(db.dims[0].compressed == 0);
     CHECK(dim_values(db, 0) == V{7, 8, 9});
     CHECK(data_values(db) == V{70, 80, 90});
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Strides (and bounds) outside the int range, or larger than the dimension. A stride of at least the range
+// length selects the first element of the range (the last one for a negative stride); nothing may overflow
+// or index outside the array. Run under ASan/UBSan these trip on any overflow or out-of-bounds read.
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Applies [start:end:stride] to a rank-1 block of 10 elements (dimension values 0..9) and returns the
+// dimension values; the data values (10 * index) are checked for consistency.
+V slice_rank1(long start, long end, long stride)
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 10, true);
+    auto a = make_action(make_subset(0, start, end, stride));
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    REQUIRE(db.data_n == db.dims[0].dim_n);
+    V dims = dim_values(db, 0);
+    V data = data_values(db);
+    REQUIRE(data.size() == dims.size());
+    for (size_t i = 0; i < dims.size(); ++i) CHECK(data[i] == dims[i] * 10.0);
+    return dims;
+}
+
+constexpr long k_int_max = 2147483647L;
+constexpr long k_int_min = -2147483647L - 1;
+
+} // namespace
+
+TEST_CASE("rank-1 stride INT_MAX selects the first element", "[stride_large]")
+{
+    CHECK(slice_rank1(5, 10, k_int_max) == V{5});  // reported: heap-buffer-overflow read
+    CHECK(slice_rank1(0, 10, k_int_max) == V{0});  // reported: corrupt reply
+    CHECK(slice_rank1(0, 10, k_int_max - 1) == V{0});
+    CHECK(slice_rank1(9, 10, k_int_max) == V{9});
+}
+
+TEST_CASE("rank-1 negative stride -INT_MAX and INT_MIN select the last element", "[stride_large]")
+{
+    CHECK(slice_rank1(5, 10, -k_int_max) == V{9});
+    CHECK(slice_rank1(0, 10, -k_int_max) == V{9});
+    CHECK(slice_rank1(0, 10, k_int_min) == V{9});  // abs(INT_MIN) is undefined
+    CHECK(slice_rank1(5, 10, k_int_min) == V{9});
+    CHECK(slice_rank1(5, 10, k_int_min + 1) == V{9});
+}
+
+TEST_CASE("rank-1 stride outside the int range is not truncated", "[stride_large]")
+{
+    // (int)(2^32 + 1) == 1 and (int)LONG_MAX == -1: both used to change the meaning of the slice
+    CHECK(slice_rank1(0, 10, (1L << 32) + 1) == V{0});
+    CHECK(slice_rank1(0, 10, -((1L << 32) + 1)) == V{9});
+    CHECK(slice_rank1(0, 10, 1L << 32) == V{0});
+    CHECK(slice_rank1(0, 10, std::numeric_limits<long>::max()) == V{0});
+    CHECK(slice_rank1(0, 10, std::numeric_limits<long>::min()) == V{9});
+}
+
+TEST_CASE("rank-1 stride around the range length", "[stride_large]")
+{
+    CHECK(slice_rank1(0, 10, 9) == V{0, 9});
+    CHECK(slice_rank1(0, 10, 10) == V{0});
+    CHECK(slice_rank1(0, 10, 11) == V{0});
+    CHECK(slice_rank1(0, 10, 100) == V{0});
+    CHECK(slice_rank1(3, 10, 6) == V{3, 9});
+    CHECK(slice_rank1(3, 10, 7) == V{3});
+    CHECK(slice_rank1(3, 10, 8) == V{3});
+    CHECK(slice_rank1(0, 10, -9) == V{9, 0});
+    CHECK(slice_rank1(0, 10, -10) == V{9});
+    CHECK(slice_rank1(0, 10, -11) == V{9});
+    CHECK(slice_rank1(0, 10, -100) == V{9});
+    CHECK(slice_rank1(3, 10, -6) == V{9, 3});
+    CHECK(slice_rank1(3, 10, -7) == V{9});
+    CHECK(slice_rank1(3, 10, -8) == V{9});
+    // empty range with a huge stride
+    CHECK(slice_rank1(4, 4, k_int_max).empty());
+    CHECK(slice_rank1(4, 4, k_int_min).empty());
+}
+
+TEST_CASE("rank-1 bounds outside the int range are not truncated", "[stride_large]")
+{
+    // (int)(2^32 + 6) == 6 used to select [0:6]
+    CHECK(slice_rank1(0, (1L << 32) + 6, 3) == V{0, 3, 6, 9});
+    CHECK(slice_rank1(2, std::numeric_limits<long>::max(), 4) == V{2, 6});
+
+    for (long bad : {1L << 32, (1L << 32) + 3, std::numeric_limits<long>::max()}) {
+        OwnedBlock owned;
+        make_rank1(owned.db, 10, false);
+        auto a = make_action(make_subset(0, bad, 10, 1));
+        CHECK(serverSubsetData(&owned.db, a, nullptr) != 0);  // start beyond the dimension
+    }
+    for (long bad : {-(1L << 32), -((1L << 32) + 3), std::numeric_limits<long>::min()}) {
+        OwnedBlock owned;
+        make_rank1(owned.db, 10, false);
+        auto a = make_action(make_subset(0, bad, 10, 1));
+        CHECK(serverSubsetData(&owned.db, a, nullptr) != 0);  // negative start beyond the dimension
+    }
+}
+
+TEST_CASE("rank-2 large strides along either dimension", "[stride_large]")
+{
+    // 5 columns (dims[0]) x 2 rows (dims[1]); element (row r, col c) == 5 r + c
+    struct Case { int dim; long start, end, stride; V dims; V data; };
+    const Case cases[] = {
+        {0, 1, 5, k_int_max, V{1}, V{1, 6}},
+        {0, 0, 5, k_int_max, V{0}, V{0, 5}},
+        {0, 0, 5, k_int_min, V{4}, V{4, 9}},
+        {0, 0, 5, -k_int_max, V{4}, V{4, 9}},
+        {0, 0, 5, 5, V{0}, V{0, 5}},
+        {0, 0, 5, 4, V{0, 4}, V{0, 4, 5, 9}},
+        {0, 0, 5, -4, V{4, 0}, V{4, 0, 9, 5}},
+        {1, 0, 2, k_int_max, V{0}, V{0, 1, 2, 3, 4}},
+        {1, 0, 2, k_int_min, V{1}, V{5, 6, 7, 8, 9}},
+        {1, 0, 2, std::numeric_limits<long>::max(), V{0}, V{0, 1, 2, 3, 4}},
+        {1, 0, 2, std::numeric_limits<long>::min(), V{1}, V{5, 6, 7, 8, 9}},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.dim, c.start, c.end, c.stride);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 2);
+        auto a = make_action(make_subset(c.dim, c.start, c.end, c.stride));
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        CHECK(dim_values(db, c.dim) == c.dims);
+        CHECK(data_values(db) == c.data);
+    }
 }
