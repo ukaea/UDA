@@ -59,7 +59,10 @@ present at v>=8).
 
 `version`, `error`, `idamerrorstack.nerrors`, `msg`; then at v>=7 `OSName`, `DOI`. Error stack
 entries follow in `xdr_server2` (type, code, location, msg). **Protocol 11 adds nothing**: the
-layout is identical at 10 and 11. No position is reserved for new fields: `xdr_server1` does not
+layout is identical at 10 and 11.
+A server block carries at most `UDA_MAX_ERRORS` (30) error records, at every protocol version: the
+receiver stores them in a fixed array, so `xdr_server1`/`xdr_server2` refuse a larger
+`nerrors` (decode fails; no records are read) (uda-8xg.80). No position is reserved for new fields: `xdr_server1` does not
 cap at the received `version`, and on the first exchange the client decodes at its own
 `client_version`, so a new field would break a newer client talking to an older server. Adding
 SERVER_BLOCK fields first requires `xdr_server1` to cap at `str->version`.
