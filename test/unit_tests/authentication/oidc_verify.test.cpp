@@ -531,6 +531,59 @@ TEST_CASE("authenticate applies legacy azp check when using Keycloak config", "[
     }
 }
 
+TEST_CASE("a required_claims value with no rules neither disables the azp check nor counts as a policy",
+          "[oidc_verify][claim_policy]")
+{
+    const auto& k = test_key();
+    const std::string value = GENERATE(as<std::string>{}, ";", " ", " ; ");
+    CAPTURE(value);
+
+    auto legacy_cfg = [&] {
+        TokenBuilder tb;
+        OidcConfig cfg;
+        cfg.issuer                 = tb.issuer;
+        cfg.client_id              = "uda-client";
+        cfg.allowed_algs           = {"RS256"};
+        cfg.verify_issuer          = true;
+        cfg.verify_audience        = false;
+        cfg.clock_skew_seconds     = 5;
+        cfg.jwks_uri               = "https://test.example/jwks";
+        cfg.legacy_keycloak_config = true;
+        cfg.required_claims        = value;
+        return cfg;
+    };
+
+    SECTION("legacy azp check still applies: a wrong azp is refused") {
+        TokenBuilder tb;
+        tb.azp = "other-client";
+        const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+        require_auth_error([&]{ authenticate(tb.build(k), legacy_cfg(), fetch); },
+                           AuthErrorCode::ClaimPolicyFailed);
+    }
+    SECTION("legacy azp check still applies: the right azp is accepted") {
+        TokenBuilder tb;
+        tb.azp = "uda-client";
+        const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+        REQUIRE_NOTHROW( authenticate(tb.build(k), legacy_cfg(), fetch) );
+    }
+    SECTION("alone it is not a claim policy") {
+        TokenBuilder tb;
+        OidcConfig cfg = legacy_cfg();
+        cfg.legacy_keycloak_config = false;
+        cfg.client_id.clear();
+        CHECK_FALSE( cfg.has_claim_policy() );
+        const HttpFetcher fetch = make_jwks_fetcher(k.jwks_json);
+        require_auth_error([&]{ authenticate(tb.build(k), cfg, fetch); }, AuthErrorCode::ConfigInvalid);
+    }
+    SECTION("a real rule still counts") {
+        OidcConfig cfg = legacy_cfg();
+        cfg.legacy_keycloak_config = false;
+        cfg.client_id.clear();
+        cfg.required_claims = value + "; scope:exists";
+        CHECK( cfg.has_claim_policy() );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // required_claims policy
 

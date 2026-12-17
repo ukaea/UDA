@@ -12,6 +12,7 @@
 #include <string>
 
 #ifndef _WIN32
+#  include <fcntl.h>
 #  include <sys/time.h>
 #endif
 
@@ -24,6 +25,12 @@ void openAuthLog(const char* logdir, const char* logmode)
     }
     std::string path = std::string(logdir) + "auth.log";
     g_auth_log = fopen(path.c_str(), (logmode != nullptr && logmode[0] != '\0') ? logmode : "w");
+#ifndef _WIN32
+    if (g_auth_log != nullptr) {
+        // Not inherited by anything the server execs.
+        (void)fcntl(fileno(g_auth_log), F_SETFD, FD_CLOEXEC);
+    }
+#endif
 }
 
 void closeAuthLog()

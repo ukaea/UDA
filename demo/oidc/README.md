@@ -129,11 +129,11 @@ old state until removed with `docker compose down -v`.
 ## Writing a claim policy
 
 `UDA_SERVER_OIDC_REQUIRED_CLAIMS` is a semicolon-separated list of rules,
-`<path>:<op>` or `<path>:<op>:<value>`:
+`<path>:<op>` or `<path>:<op>:<value>`; a rule may not end in `:`:
 
 | Op | Meaning |
 | --- | --- |
-| `exists` | the claim is present |
+| `exists` | the claim is present (takes no value: `groups:exists:admin` is refused) |
 | `equals` | exact match |
 | `contains` | element of an array claim |
 | `contains_word` | whitespace-delimited token — right for `scope` |

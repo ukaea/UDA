@@ -51,9 +51,10 @@ void open_refusal_log(const char* logdir)
     if (g_fd >= 0) {
         close(g_fd);
     }
+    // O_CLOEXEC: no helper the server execs may inherit the audit trail's descriptor.
     // Always O_APPEND: this is an audit trail, and the server forks per connection.
     // Opening it for truncation would let each new connection erase its predecessors.
-    g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+    g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
     // Capture the reason now: anything called below (UDA_LOG included) may overwrite errno.
     std::string reason = g_fd < 0 ? strerror(errno) : "";
 
@@ -66,7 +67,7 @@ void open_refusal_log(const char* logdir)
         if (ec) {
             reason = "cannot create directory: " + ec.message();
         } else {
-            g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+            g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
             if (g_fd < 0) {
                 reason = strerror(errno);
             }

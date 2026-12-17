@@ -642,9 +642,9 @@ static PayloadType authenticate_impl(const std::string& token,
         throw AuthError(AuthErrorCode::TokenInvalid, "token claims contain a NUL character");
     }
 
-    // Legacy Keycloak azp == client_id check when no explicit required_claims is set
+    // Legacy Keycloak azp == client_id check when no required_claims rule is set
     const bool has_legacy_azp = cfg.legacy_keycloak_config && !cfg.client_id.empty();
-    if (has_legacy_azp && cfg.required_claims.empty()) {
+    if (has_legacy_azp && !cfg.has_required_claims()) {
         AUTH_LOG(UDA_LOG_DEBUG,
             "Auth: applying legacy claim policy: azp must equal client_id '%s'\n",
             cfg.client_id.c_str());
@@ -655,7 +655,7 @@ static PayloadType authenticate_impl(const std::string& token,
         }
     }
 
-    if (!cfg.required_claims.empty()) {
+    if (cfg.has_required_claims()) {
         const ClaimPolicy policy = ClaimPolicy::parse(cfg.required_claims); // validate() has parsed it
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: applying required_claims policy\n");
         std::string policy_error;

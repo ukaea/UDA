@@ -54,6 +54,40 @@ TEST_CASE("ClaimPolicy::parse accepts exists with no value", "[claim_policy]")
     REQUIRE_NOTHROW( ClaimPolicy::parse("sub:exists") );
 }
 
+TEST_CASE("ClaimPolicy::parse refuses an exists rule that carries a value", "[claim_policy]")
+{
+    // exists checks presence only; a value would be silently dropped, leaving a rule that
+    // looks stricter than it is ("groups:exists:admin" accepts a token with other groups).
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("groups:exists:admin"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("scope:exists:nope"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:EXISTS:x"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("a:exists;groups:exists:admin"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("https://example.com/roles:exists:admin"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("urn:example:groups:exists:a:b"), std::invalid_argument );
+
+    // Namespaced names still work, bare and with the other ops.
+    REQUIRE_NOTHROW( ClaimPolicy::parse("https://example.com/roles:exists") );
+    REQUIRE_NOTHROW( ClaimPolicy::parse("urn:example:groups:EXISTS") );
+    REQUIRE_NOTHROW( ClaimPolicy::parse("https://example.com/roles:contains:admin") );
+    REQUIRE_NOTHROW( ClaimPolicy::parse(" sub:exists ; scope:contains_word:read ") );
+}
+
+TEST_CASE("ClaimPolicy::parse refuses a rule ending in a colon", "[claim_policy]")
+{
+    // A trailing colon would be dropped, quietly changing the value ("a:" read as "a").
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:equals:a:"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:contains_any:a,b:"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:exists:"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:equals:"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("sub:equals:a: ; b:exists"), std::invalid_argument );
+    REQUIRE_THROWS_AS( ClaimPolicy::parse("https://example.com/roles:contains:admin:"), std::invalid_argument );
+
+    // Colons inside a value, and namespaced names, are unaffected.
+    REQUIRE_NOTHROW( ClaimPolicy::parse("sub:equals:a:b") );
+    REQUIRE_NOTHROW( ClaimPolicy::parse("https://example.com/roles:exists") );
+    REQUIRE_NOTHROW( ClaimPolicy::parse("urn:example:groups:equals:x:y") );
+}
+
 TEST_CASE("ClaimPolicy::parse is case-insensitive for op names", "[claim_policy]")
 {
     REQUIRE_NOTHROW( ClaimPolicy::parse("sub:EXISTS") );

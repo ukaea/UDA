@@ -229,7 +229,9 @@ issuer's public key.
 Legacy aliases, still accepted: `UDA_SERVER_KEYCLOAK_REALM` for
 `UDA_SERVER_OIDC_ISSUER`, and `UDA_SERVER_KEYCLOAK_CLIENT_ID` for
 `UDA_SERVER_OIDC_CLIENT_ID`. When configured this way the server applies the legacy
-policy of requiring `azp` to equal the client id.
+policy of requiring `azp` to equal the client id. Setting `UDA_SERVER_OIDC_REQUIRED_CLAIMS`
+(with at least one rule) replaces that check: the legacy `azp == client_id` test is applied
+only when no claim rule is configured, so add an `azp:equals:<client id>` rule if you still want it.
 
 ### A claim policy is required
 
@@ -237,6 +239,9 @@ The server refuses to start authenticating unless at least one of `UDA_SERVER_OI
 `UDA_SERVER_OIDC_REQUIRED_CLAIMS`, or the legacy client-id policy is configured. Without
 one, any valid token from the issuer would be accepted — including tokens issued for a
 completely different application.
+
+A `required_claims` value that contains no rules, such as `;` or only whitespace, counts as
+not set: it is not a claim policy, and it does not turn off the legacy client-id check.
 
 To accept any valid token deliberately, set `UDA_SERVER_OIDC_POLICY=none` (or
 `policy = "none"` for a provider in the config file). The server logs a warning on every
@@ -323,7 +328,9 @@ alone.
 ### Claim policy syntax
 
 `UDA_SERVER_OIDC_REQUIRED_CLAIMS` is a semicolon-separated list of rules, each
-`<path>:<op>` or `<path>:<op>:<value>`:
+`<path>:<op>` or `<path>:<op>:<value>`. `exists` takes no value: a rule such as
+`groups:exists:admin` is refused as malformed (use `groups:contains:admin`). Every other op
+requires one. A rule may not end in `:`; it is refused rather than having the colon dropped.
 
 | Op | Meaning |
 | --- | --- |
