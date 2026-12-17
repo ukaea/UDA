@@ -134,7 +134,7 @@ Other threads must not do anything else with PyUDA while it is in flight:
   `label`, ...). These are read lazily from client memory that the request may
   reallocate;
 - do not start any other request, including another cancellable one;
-- do not call `close()`, `reset_connection()` or set a client property.
+- do not call `close_connection()`, `reset_connection()` or set a client property.
 
 `get_batch()` also accepts `cancellable=True`; cancelling aborts the whole batch.
 
