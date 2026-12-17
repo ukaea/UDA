@@ -135,7 +135,7 @@ Other threads must not do anything else with PyUDA while it is in flight:
   These are read lazily from client memory that the request may reallocate. Only numpy
   arrays already obtained are safe to use;
 - do not start any other request, including another cancellable one;
-- do not call `close_connection(), `reset_connection()` or set a client property.
+- do not call `close_connection()`, `reset_connection()` or set a client property.
 
 PyUDA raises `ClientException` when it detects such a read of an earlier result, but this is
 a safeguard, not a guarantee: reading from another thread during a cancellable request
