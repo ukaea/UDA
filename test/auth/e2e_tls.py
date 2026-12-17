@@ -303,15 +303,16 @@ class Rig:
             while marker not in self.peers:
                 assert time.monotonic() < deadline, "the accept loop did not handle the barrier connection"
                 time.sleep(0.01)
-        # the barrier's own server is the last one started; it is not the client's, so it leaves the list (and its log
-        # directory is renamed out of the server-* pattern)
+        # the barrier's own server is the last one started; it is not the client's, so it leaves the list
         self.barrier_server = self.servers.pop()
-        (self.root / f"server-{len(self.servers)}").rename(self.root / "barrier")
         for server in list(self.servers) + [self.barrier_server]:
             try:
                 server.wait(timeout=20 * SCALE)
             except subprocess.TimeoutExpired:
                 raise AssertionError("a server process did not exit after the client closed")
+        # Only now, when that server has exited and so has opened and closed its logs, is its log directory renamed out of
+        # the server-* pattern (renaming earlier lets a server that had not opened its logs yet recreate the old name).
+        (self.root / f"server-{len(self.servers)}").rename(self.root / "barrier")
 
     def client_log(self):
         return "".join(p.read_text(errors="replace") for p in sorted(self.client_dir.glob("*")) if p.is_file())
@@ -368,6 +369,7 @@ def dump_logs():
 
 ATTACHED = "attached authentication block"
 HANDSHAKE = "TLS handshake succeeded"
+NOT_SENT = "the token was not sent"
 AUTHENTICATED = "session authenticated"
 
 
@@ -477,14 +479,21 @@ def integration(server, library, plugin):
             print("ok claim policy not met -> 705")
 
             # The overrides are not implied: a plain-TCP client holding a token does not send it. The client opens the TCP
-            # connection first (TLS mode is resolved after it), then refuses with 710 before it builds the handshake block;
-            # so whether a server process was started is not asserted, only that nothing recorded a token.
-            rig, results, _ = run_cell("plain-client", client_tls="off")
+            # connection first (TLS mode is resolved after it), then refuses before it builds the handshake block. This
+            # cell's server runs with TLS off too, and neither side has an override, so a token that did leave the client
+            # would reach the server's handshake code and be logged there. What each assertion proves:
+            #   710 and the client's own "token was not sent" message: the refusal came from the client, not the server;
+            #   ATTACHED absent from the client log: the client never built the authentication block;
+            #   no marker in any server log: no server saw a token, a handshake or a session.
+            # Whether a server process was started is not asserted.
+            rig, results, _ = run_cell("plain-client", client_tls="off", extra_env={"UDA_SERVER_TLS_MODE": "off"})
             try:
                 assert abs(results[0]["error"]) == 710, f"a token over plain TCP: the client must refuse with 710: {results[0]}"
-                assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
                 rig.quiesce()
-                assert ATTACHED not in rig.client_log(), "the client attached a token to a plain-TCP connection"
+                assert not rig.pdp.requests, "the plugin ran for a token sent without TLS"
+                client_log = rig.client_log()
+                assert ATTACHED not in client_log, "the client attached a token to a plain-TCP connection"
+                assert NOT_SENT in client_log, "the 710 did not come from the client's own refusal (no 'token was not sent')"
                 logs = rig.server_logs()
                 for marker in (HANDSHAKE, AUTHENTICATED, "authentication block", "token validation started"):
                     assert marker not in logs, f"a server recorded {marker!r} for the plain-TCP client"
