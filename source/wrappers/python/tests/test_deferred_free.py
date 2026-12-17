@@ -122,12 +122,11 @@ def test_batch_defers_too(client, errors):
 def test_stress_drops_during_requests(client):
     results = [client.get(GOOD, '') for _ in range(200)]
     outcomes = []
-    threads = [_start(client, SLEEP % 1, outcomes)]
+    thread = _start(client, SLEEP % 1, outcomes)
     while results:
         results.pop()
         time.sleep(0.005)
-    for thread in threads:
-        thread.join()
+    thread.join()
     assert all(not isinstance(o, Exception) for o in outcomes)
     assert _state() == (0, 0)
 
@@ -143,7 +142,7 @@ def test_reads_refused_while_request_in_flight(client):
     result = cpyuda.get_data(ARRAY, '')
     dim = result.dim(0, cpyuda.DATA)
     array = result.data()
-    expected = (array.copy(), result.label(), result.shape().tolist(), dim.label())
+    expected = array.copy()
     outcomes = []
     thread = _start(client, SLEEP % 2, outcomes)
     _wait_for(lambda: _state()[0] == 1)
@@ -151,13 +150,13 @@ def test_reads_refused_while_request_in_flight(client):
         for read in _readers(result, dim) + [result.errors]:
             with pytest.raises(pyuda.ClientException, match='cancellable request is in flight'):
                 read()
-        assert (array == expected[0]).all()  # arrays already obtained stay usable
+        assert (array == expected).all()  # arrays already obtained stay usable
         del result, dim  # `array` still owns the handle; dropping references never raises
         assert _state()[0] == 1
     finally:
         thread.join()
     assert _state() == (0, 0)
-    assert (array == expected[0]).all()
+    assert (array == expected).all()
 
 
 def test_reads_succeed_after_request_returns(client):
@@ -165,20 +164,18 @@ def test_reads_succeed_after_request_returns(client):
     dim = result.dim(0, cpyuda.DATA)
     outcomes = []
     _start(client, SLEEP % 1, outcomes).join()
-    assert (result.data() == result.data()).all()
-    assert result.label() is not None and dim.label() is not None
     for read in _readers(result, dim):
         read()
 
 
 def test_requesting_threads_own_result_is_readable(client):
     result = client.get(GOOD, '', cancellable=True)
-    assert result.data is not None
-    batch = client.get_batch([GOOD, GOOD], ['', ''], cancellable=True)
-    assert [b.data for b in batch]
-    for errors in ('raise', 'collect'):
+    expected = client.get(GOOD, '').data
+    assert result.data == expected
+    for errors in (None, 'raise', 'collect'):
         batch = client.get_batch([GOOD, GOOD], ['', ''], cancellable=True, errors=errors)
+        assert len(batch) == 2
         for item in batch:
             signal = item.data if errors == 'collect' else item
-            assert signal.data is not None
+            assert signal.data == expected
     assert _state() == (0, 0)
