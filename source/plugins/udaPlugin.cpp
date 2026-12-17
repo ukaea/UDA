@@ -335,9 +335,11 @@ std::set<std::string>& warned_plugins()
     return warned;
 }
 
-// A plugin registered for interface version 1 (uda_plugin() without INTERFACE_VERSION 2) that uses the plugin logging
-// or claims API gets nothing from it. Say so, once per plugin, through the host's own sink. Only for the interface the
-// host is passing to this plugin (see ActiveHostInterface): it carries the sink whatever version was negotiated.
+// A plugin called with interface version 1 (registered as 1 in udaPlugins.conf, or built without INTERFACE_VERSION 2 in
+// uda_plugin()) that uses the plugin logging or claims API gets nothing from it. Say so, once per plugin, through the
+// host's own sink. Only for the interface the host is passing to this plugin (see ActiveHostInterface): it carries the
+// sink whatever version was negotiated. The library's own logging on the plugin's behalf (CALL_PLUGIN, the path
+// helpers) goes through the same API and raises it too, so the text says "or the library on its behalf".
 void warn_version_1_plugin(const IDAM_PLUGIN_INTERFACE* plugin_interface, const char* api)
 {
     if (plugin_interface == nullptr || plugin_interface != active_host_interface.interface ||
@@ -367,9 +369,14 @@ void warn_version_1_plugin(const IDAM_PLUGIN_INTERFACE* plugin_interface, const 
         }
     }
 
-    const std::string message = "plugin " + name + " is registered for interface version 1 but uses " + api +
-                                ", which needs version 2: it does nothing for this plugin. Build the plugin with "
-                                "INTERFACE_VERSION 2 in uda_plugin()";
+    // The plugin cannot tell from here whether it was built for version 1 or only registered as version 1, so say what
+    // each means. The commonest case is an upgraded site that kept its 2.9.3 udaPlugins.conf: the plugin is already
+    // built for version 2 and only its registry entry is out of date.
+    const std::string message =
+        "plugin " + name + " is being called with interface version 1, but it (or the library on its behalf) uses " + api +
+        " needs version 2 and does nothing for it. If the plugin was built for version 2, set the interface version (sixth field) of its "
+        "entry in udaPlugins.conf to 2; if it was built for version 1, rebuild it with INTERFACE_VERSION 2 in "
+        "uda_plugin() and register it as version 2";
     plugin_interface->log_function(plugin_interface->log_context, UDA_LOG_WARN, __FILE__, __LINE__, message.c_str());
 }
 
