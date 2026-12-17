@@ -56,6 +56,12 @@ if( NOT WIN32 AND ENABLE_OIDC_AUTH AND TARGET server-exe AND TARGET client-share
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/auth/idp_ca_bundle.py
       $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
     set_tests_properties( AuthIdpCaBundle PROPERTIES TIMEOUT 240 )
+    # Token over server-only TLS, an HTTPS issuer with a private CA, claims read by a plugin; none of the plaintext
+    # overrides. Needs the openssl command line tool: without it the test reports SKIPPED (exit 77), it does not pass.
+    add_test( NAME AuthE2eTls
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/auth/e2e_tls.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( AuthE2eTls PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 )
   endif()
 endif()
 

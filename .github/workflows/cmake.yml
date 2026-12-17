@@ -353,6 +353,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: ctest --test-dir build/test -R SessionCancel --output-on-failure
 
+      # Authentication end to end (uda-8xg.70): a real token verified over TLS, claims read by a plugin, with none of
+      # the plaintext overrides. Only configured on the ssl=ON job; --no-tests=error fails if it is not registered.
+      - name: Run authentication end-to-end test
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: ctest --test-dir build/test -R AuthE2eTls --output-on-failure --no-tests=error
+
       # plugin_test_legacytest checks that legacy (deprecated-API) plugins called by other plugins report their errors
       # and log to the server. UDA_TEST_SERVER_LOG_DIR is the server's log directory, read from the installed config.
       # NB: on Linux these cases do not distinguish fixed from reverted code (symbol interposition makes the legacy
