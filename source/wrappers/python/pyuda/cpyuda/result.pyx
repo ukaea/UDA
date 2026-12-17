@@ -19,17 +19,23 @@ cdef class Result:
 
     def __init__(self, Handle handle):
         cdef int handle_id = checked_handle_id(handle)
-        self._handle = handle
-        self._is_tree = 1 if uda.setIdamDataTree(handle_id) != 0 else 0
-        cdef uda.SIGNAL_DESC* signal_desc
-        cdef uda.DATA_SOURCE* source
-        self._meta = {}
+        cdef uda.SIGNAL_DESC* signal_desc = NULL
+        cdef uda.DATA_SOURCE* source = NULL
+        cdef bint get_meta = False
+        # All reads through the handle first (signal_desc and source point to separate allocations, not into
+        # the client's vector), then the Python objects.
+        cdef int is_tree = 1 if uda.setIdamDataTree(handle_id) != 0 else 0
         if handle_id >= 0 and uda.getIdamProperties(handle_id).get_meta:
+            get_meta = True
             signal_desc = uda.getIdamSignalDesc(handle_id)
+            source = uda.getIdamDataSource(handle_id)
+        self._handle = handle
+        self._is_tree = is_tree
+        self._meta = {}
+        if get_meta:
             self._meta["signal_name"] = signal_desc.signal_name
             self._meta["signal_alias"] = signal_desc.signal_alias
 
-            source = uda.getIdamDataSource(handle_id)
             self._meta["path"] = source.path
             self._meta["filename"] = source.filename
             self._meta["format"] = source.format
@@ -38,7 +44,10 @@ cdef class Result:
             self._meta["pass_date"] = source.pass_date
 
     def error_message(self):
-        return uda.getIdamErrorMsg(checked_handle_id(self._handle))
+        cdef char buffer[1024]
+        if not copy_inline_string(uda.getIdamErrorMsg(checked_handle_id(self._handle)), buffer):
+            return b""
+        return <bytes>buffer
 
     def error_code(self):
         return uda.getIdamErrorCode(checked_handle_id(self._handle))
@@ -100,23 +109,41 @@ cdef class Result:
         return self._data(DataType.ERRORS)
 
     def label(self):
+        cdef char buffer[1024]
         cdef int handle_id = checked_handle_id(self._handle)
-        return uda.getIdamDataLabel(handle_id).decode(errors='replace') if handle_id >= 0 else ""
+        if handle_id < 0 or not copy_inline_string(uda.getIdamDataLabel(handle_id), buffer):
+            return ""
+        return (<bytes>buffer).decode(errors='replace')
 
     def units(self):
+        cdef char buffer[1024]
         cdef int handle_id = checked_handle_id(self._handle)
-        return uda.getIdamDataUnits(handle_id).decode(errors='replace') if handle_id >= 0 else ""
+        if handle_id < 0 or not copy_inline_string(uda.getIdamDataUnits(handle_id), buffer):
+            return ""
+        return (<bytes>buffer).decode(errors='replace')
 
     def description(self):
+        cdef char buffer[1024]
         cdef int handle_id = checked_handle_id(self._handle)
-        return uda.getIdamDataDesc(handle_id).decode(errors='replace') if handle_id >= 0 else ""
+        if handle_id < 0 or not copy_inline_string(uda.getIdamDataDesc(handle_id), buffer):
+            return ""
+        return (<bytes>buffer).decode(errors='replace')
 
     def shape(self):
         cdef int handle_id = checked_handle_id(self._handle)
         cdef int rank = uda.getIdamRank(handle_id)
-        shape = numpy.zeros(rank, dtype=numpy.int32)
-        for i in range(rank):
-            shape[i] = uda.getIdamDimNum(handle_id, rank - 1 - i)
+        cdef int i
+        cdef int* sizes = <int*>malloc((rank if rank > 0 else 1) * sizeof(int))  # no Python allocation between reads
+        if sizes == NULL:
+            raise MemoryError()
+        try:
+            for i in range(rank):
+                sizes[i] = uda.getIdamDimNum(handle_id, rank - 1 - i)
+            shape = numpy.zeros(rank, dtype=numpy.int32)
+            for i in range(rank):
+                shape[i] = sizes[i]
+        finally:
+            free(sizes)
         return shape
 
     def dim(self, num, data_type):

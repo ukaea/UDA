@@ -4,6 +4,7 @@ Handle class, a thin wrapper around a handle integer that is refcounted.
 """
 cimport uda
 from libcpp.vector cimport vector
+from libc.string cimport strncpy
 
 
 # Deferred free. A cancellable request runs the C client without the GIL, holding the client's
@@ -73,4 +74,26 @@ cdef int checked_handle_id(Handle handle) except? -1:
     if handle is None:
         raise TypeError('expected a UDA handle')
     check_client_pid()
+    # Reads of client memory are refused, not made safe, while a nogil call may be reallocating it. Callers
+    # must read what they need into C locals straight after this check, before any Python allocation
+    # (which can run a GC finalizer or switch threads). The requesting thread's own results are built after
+    # _nogil_exit(), so they never see this. __dealloc__ does not come through here.
+    if _nogil_inflight > 0:
+        raise ClientException(
+            "a cancellable request is in flight on another thread: results cannot be read until it returns "
+            "(numpy arrays already obtained remain usable)")
     return handle._handle
+
+
+# Strings stored inline in a DATA_BLOCK (data_label, error_msg, ...) live inside the client's global vector, so
+# copy them to the stack before any Python allocation.
+cdef enum:
+    _INLINE_STRING = 1024  # STRING_LENGTH; callers declare char buffer[1024]
+
+
+cdef bint copy_inline_string(const char* source, char* buffer) noexcept:
+    if source == NULL:
+        return False
+    strncpy(buffer, source, _INLINE_STRING - 1)
+    buffer[_INLINE_STRING - 1] = 0
+    return True
