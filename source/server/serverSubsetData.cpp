@@ -69,9 +69,9 @@ static int subset_count(int start, int end, int stride)
 }
 
 // Narrow a parsed (long) index or stride to int, saturating instead of wrapping.
-static int saturate_to_int(long value, int lo = std::numeric_limits<int>::min(), int hi = std::numeric_limits<int>::max())
+static int saturate_to_int(long value)
 {
-    return (int)std::min<long>(std::max<long>(value, lo), hi);
+    return (int)std::min<long>(std::max<long>(value, std::numeric_limits<int>::min()), std::numeric_limits<int>::max());
 }
 
 int apply_sub_setting(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank, int dim_id,
@@ -472,10 +472,10 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             if (raw_stride == 0) {
                 UDA_DIAG_THROW_ERROR(diag, 999, "stride must not be zero");
             }
-            // A stride at least as long as the dimension selects a single element, whatever its size, so
-            // limit it to the dimension length: the arithmetic below then cannot overflow.
-            const int max_stride = dim->dim_n > 0 ? dim->dim_n : 1;
-            stride = saturate_to_int(raw_stride, -max_stride, max_stride);
+            // No limit is needed on the stride: the element count and the loop indices are computed in long long (see
+            // subset_count and apply_sub_setting_for_type), so no int start, end or stride can overflow, and a stride
+            // longer than the range simply visits one element.
+            stride = saturate_to_int(raw_stride);
             if (end > dim->dim_n) {
                 end = dim->dim_n;
             }
