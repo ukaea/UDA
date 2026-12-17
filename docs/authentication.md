@@ -229,7 +229,9 @@ issuer's public key.
 Legacy aliases, still accepted: `UDA_SERVER_KEYCLOAK_REALM` for
 `UDA_SERVER_OIDC_ISSUER`, and `UDA_SERVER_KEYCLOAK_CLIENT_ID` for
 `UDA_SERVER_OIDC_CLIENT_ID`. When configured this way the server applies the legacy
-policy of requiring `azp` to equal the client id.
+policy of requiring `azp` to equal the client id. Setting `required_claims` (with at least
+one rule) replaces that check: the legacy `azp == client_id` test is applied only when no
+claim rule is configured, so add an `azp:equals:<client id>` rule if you still want it.
 
 ### A claim policy is required
 
@@ -326,7 +328,9 @@ alone.
 ### Claim policy syntax
 
 `UDA_SERVER_OIDC_REQUIRED_CLAIMS` is a semicolon-separated list of rules, each
-`<path>:<op>` or `<path>:<op>:<value>`:
+`<path>:<op>` or `<path>:<op>:<value>`. `exists` takes no value: a rule such as
+`groups:exists:admin` is refused as malformed (use `groups:contains:admin`). Every other op
+requires one.
 
 | Op | Meaning |
 | --- | --- |
