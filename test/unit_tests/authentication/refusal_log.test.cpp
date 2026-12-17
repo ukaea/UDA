@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <authentication/auth_log.h>
 #include <authentication/refusal_log.h>
 
 #include <nlohmann/json.hpp>
@@ -268,39 +269,12 @@ TEST_CASE("oidc_sub is written in plain text when set and omitted when not", "[r
     CHECK(j["oidc_sub"] == "alice \"the\" admin"); // JSON escaping keeps it one line
 }
 
-TEST_CASE("the log descriptor is not inherited across exec", "[refusal_log]")
+namespace {
+
+// Every open descriptor that refers to `path`, checked for close-on-exec. Returns how many
+// descriptors refer to it; any without FD_CLOEXEC fails the calling test.
+int count_descriptors_for(const std::string& path)
 {
-    // The server forks and execs helpers; an audit log fd that leaked into them would let
-    // them write to it, and would keep it open after the server closes it.
-    const std::string dir  = "./";
-    const std::string path = dir + "refused_requests.log";
-    std::remove(path.c_str());
-
-    SECTION("created by the first open") {
-        open_refusal_log(dir.c_str());
-    }
-    SECTION("created by the retry after the directory is made") {
-        const std::string sub = "./refusal_cloexec_dir/";
-        std::remove((sub + "refused_requests.log").c_str());
-        rmdir(sub.c_str());
-        open_refusal_log(sub.c_str());
-        struct stat st {};
-        REQUIRE(stat((sub + "refused_requests.log").c_str(), &st) == 0);
-        int found = 0;
-        for (int fd = 3; fd < 1024; ++fd) {
-            struct stat fst {};
-            if (fstat(fd, &fst) == 0 && fst.st_ino == st.st_ino && fst.st_dev == st.st_dev) {
-                ++found;
-                CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
-            }
-        }
-        close_refusal_log();
-        std::remove((sub + "refused_requests.log").c_str());
-        rmdir(sub.c_str());
-        REQUIRE(found == 1);
-        return;
-    }
-
     struct stat st {};
     REQUIRE(stat(path.c_str(), &st) == 0);
     int found = 0;
@@ -311,7 +285,45 @@ TEST_CASE("the log descriptor is not inherited across exec", "[refusal_log]")
             CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
         }
     }
-    close_refusal_log();
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("the log descriptor is not inherited across exec", "[refusal_log]")
+{
+    // The server forks and execs helpers; an audit log fd that leaked into them would let
+    // them write to it, and would keep it open after the server closes it.
+    SECTION("created by the first open") {
+        const std::string path = "./refused_requests.log";
+        std::remove(path.c_str());
+        open_refusal_log("./");
+        const int found = count_descriptors_for(path);
+        close_refusal_log();
+        std::remove(path.c_str());
+        REQUIRE(found == 1);
+    }
+    SECTION("created by the retry after the directory is made") {
+        const std::string dir  = "./refusal_cloexec_dir/";
+        const std::string path = dir + "refused_requests.log";
+        std::remove(path.c_str());
+        rmdir(dir.c_str());
+        open_refusal_log(dir.c_str());
+        const int found = count_descriptors_for(path);
+        close_refusal_log();
+        std::remove(path.c_str());
+        rmdir(dir.c_str());
+        REQUIRE(found == 1);
+    }
+}
+
+TEST_CASE("the auth.log descriptor is not inherited across exec", "[auth_log]")
+{
+    const std::string path = "./auth.log";
+    std::remove(path.c_str());
+    openAuthLog("./", "w");
+    const int found = count_descriptors_for(path);
+    closeAuthLog();
     std::remove(path.c_str());
     REQUIRE(found == 1);
 }

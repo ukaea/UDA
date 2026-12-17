@@ -5,6 +5,8 @@
 // macros so call-sites still compile without #ifdef guards.
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
 
+#include <fcntl.h>
+
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +26,10 @@ void openAuthLog(const char* logdir, const char* logmode)
     }
     std::string path = std::string(logdir) + "auth.log";
     g_auth_log = fopen(path.c_str(), (logmode != nullptr && logmode[0] != '\0') ? logmode : "w");
+    if (g_auth_log != nullptr) {
+        // Not inherited by anything the server execs.
+        (void)fcntl(fileno(g_auth_log), F_SETFD, FD_CLOEXEC);
+    }
 }
 
 void closeAuthLog()
