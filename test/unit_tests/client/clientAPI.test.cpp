@@ -3,6 +3,10 @@
 // No server is needed: the call fails to connect, and must say so rather than crash.
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+
+#include <clientserver/udaErrors.h>
+
 #include <client/accAPI.h>
 #include <client/clientAPI.h>
 
@@ -30,4 +34,53 @@ TEST_CASE("idamClientFileAPI reports a refused connection as an error", "[client
     point_at_refused_port();
     CHECK(idamClientFileAPI("/some/file.nc", "HELP::help()", "") < 0);
     CHECK(idamClientFileAPI("/some/file.nc", "HELP::help()", "netcdf") < 0);
+}
+
+// The source string is held in a STRING_LENGTH + 1 buffer and the request builder accepts at most STRING_LENGTH - 1
+// characters. A longer file name is an argument error (not truncated, not copied past the buffer): the call fails before
+// any connection is attempted, so it reports SOURCE_ARG_TOO_LONG rather than a connection error.
+TEST_CASE("idamClientAPI rejects an over-long file name", "[client][clientapi]")
+{
+    point_at_refused_port();
+    CHECK(idamClientAPI(std::string(1024, 'a').c_str(), "HELP::help()", -1, 0) == -SOURCE_ARG_TOO_LONG);
+    CHECK(idamClientAPI(std::string(5000, 'a').c_str(), "HELP::help()", -1, 0) == -SOURCE_ARG_TOO_LONG);
+}
+
+TEST_CASE("idamClientAPI accepts the longest file name", "[client][clientapi]")
+{
+    point_at_refused_port();
+    int rc = idamClientAPI(std::string(1023, 'a').c_str(), "HELP::help()", -1, 0);
+    CHECK(rc < 0);
+    CHECK(rc != -SOURCE_ARG_TOO_LONG); // got as far as connecting
+}
+
+TEST_CASE("idamClientFileAPI rejects an over-long file name", "[client][clientapi]")
+{
+    point_at_refused_port();
+    CHECK(idamClientFileAPI(std::string(1024, 'a').c_str(), "HELP::help()", "") == -SOURCE_ARG_TOO_LONG);
+    CHECK(idamClientFileAPI(std::string(5000, 'a').c_str(), "HELP::help()", "") == -SOURCE_ARG_TOO_LONG);
+    // format and file together are over the limit: no silent truncation of the path
+    CHECK(idamClientFileAPI(std::string(1020, 'a').c_str(), "HELP::help()", "netcdf") == -SOURCE_ARG_TOO_LONG);
+    CHECK(idamClientFileAPI(std::string(1000, 'a').c_str(), "HELP::help()", std::string(2000, 'f').c_str()) ==
+          -SOURCE_ARG_TOO_LONG);
+}
+
+TEST_CASE("idamClientFileAPI accepts the longest file name", "[client][clientapi]")
+{
+    point_at_refused_port();
+    int rc = idamClientFileAPI(std::string(1023, 'a').c_str(), "HELP::help()", "");
+    CHECK(rc < 0);
+    CHECK(rc != -SOURCE_ARG_TOO_LONG);
+    // "netcdf::" is 8 characters
+    rc = idamClientFileAPI(std::string(1015, 'a').c_str(), "HELP::help()", "netcdf");
+    CHECK(rc < 0);
+    CHECK(rc != -SOURCE_ARG_TOO_LONG);
+}
+
+TEST_CASE("idamClientAPI and idamClientFileAPI reject an over-long signal", "[client][clientapi]")
+{
+    point_at_refused_port();
+    // makeClientRequestBlock() reports this as its own error code; it is the request builder's length check that matters
+    CHECK(idamClientAPI("", std::string(5000, 's').c_str(), -1, 12345) < 0);
+    CHECK(idamClientFileAPI("/some/file.nc", std::string(5000, 's').c_str(), "") < 0);
 }
