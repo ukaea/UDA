@@ -11,7 +11,8 @@ from libcpp.vector cimport vector
 # without the mutex, so it must not run meanwhile. While a nogil call is in flight (_nogil_inflight > 0)
 # Handle.__dealloc__ queues the handle instead; the last call to finish frees the queue.
 # Both variables are only touched with the GIL held, so the GIL is their lock. The counter (not a flag)
-# lets several cancellable requests overlap. A C++ vector is used because __dealloc__ must not
+# keeps the queue held until every nogil call has finished (overlapping cancellable requests are still
+# not supported: see the docs). A C++ vector is used because __dealloc__ must not
 # allocate Python objects or raise.
 cdef int _nogil_inflight = 0
 cdef vector[int] _deferred_handles

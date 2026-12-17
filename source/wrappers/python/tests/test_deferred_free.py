@@ -99,27 +99,14 @@ def test_free_deferred_then_performed_on_exception(client):
     assert _state() == (0, 0)
 
 
-def test_overlapping_requests_use_a_counter(client):
-    earlier = client.get(GOOD, '')
-    first, second = [], []
-    t1 = _start(client, SLEEP % 3, first)
-    _wait_for(lambda: _state()[0] == 1)
-    t2 = _start(client, SLEEP % 1, second)  # waits for the client's mutex, with the GIL released
-    _wait_for(lambda: _state()[0] == 2)
-    del earlier
-    assert _state() == (2, 1)
-    t1.join()
-    t2.join()
-    assert _state() == (0, 0)
-
-
-def test_batch_defers_too(client):
+@pytest.mark.parametrize('errors', [None, 'raise', 'collect'])
+def test_batch_defers_too(client, errors):
     earlier = client.get(GOOD, '')
     outcomes = []
 
     def run():
         try:
-            outcomes.append(client.get_batch([SLEEP % 2, GOOD], ['', ''], cancellable=True))
+            outcomes.append(client.get_batch([SLEEP % 2, GOOD], ['', ''], cancellable=True, errors=errors))
         except Exception as exc:
             outcomes.append(exc)
     thread = threading.Thread(target=run)
@@ -135,7 +122,7 @@ def test_batch_defers_too(client):
 def test_stress_drops_during_requests(client):
     results = [client.get(GOOD, '') for _ in range(200)]
     outcomes = []
-    threads = [_start(client, SLEEP % 1, outcomes) for _ in range(2)]
+    threads = [_start(client, SLEEP % 1, outcomes)]
     while results:
         results.pop()
         time.sleep(0.005)

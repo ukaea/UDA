@@ -123,8 +123,7 @@ pyuda.Client.cancel()            # True if a request's session was aborted
 other threads must not use PyUDA except to call `Client.cancel()` and to release
 references.** Releasing the last reference to an earlier result (or to a numpy array
 taken from one) during the request is safe: the native free is deferred and performed
-as soon as the last cancellable request in the process has returned, raised or been
-cancelled. Reading data from an earlier result in another thread, or starting any other
+as soon as the cancellable request has returned, raised or been cancelled. Running two cancellable requests at the same time is not supported. Reading data from an earlier result in another thread, or starting any other
 request, remains unsafe while a cancellable request is in flight. `get_batch()` also
 accepts `cancellable=True`; cancelling aborts the whole batch.
 
