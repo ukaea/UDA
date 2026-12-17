@@ -66,6 +66,9 @@ docker compose down
 
 `run_matrix.sh --list` shows the scenario groups without running them.
 
+A skipped check is reported but does not fail a local run. `UDA_E2E_REQUIRE_ALL=1` (set by CI) makes any skip fail the
+run, with the skipped checks listed, so a missing token checker, authorisation service or server cannot pass as green.
+
 The claim-policy scenarios need `uda_token_check`, which is built as part of any
 `-DENABLE_OIDC_AUTH=ON` build. The script finds it automatically in the usual build
 directories, or set `UDA_TOKEN_CHECK` to its path. Without it the token-shape checks

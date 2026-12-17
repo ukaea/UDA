@@ -5,7 +5,7 @@
 # Source it, do not execute it:  source ./server_env.sh /path/to/install
 #
 # UDA_E2E_MODE selects the authentication posture:
-#   none   plain TCP, no OIDC       (baseline: proves the transport works)
+#   none   no OIDC, still server-only TLS (the TLS mode is exported for every mode; there is no plain-TCP mode)
 #   oidc   OIDC with a claim policy (the real subject of the tests)
 #   multi  OIDC with several identity providers, read from the TOML file named by
 #          UDA_E2E_AUTH_CONFIG (becomes UDA_SERVER_AUTH_CONFIG)

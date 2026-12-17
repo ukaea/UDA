@@ -8,7 +8,10 @@
 #   ./run_matrix.sh              run everything available
 #   ./run_matrix.sh --list       show the scenarios without running them
 #
-# Exit status: 0 all passed, 1 one or more failed, 2 the rig is not up.
+# Exit status: 0 all passed, 1 one or more failed (or, with UDA_E2E_REQUIRE_ALL=1, any check skipped), 2 the rig is not up.
+#
+# A skipped check is not a pass. By default (local use) skips are reported and do not fail the run. CI sets
+# UDA_E2E_REQUIRE_ALL=1: any skip then fails the run and the skipped checks are listed.
 
 set -uo pipefail
 
@@ -31,11 +34,11 @@ export KEYCLOAK_URL AUTHZ_URL
 export KEYCLOAK_ISSUER=${KEYCLOAK_ISSUER:-$ISSUER}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-pass=0; fail=0; skip=0
+pass=0; fail=0; skip=0; skipped=()
 
 ok()    { printf '  \033[32mPASS\033[0m %s\n' "$1"; pass=$((pass+1)); }
 no()    { printf '  \033[31mFAIL\033[0m %s\n'   "$1"; shift; [ $# -gt 0 ] && printf '       %s\n' "$*"; fail=$((fail+1)); }
-skipit(){ printf '  \033[33mSKIP\033[0m %s\n' "$1"; skip=$((skip+1)); }
+skipit(){ printf '  \033[33mSKIP\033[0m %s\n' "$1"; skip=$((skip+1)); skipped+=("$1"); }
 group() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # Decode a JWT payload without verifying it — for asserting on token shape only.
@@ -267,6 +270,11 @@ fi
 
 # ---------------------------------------------------------------------------
 group "Authorisation service (TESTPLUGIN::authorise backend)"
+
+# A container that has started is not yet serving: under REQUIRE_ALL give the authorisation service time to answer.
+if [ "${UDA_E2E_REQUIRE_ALL:-0}" = 1 ]; then
+    for _ in $(seq 1 30); do curl -fsS --max-time 2 "${AUTHZ_URL}/health" >/dev/null 2>&1 && break; sleep 1; done
+fi
 
 if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
     authzen() {
@@ -697,4 +705,9 @@ fi
 
 # ---------------------------------------------------------------------------
 printf '\n\033[1mResult\033[0m  %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+if [ "${UDA_E2E_REQUIRE_ALL:-0}" = 1 ] && [ "$skip" -gt 0 ]; then
+    printf '\033[31mUDA_E2E_REQUIRE_ALL=1: %d check(s) skipped, which fails the run:\033[0m\n' "$skip"
+    printf '  - %s\n' "${skipped[@]}"
+    exit 1
+fi
 [ "$fail" -eq 0 ]

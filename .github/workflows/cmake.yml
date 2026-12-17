@@ -467,6 +467,8 @@ jobs:
           # in build/, which a second (unprivileged) install cannot overwrite.
           sudo rm -f build/install_manifest.txt
           cmake --install build --prefix "$GITHUB_WORKSPACE/e2e-install"
+          # A skipped check must not pass: REQUIRE_ALL makes run_matrix.sh exit non-zero and list what was skipped.
+          UDA_E2E_REQUIRE_ALL=1 \
           UDA_INSTALL="$GITHUB_WORKSPACE/e2e-install" \
           UDA_TOKEN_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_token_check" \
           UDA_CONNECT_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_connect_check" \
