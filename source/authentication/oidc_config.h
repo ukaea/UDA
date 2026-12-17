@@ -110,8 +110,14 @@ struct OidcConfig {
     {
         return (verify_audience && !audience.empty())
             || (legacy_keycloak_config && !client_id.empty())
-            || !required_claims.empty();
+            || has_required_claims();
     }
+
+    // True when required_claims holds at least one rule once parsed. The raw string is not
+    // the test: ";" or " " is non-empty but parses to no rules, and so checks nothing; it is
+    // treated as unset, as "" is. A value that does not parse counts as present, so that
+    // validate() reports it instead of the provider being quietly treated as having none.
+    bool has_required_claims() const;
 };
 
 // The identity providers this server trusts.

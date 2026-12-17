@@ -238,6 +238,9 @@ The server refuses to start authenticating unless at least one of `UDA_SERVER_OI
 one, any valid token from the issuer would be accepted — including tokens issued for a
 completely different application.
 
+A `required_claims` value that contains no rules, such as `;` or only whitespace, counts as
+not set: it is not a claim policy, and it does not turn off the legacy client-id check.
+
 To accept any valid token deliberately, set `UDA_SERVER_OIDC_POLICY=none` (or
 `policy = "none"` for a provider in the config file). The server logs a warning on every
 connection when this is in effect. It is not suitable for production.

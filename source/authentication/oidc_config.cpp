@@ -230,6 +230,15 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
 
 } // anonymous namespace
 
+bool OidcConfig::has_required_claims() const
+{
+    try {
+        return !ClaimPolicy::parse(required_claims).empty();
+    } catch (const std::exception&) {
+        return true;
+    }
+}
+
 void OidcConfig::validate(const std::string& where) const
 {
     if (issuer.empty() && jwks_uri.empty()) {

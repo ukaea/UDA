@@ -3,6 +3,7 @@
 
 #include "auth_test_helpers.h"
 
+#include <catch2/generators/catch_generators.hpp>
 #include <cstdio>
 #include <fstream>
 #include <unistd.h>
@@ -232,6 +233,40 @@ required_claims = ["groups:containz:/uda"]
 issuer = "https://idp.example.com"
 required_claims = ["groups:contains:/uda;scope:exists", "azp:exists"]
 )"), "one rule per array element"));
+}
+
+TEST_CASE("a required_claims value with no rules is not a claim policy", "[auth_config][claim_policy]")
+{
+    // ";" and whitespace parse to zero rules, so they must be treated as unset: refused
+    // unless the policy is explicitly none, exactly as an empty string is.
+    const std::string value = GENERATE(as<std::string>{}, ";", " ", " ; ", ";;", "\t");
+    CAPTURE(value);
+
+    SECTION("TOML string") {
+        const std::string toml = "[[oidc.provider]]\nissuer = \"https://idp.example.com\"\n"
+                                 "required_claims = \"" + value + "\"\n";
+        CHECK(contains(config_error_for(toml), "no claim policy"));
+    }
+    SECTION("TOML string with policy none is still accepted") {
+        const std::string toml = "[[oidc.provider]]\nissuer = \"https://idp.example.com\"\n"
+                                 "policy = \"none\"\nrequired_claims = \"" + value + "\"\n";
+        const AuthConfig cfg = AuthConfig::from_toml(toml, "test");
+        REQUIRE(cfg.providers.size() == 1);
+        CHECK(cfg.providers[0].policy_none);
+    }
+    SECTION("environment") {
+        EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_AUDIENCE",
+                         "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY"};
+        EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", "https://idp.example.com");
+        EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", value.c_str());
+        try {
+            (void)AuthConfig::load();
+            FAIL("expected a rule-less required_claims to be refused");
+        } catch (const AuthError& e) {
+            CHECK(e.code == AuthErrorCode::ConfigInvalid);
+            CHECK(contains(e.what(), "no claim policy"));
+        }
+    }
 }
 
 TEST_CASE("providers must be distinguishable by issuer", "[auth_config]")
