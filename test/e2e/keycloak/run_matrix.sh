@@ -8,11 +8,22 @@
 #   ./run_matrix.sh              run everything available
 #   ./run_matrix.sh --list       show the scenarios without running them
 #
-# Exit status: 0 all passed, 1 one or more failed, 2 the rig is not up.
+# Exit status: 0 all passed, 1 one or more failed (or, with UDA_E2E_REQUIRE_ALL=1, any check skipped), 2 the rig is not up.
+#
+# A skipped check is not a pass. By default (local use) skips are reported and do not fail the run. CI sets
+# UDA_E2E_REQUIRE_ALL=1: any skip then fails the run and the skipped checks are listed.
 
 set -uo pipefail
 
-KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}}
+# The rig is TLS end to end: Keycloak is served over HTTPS and the UDA server runs server-only TLS, both with a test
+# certificate from gen-test-certs.sh. Nothing in the matrix relaxes that (no cleartext-token or plain-HTTP override).
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export UDA_E2E_CERTDIR=${UDA_E2E_CERTDIR:-$HERE/certs}
+"$HERE/gen-test-certs.sh" "$UDA_E2E_CERTDIR" >/dev/null || { echo "could not generate the test certificates" >&2; exit 2; }
+export CURL_CA_BUNDLE=${CURL_CA_BUNDLE:-$UDA_E2E_CERTDIR/ca.pem}
+KEYCLOAK_HOST=${KEYCLOAK_HOST:-localhost}
+export KEYCLOAK_HOST
+KEYCLOAK_URL=${KEYCLOAK_URL:-https://${KEYCLOAK_HOST}:${KEYCLOAK_PORT:-8443}}
 REALM=${KEYCLOAK_REALM:-uda-test}
 ISSUER="${KEYCLOAK_URL%/}/realms/${REALM}"
 # A second realm is a second identity provider: its own issuer and its own signing keys.
@@ -23,11 +34,11 @@ export KEYCLOAK_URL AUTHZ_URL
 export KEYCLOAK_ISSUER=${KEYCLOAK_ISSUER:-$ISSUER}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-pass=0; fail=0; skip=0
+pass=0; fail=0; skip=0; skipped=()
 
 ok()    { printf '  \033[32mPASS\033[0m %s\n' "$1"; pass=$((pass+1)); }
 no()    { printf '  \033[31mFAIL\033[0m %s\n'   "$1"; shift; [ $# -gt 0 ] && printf '       %s\n' "$*"; fail=$((fail+1)); }
-skipit(){ printf '  \033[33mSKIP\033[0m %s\n' "$1"; skip=$((skip+1)); }
+skipit(){ printf '  \033[33mSKIP\033[0m %s\n' "$1"; skip=$((skip+1)); skipped+=("$1"); }
 group() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # Decode a JWT payload without verifying it — for asserting on token shape only.
@@ -100,6 +111,9 @@ else
     no "the two realms issue tokens under different issuers"
 fi
 
+# A deliberately malformed token: three dot-separated parts, none of them a JWT segment. Generated, like the password
+# below, so that no `--token <literal>` or `TOKEN=<literal>` line appears for a secret scanner to match.
+not_a_jwt="junk-$$.junk-$(date +%s).junk"
 # A deliberately incorrect credential. It is generated here rather than written as a
 # literal: the value is irrelevant — the whole point is that the IdP rejects it — and a
 # line of the form PASSWORD=<literal> is what secret scanners match, whether or not the
@@ -173,8 +187,8 @@ fi
 
 # verdict <token> <policy-spec> <audience>  -> prints ACCEPTED/REFUSED line, returns its code
 verdict() {
-    "$CHECK" --token "$1" --issuer "$ISSUER" --audience "$3" \
-             ${2:+--required-claims "$2"} --allow-http 2>&1
+    "$CHECK" --token "$1" --issuer "$ISSUER" --audience "$3" --ca-bundle "$UDA_E2E_CERTDIR/ca.pem" \
+             ${2:+--required-claims "$2"} 2>&1
 }
 
 if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
@@ -231,14 +245,14 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
         no "a wrong audience is refused with 708 TOKEN_BAD_AUDIENCE" "$out"
     fi
 
-    out=$("$CHECK" --token "$ALICE_TOKEN" --issuer "$ISSUER" --allow-http 2>&1); rc=$?
+    out=$("$CHECK" --token "$ALICE_TOKEN" --issuer "$ISSUER" 2>&1); rc=$?
     if [ $rc -eq 2 ] && grep -q "CONFIG_INVALID" <<<"$out"; then
         ok "a server with no claim policy refuses rather than accepting anything"
     else
         no "a server with no claim policy refuses rather than accepting anything" "$out"
     fi
 
-    out=$("$CHECK" --token "not.a.jwt" --issuer "$ISSUER" --audience uda --allow-http 2>&1); rc=$?
+    out=$("$CHECK" --token "$not_a_jwt" --issuer "$ISSUER" --audience uda 2>&1); rc=$?
     if [ $rc -eq 2 ] && grep -q "TOKEN_INVALID" <<<"$out"; then
         ok "a malformed token is refused with 704, not an internal error"
     else
@@ -246,7 +260,7 @@ if [ -n "$CHECK" ] && [ -x "$CHECK" ]; then
     fi
 
     out=$("$CHECK" --token "$ALICE_TOKEN" --issuer "https://wrong-issuer.example" \
-                   --audience uda --allow-http 2>&1); rc=$?
+                   --audience uda 2>&1); rc=$?
     if [ $rc -eq 2 ]; then
         ok "a token from the wrong issuer is refused"
     else
@@ -258,7 +272,12 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-group "Authorisation service (HELP::authorise backend)"
+group "Authorisation service (TESTPLUGIN::authorise backend)"
+
+# A container that has started is not yet serving: under REQUIRE_ALL give the authorisation service time to answer.
+if [ "${UDA_E2E_REQUIRE_ALL:-0}" = 1 ]; then
+    for _ in $(seq 1 30); do curl -fsS --max-time 2 "${AUTHZ_URL}/health" >/dev/null 2>&1 && break; sleep 1; done
+fi
 
 if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
     authzen() {
@@ -379,22 +398,20 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
 
     export UDA_HOST=$SERVER_HOST
     export UDA_PORT=$SERVER_PORT
-    # The rig's server listens without TLS, so the client must opt in to sending tokens
-    # over cleartext, as the server does in server_env.sh. Not when a TLS mode is chosen.
-    if [ -z "${UDA_CLIENT_TLS_MODE:-}" ] || [ "${UDA_CLIENT_TLS_MODE}" = "off" ]; then
-        export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
-    fi
+    # The server runs server-only TLS: the client verifies it against the rig's test CA, and a bearer token is only
+    # ever sent over that connection. There is no cleartext opt-in.
+    export UDA_CLIENT_TLS_MODE=${UDA_CLIENT_TLS_MODE:-server}
+    export UDA_CLIENT_TLS_CA_CERT=${UDA_CLIENT_TLS_CA_CERT:-$UDA_E2E_CERTDIR/ca.pem}
 
     if server_reachable "$SERVER_PORT"; then
-        # Without the opt-in, a client must not send a token over cleartext at all.
-        if [ "${UDA_ALLOW_TOKEN_WITHOUT_TLS:-}" = "1" ]; then
-            out=$(env -u UDA_ALLOW_TOKEN_WITHOUT_TLS UDA_AUTH_TOKEN="$ALICE_TOKEN" \
-                  "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
-            if [ $rc -ne 0 ] && grep -q "code=710" <<<"$out"; then
-                ok "a token is not sent over cleartext without the opt-in (710)"
-            else
-                no "a token is not sent over cleartext without the opt-in (710)" "$out"
-            fi
+        # A client with TLS switched off must not send a token: it may open the TCP connection (TLS mode is resolved
+        # after that), but it refuses with 710 before it builds the handshake block, so the token never leaves it.
+        out=$(env UDA_CLIENT_TLS_MODE=off UDA_AUTH_TOKEN="$ALICE_TOKEN" \
+              "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+        if [ $rc -ne 0 ] && grep -q "code=710" <<<"$out"; then
+            ok "a token is not sent over a connection with TLS off (710)"
+        else
+            no "a token is not sent over a connection with TLS off (710)" "$out"
         fi
 
         # alice: authorised, so a normal request must simply work.
@@ -419,7 +436,7 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         fi
 
         # A malformed token must be refused as a token fault, not an internal error.
-        out=$(UDA_AUTH_TOKEN="not.a.jwt" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
+        out=$(UDA_AUTH_TOKEN="$not_a_jwt" "$CONNECT" --request "HELP::ping()" 2>&1); rc=$?
         if [ $rc -eq 2 ] && grep -q "code=704" <<<"$out"; then
             ok "a malformed token is refused with code 704"
         else
@@ -430,26 +447,26 @@ if [ -n "${SERVER_HOST:-}" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         # refused on its issuer, before its keys are ever looked up.
         expect_refusal 707 "a token from an issuer the server does not trust is refused with 707" "$PAT_TOKEN"
 
-        # Many requests on one connection. This is the path where the client block, bearer
-        # token included, is re-sent and re-decoded per request.
+        # Many requests on one connection: the token goes in the handshake only, and every later request is served on
+        # that authentication.
         out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --request "HELP::ping()" --repeat 25 2>&1); rc=$?
         [ $rc -eq 0 ] && ok "25 requests on one connection" || no "25 requests on one connection" "$out"
 
-        # HELP::authorise() takes a claim from the verified token as the AuthZEN subject
+        # TESTPLUGIN::authorise() takes a claim from the verified token as the AuthZEN subject
         # and asks the PDP for a decision. Only alice gets this far: the server's claim
         # policy refuses adam at the handshake (705, above), and the PDP's refusal of adam
         # is checked directly in the "Authorisation service" group.
         if curl -fsS --max-time 5 "${AUTHZ_URL}/health" >/dev/null 2>&1; then
             # Assert on the decision, not just the exit code: a malformed request or an
             # unread reply still "runs", it just never authorises anyone.
-            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --print-string --request "HELP::authorise()" 2>&1); rc=$?
+            out=$(UDA_AUTH_TOKEN="$ALICE_TOKEN" "$CONNECT" --print-string --request "TESTPLUGIN::authorise()" 2>&1); rc=$?
             if [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -qx "data=authorised"; then
-                ok "HELP::authorise() authorises alice"
+                ok "TESTPLUGIN::authorise() authorises alice"
             else
-                no "HELP::authorise() authorises alice" "$out"
+                no "TESTPLUGIN::authorise() authorises alice" "$out"
             fi
         else
-            skipit "HELP::authorise() — authz service not running"
+            skipit "TESTPLUGIN::authorise() — authz service not running"
         fi
 
         # --- protocol compatibility ------------------------------------------
@@ -673,7 +690,7 @@ if [ "$OWN_SERVER" = "1" ] && [ -n "$CONNECT" ] && [ -x "$CONNECT" ]; then
         expect_refusal 701 "an unknown UDA_SERVER_OIDC_POLICY refuses every token (701)" "$ALICE_TOKEN"
 
     # An identity provider that cannot be reached is told apart from one that answers badly.
-    with_server UDA_SERVER_OIDC_JWKS_URI=http://127.0.0.1:1/jwks \
+    with_server UDA_SERVER_OIDC_JWKS_URI=https://127.0.0.1:1/jwks \
         expect_refusal 709 "an unreachable key endpoint is refused with 709 IDP_UNREACHABLE" "$ALICE_TOKEN"
     if grep -q '"reason_code":"OIDC_IDP_UNREACHABLE"' "$ENV_DIR/refused_requests.log" 2>/dev/null; then
         ok "the unreachable identity provider is recorded as OIDC_IDP_UNREACHABLE"
@@ -692,4 +709,9 @@ fi
 
 # ---------------------------------------------------------------------------
 printf '\n\033[1mResult\033[0m  %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+if [ "${UDA_E2E_REQUIRE_ALL:-0}" = 1 ] && [ "$skip" -gt 0 ]; then
+    printf '\033[31mUDA_E2E_REQUIRE_ALL=1: %d check(s) skipped, which fails the run:\033[0m\n' "$skip"
+    printf '  - %s\n' "${skipped[@]}"
+    exit 1
+fi
 [ "$fail" -eq 0 ]

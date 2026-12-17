@@ -46,7 +46,10 @@ typedef struct AuthPayload AUTH_PAYLOAD;
 // not read the version 2 fields of a version 1 interface, but the plugin support library may: it reads the host's log
 // sink from any interface, only to log why a plugin that a plugin called could not be loaded. So an interface that a
 // plugin builds itself and passes to callPlugin or udaDispatchPlugin must be a copy of the one it was given, or
-// zero-initialised.
+// zero-initialised. The warning that a version 1 plugin uses the version 2 logging or claims API is stricter: the
+// support library reads the version 2 fields of a version 1 interface for it only for the interface the host is
+// passing to the plugin (udaInvokePlugin, or the child given to udaDispatchPlugin, which must be a copy or
+// zero-initialised), never one a plugin built, whose version 2 fields may not exist.
 #define UDA_PLUGIN_INTERFACE_VERSION 2
 
 // The plugin ABI version: the layout of the structures a plugin shares with the server (CLIENT_BLOCK, DATA_BLOCK,

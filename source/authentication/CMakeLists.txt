@@ -11,7 +11,6 @@ if( NOT ENABLE_TLS AND NOT ENABLE_OIDC_AUTH )
     target_include_directories( authentication-server-objects PRIVATE ${CMAKE_SOURCE_DIR}/source )
     target_link_libraries( authentication-server-objects PRIVATE nlohmann_json::nlohmann_json )
   endif()
-  install( FILES claims.h DESTINATION ${UDA_INSTALL_INCLUDEDIR}/authentication COMPONENT development )
   return()
 endif()
 
@@ -90,9 +89,5 @@ if( NOT CLIENT_ONLY )
   endif()
 endif()
 
-# Only claims.h is public: the installed serverGetData.h includes it. The other authentication headers are
-# internal to the server and the client, and are not installed.
-install( FILES claims.h
-  DESTINATION ${UDA_INSTALL_INCLUDEDIR}/authentication
-  COMPONENT development
-)
+# No authentication header is installed: they are internal to the server and the client, and claims.h includes nlohmann/json.
+# The verified claims reach a plugin through the opaque AUTH_PAYLOAD of plugins/pluginStructs.h and the authPayload* helpers.

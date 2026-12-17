@@ -4,6 +4,7 @@
 #include "http_client.h"
 #include "auth_log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <nlohmann/json.hpp>
 // nlohmann traits, not the jwt-cpp default picojson traits: UDA already parses
 // every JSON document with nlohmann, and this defines JWT_DISABLE_PICOJSON so the
@@ -28,8 +30,12 @@ using json = nlohmann::json;
 std::string fetch_jwks_cached(const std::string& uri,
                               const HttpFetcher& fetcher,
                               JwksCache& cache,
-                              bool force_refresh = false)
+                              bool force_refresh = false,
+                              bool* from_cache = nullptr)
 {
+    if (from_cache != nullptr) {
+        *from_cache = false;
+    }
 
     if (!force_refresh) {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -38,6 +44,9 @@ std::string fetch_jwks_cached(const std::string& uri,
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - it->second.fetched_at).count();
             if (age < cache.ttl_seconds) {
+                if (from_cache != nullptr) {
+                    *from_cache = true;
+                }
                 return it->second.json_str;
             }
         }
@@ -97,6 +106,47 @@ jwt::decoded_jwt<jwt::traits::nlohmann_json> decode_token(const std::string& tok
     }
 }
 
+// Refuse, before anything is fetched, a token the server could never verify: no connection that has not
+// authenticated should be able to make the server contact the identity provider with one. The algorithm must be one of
+// the asymmetric algorithms the verifier supports (so "none" and the HMAC family are out), and a key id, if present,
+// must be a string.
+void require_verifiable_header(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded,
+                               const std::vector<std::string>& allowed_algs)
+{
+    static const char* const supported[] = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"};
+
+    std::string alg;
+    try {
+        alg = decoded.has_algorithm() ? decoded.get_algorithm() : std::string();
+    } catch (const std::exception&) {
+        throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'alg' is not a string");
+    }
+    // Supported, and one the provider allows. (If the provider allows none we support, the verifier reports that
+    // configuration fault, so it is not hidden here as a token fault.)
+    bool ok = false;
+    bool any_allowed_supported = false;
+    for (const char* name : supported) {
+        const bool allowed = std::find(allowed_algs.begin(), allowed_algs.end(), name) != allowed_algs.end();
+        any_allowed_supported = any_allowed_supported || allowed;
+        ok = ok || (alg == name && allowed);
+    }
+    if (!ok && !any_allowed_supported) {
+        ok = true; // let the verifier report the configuration
+    }
+    if (!ok) {
+        throw AuthError(AuthErrorCode::TokenInvalid,
+            "Token signing algorithm '" + describe_untrusted_issuer(alg) + "' is not supported");
+    }
+
+    if (decoded.has_key_id()) {
+        try {
+            (void)decoded.get_key_id();
+        } catch (const std::exception&) {
+            throw AuthError(AuthErrorCode::TokenInvalid, "Token header 'kid' is not a string");
+        }
+    }
+}
+
 // The token's iss, before its signature has been checked, or nullopt if it has none.
 // Only ever compared against configured issuers: never fetched from, never trusted.
 std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits::nlohmann_json>& decoded)
@@ -111,14 +161,39 @@ std::optional<std::string> unverified_issuer(const jwt::decoded_jwt<jwt::traits:
     }
 }
 
+// True when any string in the claims, a value or an object key at any depth, contains a NUL. C plugins read claim text
+// as C strings, so "admin\0x" would be "admin" to them and "admin\0x" to the claim matcher.
+bool contains_nul(const json& value)
+{
+    if (value.is_string()) {
+        return value.get_ref<const std::string&>().find('\0') != std::string::npos;
+    }
+    if (value.is_object()) {
+        for (const auto& [name, member] : value.items()) {
+            if (name.find('\0') != std::string::npos || contains_nul(member)) {
+                return true;
+            }
+        }
+    } else if (value.is_array()) {
+        for (const auto& element : value) {
+            if (contains_nul(element)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 // -------------------------------------------------------------------------
-// curl_http_fetch — the OIDC discovery/JWKS policy over the shared http_get
+// curl_http_fetcher — the OIDC discovery/JWKS policy over the shared http_get, with the provider's CA bundle
 
-std::string curl_http_fetch(const std::string& url)
+HttpFetcher curl_http_fetcher(const OidcConfig& cfg)
 {
-    return http_get(url); // defaults are the OIDC discovery/JWKS policy
+    HttpOptions options; // defaults are the OIDC discovery/JWKS policy
+    options.ca_bundle = cfg.ca_bundle;
+    return [options](const std::string& url) { return http_get(url, options); };
 }
 
 // -------------------------------------------------------------------------
@@ -270,8 +345,9 @@ public:
         }
 
         std::string jwks_json;
+        bool from_cache = false;
         try {
-            jwks_json = fetch_jwks_cached(jwks_uri_, fetcher_, cache_);
+            jwks_json = fetch_jwks_cached(jwks_uri_, fetcher_, cache_, false, &from_cache);
         } catch (const AuthError&) {
             throw;
         } catch (const std::exception& e) {
@@ -287,6 +363,12 @@ public:
             if (!has_kid) {
                 throw AuthError(AuthErrorCode::TokenInvalid,
                     "Token header has no 'kid'; cannot select a signing key from the issuer's JWKS");
+            }
+            // A key set fetched a moment ago cannot be out of date: re-fetching it would only let a token with a made-up
+            // key id cost the identity provider another request.
+            if (!from_cache) {
+                throw AuthError(AuthErrorCode::TokenInvalid,
+                    "Token key id '" + describe_untrusted_issuer(kid) + "' is not present in the issuer's JWKS");
             }
             // The key id is absent from the cached key set — the issuer has most likely
             // rotated its signing keys. Refresh once and retry.
@@ -315,7 +397,7 @@ public:
             throw;
         } catch (const jwt::error::claim_not_present_exception&) {
             throw AuthError(AuthErrorCode::TokenInvalid,
-                "Token key id '" + kid + "' is not present in the issuer's JWKS");
+                "Token key id '" + describe_untrusted_issuer(kid) + "' is not present in the issuer's JWKS");
         } catch (const std::exception& e) {
             throw AuthError(AuthErrorCode::JwksFetchFailed,
                 std::string("Issuer JWKS key material is unusable: ") + e.what());
@@ -534,6 +616,9 @@ static PayloadType authenticate_impl(const std::string& token,
         cfg.issuer.c_str(), cfg.client_id.c_str(), cfg.audience.c_str(),
         cfg.verify_issuer, cfg.verify_audience, cfg.clock_skew_seconds);
 
+    // Whatever else is configured, a token that is not a well-formed JWT with a supported algorithm costs no fetch
+    require_verifiable_header(decode_token(token), cfg.allowed_algs);
+
     // A token from another issuer is refused here, on its unverified iss, before discovery
     // or the key set is fetched: its key id means nothing to this issuer, and looking it up
     // would report the wrong fault. The issuer is checked again, against the verified
@@ -553,26 +638,30 @@ static PayloadType authenticate_impl(const std::string& token,
     const detail::TokenVerifier ctx(cfg, fetcher, cache);
     PayloadType payload = ctx.verify_token(token);
 
-    // Legacy Keycloak azp == client_id check when no explicit required_claims is set
+    if (contains_nul(payload)) {
+        throw AuthError(AuthErrorCode::TokenInvalid, "token claims contain a NUL character");
+    }
+
+    // Legacy Keycloak azp == client_id check when no required_claims rule is set
     const bool has_legacy_azp = cfg.legacy_keycloak_config && !cfg.client_id.empty();
-    if (has_legacy_azp && cfg.required_claims.empty()) {
+    if (has_legacy_azp && !cfg.has_required_claims()) {
         AUTH_LOG(UDA_LOG_DEBUG,
             "Auth: applying legacy claim policy: azp must equal client_id '%s'\n",
             cfg.client_id.c_str());
         const auto it = payload.find("azp");
         if (it == payload.end() || !it->is_string() || it->get_ref<const std::string&>() != cfg.client_id) {
             throw AuthError(AuthErrorCode::ClaimPolicyFailed,
-                "Token claim 'azp' does not match configured client_id (legacy policy)");
+                "Token claim 'azp' does not match configured client_id (legacy policy)", verified_sub(payload));
         }
     }
 
-    if (!cfg.required_claims.empty()) {
+    if (cfg.has_required_claims()) {
         const ClaimPolicy policy = ClaimPolicy::parse(cfg.required_claims); // validate() has parsed it
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: applying required_claims policy\n");
         std::string policy_error;
         if (!policy.check(payload, policy_error)) {
             throw AuthError(AuthErrorCode::ClaimPolicyFailed,
-                "Token claim policy check failed: " + policy_error);
+                "Token claim policy check failed: " + policy_error, verified_sub(payload));
         }
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: required_claims policy passed\n");
     }

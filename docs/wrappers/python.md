@@ -119,12 +119,33 @@ worker.start()
 pyuda.Client.cancel()            # True if a request's session was aborted
 ```
 
-`cancellable` is `False` by default. **While a cancellable request is in progress,
-other threads must not use PyUDA except to call `Client.cancel()`.** This includes
-releasing the last reference to an earlier result, or to a numpy array taken from
-one, since that frees the result in the native client. Keep such objects alive until
-the request returns. `get_batch()` also accepts `cancellable=True`; cancelling aborts
-the whole batch.
+`cancellable` is `False` by default. While a cancellable request is in flight, other
+threads may:
+
+- release references to earlier results, or to numpy arrays taken from them. The native
+  free is deferred and performed as soon as the request has returned, raised or been
+  cancelled;
+- use numpy arrays they already obtained (see below); and
+- call `Client.cancel()`.
+
+Other threads must not do anything else with PyUDA while it is in flight:
+
+- do not read any attribute of an earlier result or signal (`data`, `time`, `dims`,
+  `label`, ...), or of anything obtained from one (dimensions, `time`, tree nodes).
+  These are read lazily from client memory that the request may reallocate. Only numpy
+  arrays already obtained are safe to use;
+- do not start any other request, including another cancellable one;
+- do not call `close_connection()`, `reset_connection()` or set a client property.
+
+PyUDA raises `ClientException` when it detects such a read of an earlier result, but this is
+a safeguard, not a guarantee: reading from another thread during a cancellable request
+remains unsupported.
+
+`get_batch()` also accepts `cancellable=True`; cancelling aborts the whole batch.
+
+The `reuselasthandle` and `freeandreuselasthandle` client properties are incompatible
+with PyUDA's reference-counted results. PyUDA relies on the GIL and is not supported
+on free-threaded Python builds running with the GIL disabled.
 
 ### Limitations
 

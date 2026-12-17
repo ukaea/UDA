@@ -16,6 +16,9 @@
 #include <string_view>
 #include <vector>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <toml++/toml.hpp>
 
 #include <common/uda_env_options.hpp>
@@ -162,7 +165,7 @@ std::optional<std::vector<std::string>> get_string_list(const toml::table& table
 OidcConfig provider_from_toml(const toml::table& table, const std::string& where)
 {
     reject_unknown_keys(table,
-        {"name", "issuer", "audience", "jwks_uri", "allowed_algs", "required_claims",
+        {"name", "issuer", "audience", "jwks_uri", "ca_bundle", "allowed_algs", "required_claims",
          "verify_issuer", "verify_audience", "clock_skew_seconds", "allow_no_exp", "policy"},
         where);
 
@@ -175,6 +178,7 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
     cfg.name     = trim(get_string(table, "name", where).value_or(cfg.issuer));
     cfg.audience = get_string(table, "audience", where).value_or("");
     cfg.jwks_uri = get_string(table, "jwks_uri", where).value_or("");
+    cfg.ca_bundle = trim(get_string(table, "ca_bundle", where).value_or(""));
 
     if (const auto algs = get_string_list(table, "allowed_algs", where, false)) {
         cfg.allowed_algs.clear();
@@ -226,6 +230,15 @@ OidcConfig provider_from_toml(const toml::table& table, const std::string& where
 
 } // anonymous namespace
 
+bool OidcConfig::has_required_claims() const
+{
+    try {
+        return !ClaimPolicy::parse(required_claims).empty();
+    } catch (const std::exception&) {
+        return true;
+    }
+}
+
 void OidcConfig::validate(const std::string& where) const
 {
     if (issuer.empty() && jwks_uri.empty()) {
@@ -239,10 +252,22 @@ void OidcConfig::validate(const std::string& where) const
             "issuer, set the policy to none (UDA_SERVER_OIDC_POLICY=none, or policy = \"none\" "
             "in the auth config file); testing only");
     }
+    validate_ca_bundle(where);
     try {
         (void)ClaimPolicy::parse(required_claims);
     } catch (const std::exception& e) {
         config_error(where, std::string("'required_claims' (UDA_SERVER_OIDC_REQUIRED_CLAIMS): ") + e.what());
+    }
+}
+
+void OidcConfig::validate_ca_bundle(const std::string& where) const
+{
+    if (ca_bundle.empty()) {
+        return;
+    }
+    struct stat info {};
+    if (stat(ca_bundle.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || access(ca_bundle.c_str(), R_OK) != 0) {
+        config_error(where, "'ca_bundle' (UDA_SERVER_OIDC_CA_BUNDLE) is not a readable file: '" + ca_bundle + "'");
     }
 }
 
@@ -272,6 +297,10 @@ OidcConfig OidcConfig::from_env()
 
     if (const char* v = getenv("UDA_SERVER_OIDC_JWKS_URI")) {
         cfg.jwks_uri = v;
+    }
+
+    if (const char* v = getenv("UDA_SERVER_OIDC_CA_BUNDLE")) {
+        cfg.ca_bundle = trim(v);
     }
 
     // A comma-separated list of algorithm names is the one list the environment carries. A
@@ -341,7 +370,17 @@ AuthConfig AuthConfig::load()
             "move these settings into the file or unset them.");
     }
 
-    return from_toml_file(path);
+    // The variable is a process-wide default under the file: a provider's own ca_bundle wins
+    AuthConfig config = from_toml_file(path);
+    if (const char* v = getenv("UDA_SERVER_OIDC_CA_BUNDLE"); v != nullptr && trim(v) != "") {
+        for (auto& provider : config.providers) {
+            if (provider.ca_bundle.empty()) {
+                provider.ca_bundle = trim(v);
+                provider.validate_ca_bundle(config.source);
+            }
+        }
+    }
+    return config;
 }
 
 AuthConfig AuthConfig::from_toml_file(const std::string& path)

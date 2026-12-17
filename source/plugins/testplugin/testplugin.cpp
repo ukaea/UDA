@@ -52,6 +52,9 @@
 #include <structures/struct.h>
 
 #include "teststructs.h"
+#ifdef OIDCAUTHENTICATION
+#include "testplugin_authz.h"
+#endif
 
 #ifdef PUTDATAENABLED
 #include <structures/accessors.h>
@@ -155,12 +158,14 @@ static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
+static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank);
 
 static int do_call_plugin_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_index(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_slice(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_detailed_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -169,6 +174,7 @@ static int do_call_legacy_log(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_subset_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_authtoken(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 #ifdef CAPNP_ENABLED
 static int do_capnp_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -366,10 +372,16 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
     } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
         err = do_baddimtest(plugin_interface, 99); // unknown method (45)
+    } else if (STR_IEQUALS(request->function, "nulldimstest")) {
+        err = do_nulldimstest(plugin_interface, 2);
+    } else if (STR_IEQUALS(request->function, "nulldims1test")) {
+        err = do_nulldimstest(plugin_interface, 1);
     } else if (STR_IEQUALS(request->function, "call_plugin_test")) {
         err = do_call_plugin_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "silent_error_test")) {
         err = do_silent_error_test(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "zero_code_error_test")) {
+        err = do_zero_code_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "detailed_error_test")) {
         err = do_detailed_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "call_plugin_error_test")) {
@@ -390,6 +402,12 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_call_plugin_test_stride(plugin_interface);
     } else if (STR_IEQUALS(request->function, "emptytest")) {
         err = do_emptytest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "authtoken")) {
+        err = do_authtoken(plugin_interface);
+#ifdef OIDCAUTHENTICATION
+    } else if (STR_IEQUALS(request->function, "authorise")) {
+        err = testplugin_authorise(plugin_interface);
+#endif
 #ifdef TESTUDT
                 } else if (STR_IEQUALS(request_block->function, "test40")) {
                     err = do_testudt(plugin_interface);
@@ -4167,10 +4185,38 @@ static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method)
     return 0;
 }
 
+// A read that fails after setting the rank and before allocating the dimensions (as readHDF5Att does): the server must
+// report the plugin's own error, not dereference the missing dimensions
+static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+    data_block->rank = rank;
+    UDA_PLUGIN_RAISE_ERROR(plugin_interface, "simulated read failure after the rank was set");
+}
+
 int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
+    return 0;
+}
+
+// The length of the bearer token the plugin can read from the client block, 0 if it finds none: a server without
+// authentication must not hand the client's token to plugins
+int do_authtoken(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const AUTHENTICATION_BLOCK& auth = plugin_interface->client_block->authenticationBlock;
+
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+
+    auto p = (int*)malloc(sizeof(int));
+    *p = (auth.payload != nullptr) ? (int)auth.payload_length : 0;
+    data_block->data = (char*)p;
+    data_block->data_n = 1;
+    data_block->data_type = UDA_TYPE_INT;
+
     return 0;
 }
 
@@ -4198,6 +4244,13 @@ int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface)
 int do_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     return 9876;
+}
+
+// Records an error whose code is 0 and returns success: the server must still report the request as failed
+int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, __func__, 0, "Error recorded with code 0");
+    return 0;
 }
 
 // Fails with a detailed error record

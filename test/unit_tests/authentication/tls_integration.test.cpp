@@ -628,7 +628,6 @@ std::pair<int, ssize_t> run_client(const char* token, const char* hostname = "",
     EnvGuard e_ca("UDA_CLIENT_TLS_CA_CERT", ca.path.c_str());
     EnvGuard e_verify("UDA_CLIENT_TLS_VERIFY_HOSTNAME", verify_hostname);
     EnvGuard e_legacy_auth("UDA_CLIENT_SSL_AUTHENTICATE", nullptr);
-    EnvGuard e_legacy_ca1("UDA_CLIENT_CA_TLS_CERT", nullptr);
     EnvGuard e_legacy_ca2("UDA_CLIENT_CA_SSL_CERT", nullptr);
 
     struct FdPair {
@@ -684,6 +683,13 @@ TEST_CASE("Client with a token refuses TLS when hostname verification is disable
     REQUIRE(received == 0);
 }
 
+TEST_CASE("An empty token counts as no token: TLS starts when hostname verification is disabled", "[tls][token]")
+{
+    const auto [rc, received] = run_client("", "uda.example.org", "0");
+    REQUIRE(rc != UDA_TLS_ERR_HOSTNAME_MISMATCH);
+    REQUIRE(received > 0);
+}
+
 TEST_CASE("Client without a token still starts TLS when hostname verification is disabled", "[tls][token]")
 {
     const auto [rc, received] = run_client(nullptr, "uda.example.org", "0");
@@ -691,6 +697,32 @@ TEST_CASE("Client without a token still starts TLS when hostname verification is
     REQUIRE(received > 0);
 }
 
+// The 2.9.3 spelling of the client CA variable still works; the swapped spelling that never shipped does not.
+namespace {
+int init_client_with_only(const char* ca_variable, const std::string& ca_path)
+{
+    EnvGuard e_mode("UDA_CLIENT_TLS_MODE", "server");
+    EnvGuard e_canonical("UDA_CLIENT_TLS_CA_CERT", nullptr);
+    EnvGuard e_shipped("UDA_CLIENT_CA_SSL_CERT", nullptr);
+    EnvGuard e_swapped("UDA_CLIENT_CA_TLS_CERT", nullptr);
+    EnvGuard e_only(ca_variable, ca_path.c_str());
+    struct SslStateReset {
+        ~SslStateReset() { closeUdaClientSSL(); putUdaClientSSLSocket(-1); putClientHostname(""); }
+    } reset;
+    putClientHost(nullptr);
+    putClientHostname("uda.example.org");
+    return initUdaClientSSL();
+}
+} // namespace
+
+TEST_CASE("The shipped UDA_CLIENT_CA_SSL_CERT spelling loads a CA, the swapped one does not", "[tls][env]")
+{
+    const auto& f = fixture();
+    TempFile ca(f.ca_pem);
+    CHECK(init_client_with_only("UDA_CLIENT_CA_SSL_CERT", ca.path) == 0);
+    CHECK(init_client_with_only("UDA_CLIENT_CA_TLS_CERT", ca.path) != 0);
+    CHECK(init_client_with_only("UDA_CLIENT_TLS_CA_CERT", ca.path) == 0);
+}
 
 // -------------------------------------------------------------------------
 // Socket I/O of the server's TLS reader (uda-8xg.15). A raw OpenSSL client handshakes with startUdaServerSSL() over a

@@ -36,7 +36,8 @@ RUN cd /uda && \
     -DCLIENT_ONLY="$CLIENT_ONLY" \
     -DENABLE_CAPNP="$CAPNP" \
     -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
-    -DUDA_INSTALL_LAYOUT=SYSTEM
+    -DUDA_INSTALL_LAYOUT=SYSTEM \
+    -DUDA_BUILD_TESTS=OFF
 
 RUN cd /uda && cmake --build build -j "$BUILD_CORES" --config Release --target install
 

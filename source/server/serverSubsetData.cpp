@@ -12,7 +12,9 @@
 #include <type_traits>
 #include "serverSubsetData.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cfloat>
 #include <cerrno>
 #include <vector>
@@ -55,10 +57,21 @@
 
 static int get_subset_indices(const std::string& operation, DIMS* dim, double value, unsigned int* subset_indices);
 
-// Number of elements visited by a loop over [start, end) in steps of |stride| (rounded up)
+// Number of elements visited by a loop over [start, end) in steps of |stride| (rounded up).
+// Computed in a wide type so that no stride (including INT_MIN) can overflow.
 static int subset_count(int start, int end, int stride)
 {
-    return end > start ? (end - start + abs(stride) - 1) / abs(stride) : 0;
+    if (end <= start) {
+        return 0;
+    }
+    const long long step = stride < 0 ? -(long long)stride : stride;
+    return (int)(((long long)end - start + step - 1) / step);
+}
+
+// Narrow a parsed (long) index or stride to int, saturating instead of wrapping.
+static int saturate_to_int(long value)
+{
+    return (int)std::min<long>(std::max<long>(value, std::numeric_limits<int>::min()), std::numeric_limits<int>::max());
 }
 
 int apply_sub_setting(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank, int dim_id,
@@ -444,22 +457,25 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             auto maybe_end = subset.ubindex[j];           // Number after the first :
             auto maybe_stride = subset.stride[j];     // Number after the second :
 
-            start = (int)(maybe_start.init ? maybe_start.value : 0);
+            start = saturate_to_int(maybe_start.init ? maybe_start.value : 0);
             if (start < 0) {
                 start = dim->dim_n + start;
             }
 
-            end = (int)(maybe_end.init ? maybe_end.value : dim->dim_n);
+            end = saturate_to_int(maybe_end.init ? maybe_end.value : dim->dim_n);
             if (end < 0) {
                 end = dim->dim_n + end;
             }
             const bool empty_slice = (start == end);        // [N:N] selects nothing and is not an error
 
-            stride = (int)(maybe_stride.init ? maybe_stride.value : 1);
-
-            if (stride == 0) {
+            const long raw_stride = maybe_stride.init ? maybe_stride.value : 1;
+            if (raw_stride == 0) {
                 UDA_DIAG_THROW_ERROR(diag, 999, "stride must not be zero");
             }
+            // No limit is needed on the stride: the element count and the loop indices are computed in long long (see
+            // subset_count and apply_sub_setting_for_type), so no int start, end or stride can overflow, and a stride
+            // longer than the range simply visits one element.
+            stride = saturate_to_int(raw_stride);
             if (end > dim->dim_n) {
                 end = dim->dim_n;
             }
@@ -1631,21 +1647,21 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
         case 1: {
             int k = 0;
             if (stride > 0) {
-                for (int i = start; i < end; i += stride) {
+                for (long long i = start; i < end; i += stride) {
                     p[k++] = dp[i];
                 }
                 if (not_operation) {
-                    for (int i = start1; i < end1; i += stride) {
+                    for (long long i = start1; i < end1; i += stride) {
                         p[k++] = dp[i];
                     }
                 }
             } else {
                 if (not_operation) {
-                    for (int i = end1 - 1; i >= start1; i += stride) {
+                    for (long long i = end1 - 1; i >= start1; i += stride) {
                         p[k++] = dp[i];
                     }
                 }
-                for (int i = end - 1; i >= start; i += stride) {
+                for (long long i = end - 1; i >= start; i += stride) {
                     p[k++] = dp[i];
                 }
             }
@@ -1693,24 +1709,24 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
                 for (int j = 0; j < rows; j++) {
                     int k = 0;
                     if (stride > 0) {
-                        for (int i = start; i < end; i += stride) {
+                        for (long long i = start; i < end; i += stride) {
                             pa[j][k++] = dpa[j][i];
                             count++;
                         }
                         if (not_operation) {
-                            for (int i = start1; i < end1; i += stride) {
+                            for (long long i = start1; i < end1; i += stride) {
                                 pa[j][k++] = dpa[j][i];
                                 count++;
                             }
                         }
                     } else {
                         if (not_operation) {
-                            for (int i = end1 - 1; i >= start1; i += stride) {
+                            for (long long i = end1 - 1; i >= start1; i += stride) {
                                 pa[j][k++] = dpa[j][i];
                                 count++;
                             }
                         }
-                        for (int i = end - 1; i >= start; i += stride) {
+                        for (long long i = end - 1; i >= start; i += stride) {
                             pa[j][k++] = dpa[j][i];
                             count++;
                         }
@@ -1719,7 +1735,7 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
             } else {
                 int k = 0;
                 if (stride > 0) {
-                    for (int j = start; j < end; j += stride) {
+                    for (long long j = start; j < end; j += stride) {
                         for (int i = 0; i < columns; i++) {
                             pa[k][i] = dpa[j][i];
                             count++;
@@ -1727,7 +1743,7 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
                         k++;
                     }
                     if (not_operation) {
-                        for (int j = start1; j < end1; j += stride) {
+                        for (long long j = start1; j < end1; j += stride) {
                             for (int i = 0; i < columns; i++) {
                                 pa[k][i] = dpa[j][i];
                                 count++;
@@ -1737,7 +1753,7 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
                     }
                 } else {
                     if (not_operation) {
-                        for (int j = end1 - 1; j >= start1; j += stride) {
+                        for (long long j = end1 - 1; j >= start1; j += stride) {
                             for (int i = 0; i < columns; i++) {
                                 pa[k][i] = dpa[j][i];
                                 count++;
@@ -1745,7 +1761,7 @@ int apply_sub_setting_for_type(const UDA_DIAGNOSTICS* diag, DIMS* dims, int rank
                             k++;
                         }
                     }
-                    for (int j = end - 1; j >= start; j += stride) {
+                    for (long long j = end - 1; j >= start; j += stride) {
                         for (int i = 0; i < columns; i++) {
                             pa[k][i] = dpa[j][i];
                             count++;

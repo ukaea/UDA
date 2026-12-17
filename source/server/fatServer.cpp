@@ -25,6 +25,7 @@
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
+#include "structureTypeIndex.h"
 #include "initPluginList.h"
 #include "createXDRStream.h"
 
@@ -328,19 +329,24 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
 
     int depth = 0;
 
+    std::vector<std::ptrdiff_t> type_index(request_block->num_requests, -1);
+
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
         assert(i == data_blocks->count);
         data_blocks->data = (DATA_BLOCK*)realloc(data_blocks->data, (data_blocks->count + 1) * sizeof(DATA_BLOCK));
         auto data_block = &data_blocks->data[i];
         initDataBlock(data_block);
-        uda::authentication::PayloadType auth_payload = uda::authentication::no_claims();
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
-                         auth_payload);
+                         nullptr);   // no verified claims
+        type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
         ++data_blocks->count;
     }
+
+    // A request that came after a structured one may have moved the type list
+    rebindStructureTypes(type_index, data_blocks, user_defined_type_list);
 
     if (err != 0) {
         return err;

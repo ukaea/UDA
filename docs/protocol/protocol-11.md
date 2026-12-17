@@ -37,6 +37,16 @@ per-feature protocol constants: a feature that needs "version 11" tests `protoco
 | 9 | `compressDim` (int) | 11 (present) | unconditional at v>=11. Absent below 11: receiver keeps the default (`COMPRESS_DIM`, compression on). Set to 0 by the `noDimCompression` property; the server then sends every dimension array uncompressed |
 | 10 | AUTHENTICATION_BLOCK: `authentication_type`, `payload_length`, `payload` | 11 (present) | only if `clientFlags & CLIENTFLAG_AUTHENTICATE` |
 
+The AUTHENTICATION_BLOCK may be present only in the first CLIENT_BLOCK of a connection, the handshake. A client
+clears `CLIENTFLAG_AUTHENTICATE` on every later CLIENT_BLOCK, so no token bytes follow the handshake.
+
+What a server does with the AUTHENTICATION_BLOCK payload: the block is always consumed from the stream, so the
+layout never depends on server configuration. Only the handshake's CLIENT_BLOCK is decoded into memory, and only by a
+server that verifies tokens (built with OIDC, `UDA_SERVER_AUTHENTICATION` set). Any other server reads the payload into
+a scratch buffer and drops it, and a server that does verify drops the payload of every later CLIENT_BLOCK the same
+way, silently. After the handshake the block handed to plugins is empty (`authentication_type` 0, no payload,
+`CLIENTFLAG_AUTHENTICATE` cleared), so a plugin never sees the token.
+
 Ordering rule: unconditional v11 fields go before the flag-conditional auth block. The auth block
 is variable-presence, so anything placed after it would have a position that depends on a flag.
 Any further 2.10 CLIENT_BLOCK field is appended between 9 and 10 (unconditional) in the same way.
@@ -49,7 +59,10 @@ present at v>=8).
 
 `version`, `error`, `idamerrorstack.nerrors`, `msg`; then at v>=7 `OSName`, `DOI`. Error stack
 entries follow in `xdr_server2` (type, code, location, msg). **Protocol 11 adds nothing**: the
-layout is identical at 10 and 11. No position is reserved for new fields: `xdr_server1` does not
+layout is identical at 10 and 11.
+A server block carries at most `UDA_MAX_ERRORS` (30) error records, at every protocol version: the
+receiver stores them in a fixed array, so `xdr_server1`/`xdr_server2` refuse a larger
+`nerrors` (decode fails; no records are read) (uda-8xg.80). No position is reserved for new fields: `xdr_server1` does not
 cap at the received `version`, and on the first exchange the client decodes at its own
 `client_version`, so a new field would break a newer client talking to an older server. Adding
 SERVER_BLOCK fields first requires `xdr_server1` to cap at `str->version`.

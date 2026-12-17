@@ -109,6 +109,7 @@ add_executable( test_server_auth server_auth.test.cpp ${AUTH_TEST_LOGGING_OBJECT
 target_include_directories( test_server_auth PRIVATE
     ${CMAKE_SOURCE_DIR}/source
 )
+target_compile_definitions( test_server_auth PRIVATE -DOIDCAUTHENTICATION )
 target_link_libraries( test_server_auth PRIVATE
     nlohmann_json::nlohmann_json
     jwt-cpp::jwt-cpp
@@ -132,6 +133,20 @@ target_link_libraries( test_refusal_log PRIVATE
     CURL::libcurl
 )
 add_test( NAME TestRefusalLog COMMAND test_refusal_log )
+
+# OpenSSL helpers (to_string(ASN1_TIME))
+add_executable( test_auth_utils utils.test.cpp ${CMAKE_SOURCE_DIR}/source/authentication/utils.cpp ${AUTH_TEST_LOGGING_OBJECTS} )
+target_include_directories( test_auth_utils PRIVATE
+    ${CMAKE_SOURCE_DIR}/source
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries( test_auth_utils PRIVATE
+    authentication-test-objects
+    OpenSSL::SSL OpenSSL::Crypto
+    Catch2::Catch2WithMain
+    CURL::libcurl
+)
+add_test( NAME TestAuthUtils COMMAND test_auth_utils )
 
 # xdr_authentication_block tests (wire decoder for the bearer token)
 add_executable( test_xdr_auth_block xdr_auth_block.test.cpp ${AUTH_TEST_LOGGING_OBJECTS} )

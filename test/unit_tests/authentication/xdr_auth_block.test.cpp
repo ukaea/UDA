@@ -281,3 +281,42 @@ TEST_CASE("discard mode releases a payload decoded before it was enabled", "[xdr
 
     free(in.payload);
 }
+
+// The wire contract behind "the token goes in the handshake only": the authentication block is on the wire exactly
+// when CLIENTFLAG_AUTHENTICATE is set in the same CLIENT_BLOCK, whatever the block holds.
+namespace {
+unsigned int encode_client_block(CLIENT_BLOCK& cb)
+{
+    std::vector<char> buffer(65536);
+    XDR xdrs;
+    xdrmem_create(&xdrs, buffer.data(), static_cast<unsigned int>(buffer.size()), XDR_ENCODE);
+    const bool ok = xdr_client(&xdrs, &cb, 11) != 0;
+    const unsigned int used = xdr_getpos(&xdrs);
+    xdr_destroy(&xdrs);
+    REQUIRE(ok);
+    return used;
+}
+} // namespace
+
+TEST_CASE("a CLIENT_BLOCK with the authenticate flag cleared carries no token bytes", "[xdr_auth][client_block]")
+{
+    const std::string token(1000, 'a');
+    CLIENT_BLOCK with_token = {};
+    with_token.version = 11;
+    with_token.clientFlags = CLIENTFLAG_AUTHENTICATE;
+    with_token.authenticationBlock = make_block(token);
+
+    CLIENT_BLOCK cleared = with_token; // same block, still pointing at the payload, flag off
+    cleared.clientFlags = 0;
+
+    CLIENT_BLOCK none = {};
+    none.version = 11;
+
+    const unsigned int with = encode_client_block(with_token);
+    const unsigned int without = encode_client_block(cleared);
+
+    CHECK(without == encode_client_block(none));
+    // type + length + the payload, one XDR unit (4 bytes) per byte as xdr_authentication_block encodes it
+    CHECK(with - without == 4 + 4 + 4 * token.size());
+    free(with_token.authenticationBlock.payload);
+}

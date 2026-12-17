@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local dummy AuthZEN policy decision point (PDP) for UDA HELP::authorise().
+"""Local dummy AuthZEN policy decision point (PDP) for UDA TESTPLUGIN::authorise().
 
 Mirrors the request handling of the IMAS AuthZEN reference server
 (https://github.com/jholloc/imas_authzen_server), without its Flask dependency:

@@ -27,6 +27,9 @@ namespace authentication {
 //   UDA_SERVER_OIDC_CLIENT_ID        OIDC client ID
 //   UDA_SERVER_OIDC_AUDIENCE         Expected audience claim (optional)
 //   UDA_SERVER_OIDC_JWKS_URI         Direct JWKS endpoint (skips discovery if set)
+//   UDA_SERVER_OIDC_CA_BUNDLE        PEM file of the CA(s) that sign the provider's HTTPS certificate. Replaces
+//                                    the system trust store for this provider's discovery and key fetches. Unset:
+//                                    the system store. TOML key: ca_bundle. See below for the file case.
 //   UDA_SERVER_OIDC_ALLOWED_ALGS     Comma-separated algorithm whitelist (default: RS256)
 //   UDA_SERVER_OIDC_REQUIRED_CLAIMS  Semicolon-separated claim policy rules (see claim_policy.h)
 //   UDA_SERVER_OIDC_VERIFY_ISSUER=1|0       (default: 1)
@@ -43,9 +46,10 @@ namespace authentication {
 //   UDA_SERVER_KEYCLOAK_CLIENT_ID    -> UDA_SERVER_OIDC_CLIENT_ID
 //
 // Process-wide settings, environment only whichever way the providers are configured:
-//   UDA_SERVER_AUTHENTICATION=OIDC   turns on bearer-token validation ("OAUTH" is accepted
-//                                    as an undocumented alias)
+//   UDA_SERVER_AUTHENTICATION=OIDC   turns on bearer-token validation (OIDC is the only value)
 //   UDA_SERVER_OIDC_ALLOW_HTTP=1     permit non-HTTPS JWKS/discovery URLs (testing only)
+//   UDA_SERVER_OIDC_CA_BUNDLE        with UDA_SERVER_AUTH_CONFIG, the default for a provider with no ca_bundle of its
+//                                    own (a provider's ca_bundle wins). Not a conflict with the file.
 //   UDA_SERVER_OIDC_JWKS_CACHE_TTL   JWKS cache lifetime in seconds
 //
 // Note: jwt-cpp always validates exp and nbf when present in the token; there is no
@@ -61,6 +65,8 @@ struct OidcConfig {
     std::string client_id;
     std::string audience;
     std::string jwks_uri;
+    // PEM file of the CA(s) trusted for this provider's HTTPS fetches; empty = the system store. validate() checks it.
+    std::string ca_bundle;
     std::vector<std::string> allowed_algs = {"RS256"};
 
     bool verify_issuer   = true;
@@ -92,6 +98,10 @@ struct OidcConfig {
     // in the error. Throws AuthError(ConfigInvalid).
     void validate(const std::string& where) const;
 
+    // Throws AuthError(ConfigInvalid) when ca_bundle is set but is not a readable file. The message names the path:
+    // it is for the server log, never for a client.
+    void validate_ca_bundle(const std::string& where) const;
+
     // True when tokens are checked against something beyond "validly signed by the
     // issuer": an audience that is actually verified, the legacy Keycloak client id
     // (checked as azp), or required claims. A provider without one is refused unless its
@@ -100,8 +110,14 @@ struct OidcConfig {
     {
         return (verify_audience && !audience.empty())
             || (legacy_keycloak_config && !client_id.empty())
-            || !required_claims.empty();
+            || has_required_claims();
     }
+
+    // True when required_claims holds at least one rule once parsed. The raw string is not
+    // the test: ";" or " " is non-empty but parses to no rules, and so checks nothing; it is
+    // treated as unset, as "" is. A value that does not parse counts as present, so that
+    // validate() reports it instead of the provider being quietly treated as having none.
+    bool has_required_claims() const;
 };
 
 // The identity providers this server trusts.

@@ -1,6 +1,7 @@
 #define CATCH_CONFIG_MAIN
 #include "catch.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <c++/UDA.hpp>
@@ -133,6 +134,16 @@ TEST_CASE( "Collected batch: every request failing is a complete reply, and the 
     CHECK( !bare[1].error->message.empty() );
     CHECK( bare[2].result != nullptr );
 
+    // A plugin that records an error with code 0 and returns success has still failed
+    const auto zero = client.get_batch({GOOD, "TESTPLUGIN::zero_code_error_test()", GOOD}, "", uda::BatchErrorPolicy::Collect);
+    REQUIRE( zero.size() == 3 );
+    CHECK( zero[0].result != nullptr );
+    CHECK( zero[1].result == nullptr );
+    REQUIRE( zero[1].error );
+    CHECK( zero[1].error->code != 0 );
+    CHECK( zero[1].error->message.find("code 0") != std::string::npos );
+    CHECK( zero[2].result != nullptr );
+
     // A request that cannot even be built fails that request only
     const auto mixed = client.get_batch({GOOD, std::string(11000, 'x'), GOOD}, "", uda::BatchErrorPolicy::Collect);
     REQUIRE( mixed.size() == 3 );
@@ -263,6 +274,97 @@ TEST_CASE( "Strict batch: the failed request is identified, as the exception typ
     // Without a policy the batch is as it always was, and fails as a whole
     CHECK_THROWS_AS( client.get_batch({GOOD, BAD, GOOD}, ""), uda::UDAException );
     CHECK( client.get(GOOD, "").errorCode() == 0 );
+}
+#endif
+
+#ifndef FATCLIENT
+// (The fat client is left out: its structured results do not complete in this test even without a batch, as "Run
+// test12" shows, so a fat batch cannot pass here. The fat server has the same stale pointer and the same fix, see
+// source/server/structureTypeIndex.h.)
+// A structured result holds a pointer to its type definition, and a plugin adds types to the server's list on each
+// request, which can move the list. The reply is built once every request has run, so a structure returned early in a
+// batch must still describe itself correctly afterwards (under ASan this was a heap-use-after-free on the server).
+// Without ASan, a server that overwrites what it frees (MALLOC_PERTURB_, MallocScribble) makes the stale read visible.
+TEST_CASE( "Batch: a structure returned before a later request adds types is still sent with its definition", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+
+    const auto check_ping = [](const uda::Result& result) {
+        REQUIRE( result.errorCode() == 0 );
+        REQUIRE( result.isTree() );
+        uda::TreeNode tree = result.tree();
+        REQUIRE( tree.numChildren() == 1 );
+        uda::TreeNode child = tree.child(0);
+        REQUIRE( child.atomicCount() == 2 );
+        CHECK( child.atomicNames()[0] == "seconds" );
+        CHECK( child.atomicNames()[1] == "microseconds" );
+    };
+    const auto check_test12 = [](const uda::Result& result) {
+        REQUIRE( result.errorCode() == 0 );
+        REQUIRE( result.isTree() );
+        uda::TreeNode tree = result.tree();
+        REQUIRE( tree.numChildren() == 1 );
+        uda::TreeNode child = tree.child(0);
+        REQUIRE( child.atomicCount() == 1 );
+        CHECK( child.atomicNames()[0] == "value" );
+        CHECK( child.atomicTypes()[0] == "int" );
+    };
+
+    SECTION( "the original reply layout, two requests that each add a type" ) {
+        const auto results = client.get_batch({"HELP::ping()", "HELP::ping()"}, "");
+        REQUIRE( results.handles().size() == 2 );
+        for (int handle : results.handles()) {
+            check_ping(results.at(handle));
+        }
+    }
+
+    SECTION( "the original reply layout, a structure then a request whose plugin adds types" ) {
+        const auto results = client.get_batch({"TESTPLUGIN::test12()", "TESTPLUGIN::test0()"}, "");
+        // The handles are handed out in request order (ascending, unless CLIENTFLAG_REUSELASTHANDLE is set, which
+        // this test does not); the list does not promise to give them back in it
+        auto handles = results.handles();
+        REQUIRE( handles.size() == 2 );
+        std::sort(handles.begin(), handles.end());
+        check_test12(results.at(handles[0]));
+    }
+
+    SECTION( "the original reply layout, the same structure repeated" ) {
+        const auto results = client.get_batch({"TESTPLUGIN::test12()", "TESTPLUGIN::test12()", "TESTPLUGIN::test12()"}, "");
+        REQUIRE( results.handles().size() == 3 );
+        for (int handle : results.handles()) {
+            check_test12(results.at(handle));
+        }
+    }
+
+    SECTION( "the batch reply layout, two requests that each add a type" ) {
+        const auto results = client.get_batch({"HELP::ping()", "HELP::ping()"}, "", uda::BatchErrorPolicy::Raise);
+        REQUIRE( results.size() == 2 );
+        for (size_t i = 0; i < results.size(); ++i) {
+            REQUIRE( results[i].result != nullptr );
+            check_ping(*results[i].result);
+        }
+    }
+
+    SECTION( "the batch reply layout, a structure then a request whose plugin adds types" ) {
+        const auto results = client.get_batch({"TESTPLUGIN::test12()", "TESTPLUGIN::test0()"}, "", uda::BatchErrorPolicy::Collect);
+        REQUIRE( results.size() == 2 );
+        REQUIRE( results[0].result != nullptr );
+        check_test12(*results[0].result);
+        REQUIRE( results[1].result != nullptr );
+        CHECK( results[1].result->errorCode() == 0 );
+    }
+
+    SECTION( "the batch reply layout, the same structure repeated" ) {
+        const auto results = client.get_batch({"TESTPLUGIN::test12()", "TESTPLUGIN::test12()", "TESTPLUGIN::test12()"}, "",
+                                              uda::BatchErrorPolicy::Raise);
+        REQUIRE( results.size() == 3 );
+        for (size_t i = 0; i < results.size(); ++i) {
+            REQUIRE( results[i].result != nullptr );
+            check_test12(*results[i].result);
+        }
+    }
 }
 #endif
 
@@ -866,6 +968,24 @@ TEST_CASE( "Run test11 - pass struct containing single int", "[plugins][TESTPLUG
 
     REQUIRE( value.as<int>() == 11 );
 }
+
+#ifdef OIDCAUTHENTICATION
+// TESTPLUGIN::authorise() asks an AuthZEN service; with no service configured, and no verified token, it
+// refuses rather than failing (it was HELP::authorise() before it moved)
+TEST_CASE( "TESTPLUGIN::authorise() refuses when no authorisation service is configured", "[plugins][TESTPLUGIN]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+
+    const uda::Result& result = client.get("TESTPLUGIN::authorise()", "");
+
+    REQUIRE( result.errorCode() == 0 );
+    auto* str = dynamic_cast<uda::String*>(result.data());
+    REQUIRE( str != nullptr );
+    REQUIRE( str->str().rfind("unauthorised", 0) == 0 );
+}
+#endif
 
 TEST_CASE( "Run test12 - pass struct containing 1D array of ints", "[plugins][TESTPLUGIN]" )
 {

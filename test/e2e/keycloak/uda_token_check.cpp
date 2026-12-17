@@ -9,7 +9,7 @@
 // decision here is the decision the server would make.
 //
 //   uda_token_check --token <jwt> --issuer <url> [--audience <aud>]
-//                   [--required-claims <spec>] [--allow-http] [--quiet]
+//                   [--required-claims <spec>] [--ca-bundle <pem>] [--allow-http] [--quiet]
 //
 // Exit status mirrors the operator-facing outcome:
 //   0  accepted
@@ -32,7 +32,7 @@ namespace {
 {
     std::cerr << "usage: " << argv0 << " --token <jwt> --issuer <url>\n"
               << "          [--audience <aud>] [--required-claims <spec>]\n"
-              << "          [--jwks-uri <url>] [--allow-http] [--quiet]\n";
+              << "          [--jwks-uri <url>] [--ca-bundle <pem>] [--allow-http] [--quiet]\n";
     std::exit(code);
 }
 
@@ -63,7 +63,7 @@ int main(int argc, char** argv)
 {
     using namespace uda::authentication;
 
-    std::string token, issuer, audience, required_claims, jwks_uri;
+    std::string token, issuer, audience, required_claims, jwks_uri, ca_bundle;
     bool quiet = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -80,6 +80,7 @@ int main(int argc, char** argv)
         else if (a == "--audience")        audience        = next("--audience");
         else if (a == "--required-claims") required_claims = next("--required-claims");
         else if (a == "--jwks-uri")        jwks_uri        = next("--jwks-uri");
+        else if (a == "--ca-bundle")       ca_bundle       = next("--ca-bundle");
         else if (a == "--allow-http")      setenv("UDA_SERVER_OIDC_ALLOW_HTTP", "1", 1);
         else if (a == "--quiet")           quiet           = true;
         else if (a == "-h" || a == "--help") usage(argv[0], 0);
@@ -96,13 +97,14 @@ int main(int argc, char** argv)
     OidcConfig cfg;
     cfg.issuer          = issuer;
     cfg.jwks_uri        = jwks_uri;
+    cfg.ca_bundle       = ca_bundle;
     cfg.audience        = audience;
     cfg.required_claims = required_claims;
     cfg.verify_issuer   = !issuer.empty();
     cfg.verify_audience = !audience.empty();
 
     try {
-        const PayloadType payload = authenticate(token, cfg, curl_http_fetch);
+        const PayloadType payload = authenticate(token, cfg, curl_http_fetcher(cfg));
         if (!quiet) {
             const auto text = [&](const char* claim) {
                 const auto value = uda::authentication::resolve_claim(payload, claim);

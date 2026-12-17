@@ -257,8 +257,11 @@ int compress(DIMS* ddim, bool legacy_client)
         }
         for (int m = 0; m < n_methods; ++m) {
             const int method = modern_methods[m];
+            // A model sent to a legacy peer is also expanded by this release: it is cached at an older protocol and read
+            // back with uncompressDim, and a plugin or another server may forward it on. So it must be exact under both
+            // decoders (cumulative addition there, origin + i*step here) or not be sent as a model at all.
             const bool exact = legacy_client
-                               ? legacy_decoder_exact(x, n, origin, step)
+                               ? legacy_decoder_exact(x, n, origin, step) && model_exact(x, n, method, origin, step)
                                : model_exact(x, n, method, origin, step);
             if (exact) {
                 ddim->compressed = 1;
@@ -554,6 +557,18 @@ int prepareDimsForClient(DATA_BLOCK* data_block)
 {
     if (!data_block) {
         return 0;
+    }
+
+    // A request that failed part way can leave a rank with no dimensions allocated. With no data that is an empty
+    // block: say so by clearing the rank. With data it is a block that cannot be sent (see checkDimsBeforeProcessing).
+    if (data_block->rank > 0 && data_block->dims == nullptr) {
+        if (data_block->data_n == 0) {
+            data_block->rank = 0;
+            return 0;
+        }
+        data_block->data_n = 0;
+        data_block->rank = 0;
+        return UNCOMPRESS_INVALID_MODEL;
     }
 
     for (unsigned int i = 0; i < data_block->rank; i++) {

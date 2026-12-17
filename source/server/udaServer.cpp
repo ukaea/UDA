@@ -39,6 +39,8 @@
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
 
+#include "structureTypeIndex.h"
+#include "auth_block_scrub.h"
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
 #include "getServerEnvironment.h"
@@ -224,6 +226,8 @@ struct BatchReply {
     bool collect = false;                  // Report a failed request in its data block instead of failing the call
     int failed_index = -1;                 // The request a failed reply is attributed to; -1 if none
     std::vector<METADATA_BLOCK> metadata;  // Metadata of each request, when the client asked for it
+    // Where each structured result's type definition sits in the request's type list, or -1 (structureTypeIndex.h)
+    std::vector<std::ptrdiff_t> type_index;
 };
 
 static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
@@ -335,13 +339,10 @@ int udaServer(CLIENT_BLOCK client_block)
     // handshake has succeeded: a client that has not got that far, or an older one, cannot have meant it.
     if (!err && !server_closedown && client_block.version >= UDA_PROTOCOL_2_10) {
         // UDA_SERVER_SESSION_ABORT=0 leaves the urgent byte ignored, for a site that wants no abort handling
-        const char* setting = uda::common::env_config::get_env("UDA_SERVER_SESSION_ABORT");
-        if (setting != nullptr && !uda::common::env_config::strings_match(setting, uda::common::env_config::truthy_values) &&
-            !uda::common::env_config::strings_match(setting, uda::common::env_config::falsey_values)) {
-            UDA_LOG(UDA_LOG_WARN, "UDA_SERVER_SESSION_ABORT=%s is not a boolean (1/0, true/false, yes/no, on/off): session abort stays enabled\n",
-                    setting);
-        }
-        if (uda::common::env_config::evaluate_bool_param("UDA_SERVER_SESSION_ABORT", true)) {
+        // Unset (or empty) leaves it on; a value that is not a boolean turns it off, with a warning.
+        const bool abort_enabled = uda::common::env_config::session_abort_enabled(
+            [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+        if (abort_enabled) {
             enable_session_abort();
         } else {
             UDA_LOG(UDA_LOG_INFO, "Session abort disabled by UDA_SERVER_SESSION_ABORT\n");
@@ -615,9 +616,10 @@ static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADAT
 
     if (!cache_hit) {
         int depth = 0;
+        const AUTH_PAYLOAD claims{ &auth_payload };
         err = udaGetData(&depth, request, client_block, data_block, &metadata->data_source, &metadata->signal_rec,
                          &metadata->signal_desc, actions_desc, actions_sig, &pluginList, log_malloc_list,
-                         user_defined_type_list, &socket_list, protocol_version, auth_payload);
+                         user_defined_type_list, &socket_list, protocol_version, &claims);
     }
 
     // A block whose dimensions cannot be sent is this request's failure, not the reply's: find out here, before the
@@ -675,6 +677,7 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
         int err = fetchBatchItem(request, data_block, metadata, *client_block, actions_desc, actions_sig, cache,
                                  log_struct_list, private_flags, user_defined_type_list, auth_payload);
         if (err == 0) {
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
         if (!reply.collect) {
@@ -691,9 +694,18 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
 
         freeDataBlock(data_block);
         initDataBlock(data_block);
-        data_block->errcode = errors.nerrors > 0 ? errors.idamerror[0].code : err;
+        // The item's code and message come from the first error recorded with a non-zero code: an error recorded
+        // with code 0 must not make it a success. With none, the item's own failure code (and the first record's message, if there is one).
+        const UDA_ERROR* recorded = nullptr;
+        for (unsigned int e = 0; e < errors.nerrors && recorded == nullptr; ++e) {
+            if (errors.idamerror[e].code != 0) {
+                recorded = &errors.idamerror[e];
+            }
+        }
+        data_block->errcode = recorded != nullptr ? recorded->code : err;
         snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s",
-                 errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
+                 recorded != nullptr ? recorded->msg
+                                     : errors.nerrors > 0 ? errors.idamerror[0].msg : "Unable to complete the data request");
         if (client_block->get_meta) {
             reply.metadata[i] = {};
         }
@@ -723,12 +735,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     int err = 0;
 
-    // The client re-sends the CLIENT_BLOCK, bearer token included, on every request, and
-    // initClientBlock zeroes the authentication block. Release the previous request's
-    // decoded payload first — otherwise each request orphans up to
-    // MAX_AUTH_PAYLOAD_LENGTH for the lifetime of the connection.
-    free(client_block->authenticationBlock.payload);
-    client_block->authenticationBlock.payload = nullptr;
+    // Normally the block is already empty here (the handshake scrubbed it and later token blocks are dropped
+    // undecoded), and initClientBlock zeroes it. Scrub it first anyway, so that nothing a decode left behind is orphaned.
+    uda::server::scrub_authentication_block(client_block);
 
     initClientBlock(client_block, 0, "");
 
@@ -758,6 +767,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         return err;
     }
 
+    // A token block here is dropped, not read (discard mode is on): leave the block empty for plugins
+    uda::server::scrub_authentication_block(client_block);
+
     // From here on any reply, an error reply included, is in the layout the client asked for. The client sets the
     // batch flags only if the peers use protocol version 11 or later, and a server cannot be older than its client.
     reply.extended = client_block->version >= UDA_PROTOCOL_2_10 &&
@@ -782,9 +794,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         AUTH_LOG(UDA_LOG_INFO, "Auth: bearer token for this session has expired; closing the connection\n");
         {
             using namespace uda::authentication;
-            const auto rec = client_refusal(
+            auto rec = client_refusal(
                 RefusalStage::OidcAuth, RefusalReason::OidcTokenExpired, UDA_AUTH_ERR_TOKEN_EXPIRED,
                 "Session token expired mid-connection; connection closed", client_block->version, client_block->uid);
+            // The token was verified at the handshake, so its sub is trustworthy here
+            rec.oidc_sub = verified_sub(auth_payload);
             record_refused_request(rec);
         }
         *server_closedown = 1;
@@ -1089,6 +1103,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
     }
 
+    reply.type_index.assign(request_block->num_requests, -1);
+
     if (reply.extended) {
         if (client_block->get_meta) {
             reply.metadata.assign(request_block->num_requests, METADATA_BLOCK{});
@@ -1130,15 +1146,26 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                                       CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         if (cache_block != nullptr) {
             data_block_list->data[i] = *cache_block;
+            reply.type_index[i] = structureTypeIndex(&data_block_list->data[i], user_defined_type_list);
             continue;
         }
 
         DATA_BLOCK* data_block = &data_block_list->data[i];
         int depth = 0;
+        const AUTH_PAYLOAD claims{ &auth_payload };
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
-                         auth_payload);
+                         &claims);
+
+        if (err != 0) {
+            // A plugin can fail after setting the rank and before allocating the dimensions (readHDF5Att does), which
+            // leaves rank > 0 with dims == nullptr. Make the block safe to validate, print and report before anything
+            // reads its dimensions: the plugin's own error is already on the error stack, and nothing is cached.
+            prepareDimsForClient(data_block);
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
+            continue;
+        }
 
         // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
         // not check, so a truncated entry would be cached. The invalid block is reported to the client instead.
@@ -1152,7 +1179,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
                         CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         }
+        reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
     }
+
+    // A request that came after a structured one may have moved the type list: server-side processing below reads
+    // the definitions
+    rebindStructureTypes(reply.type_index, data_block_list, user_defined_type_list);
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         request_block->requests[i].function[0] = '\0';
@@ -1274,6 +1306,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
                             total_datablock_size, server_timeout, request_types.get(), auth_payload,
                             auth_session, abort_deferral);
+        rebindStructureTypes(reply.type_index, data_block_list, request_types.get());
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
@@ -1469,6 +1502,12 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
 
     initClientBlock(client_block, 0, "");
 
+    // The handshake is the only message whose bearer token is read, and only by a server that verifies tokens: any
+    // other server drops the payload without storing it. However the handshake ends, the block is scrubbed and later
+    // copies are dropped, so plugins never see the token (see auth_block_scrub.h).
+    udaDiscardAuthenticationPayload(!uda::server::serverAuthConfigured());
+    uda::server::AuthBlockScrubGuard auth_block_scrub{client_block};
+
     // Receive the client block, respecting earlier protocol versions
 
     UDA_LOG(UDA_LOG_DEBUG, "Waiting for Initial Client Block\n");
@@ -1532,37 +1571,31 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
             auth_payload = gate.auth_payload;
             // The session lasts for the connection or the token, whichever is shorter.
             auth_session = uda::authentication::make_auth_session(auth_payload, gate.clock_skew_seconds);
+            // The verified identity, in plain text: the one place the server records who a session belongs to
+            // (the access log keeps the client-asserted name). `sub` is token content, so it is made printable.
+            const std::string sub = uda::authentication::verified_sub(auth_payload);
+            const std::string iss = auth_payload.contains("iss") && auth_payload["iss"].is_string()
+                                        ? auth_payload["iss"].get<std::string>()
+                                        : std::string();
             const long remaining = auth_session.seconds_remaining(std::time(nullptr));
-            if (remaining >= 0) {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token expires in %lds, connection will close then\n", remaining);
-            } else {
-                AUTH_LOG(UDA_LOG_INFO,
-                         "Auth: session authenticated; token carries no expiry, session bounded by the connection\n");
-            }
+            const std::string expires_in = remaining >= 0 ? std::to_string(remaining) + "s" : std::string("none");
+            AUTH_LOG(UDA_LOG_INFO, "Auth: session authenticated provider=%s iss=%s sub=%s expires_in=%s\n",
+                     gate.provider_name.c_str(), iss.empty() ? "-" : uda::authentication::for_log_line(iss).c_str(),
+                     sub.empty() ? "-" : uda::authentication::for_log_line(sub).c_str(), expires_in.c_str());
         }
-        // Free the XDR-decoded payload regardless of auth outcome. From here the token has
-        // served its purpose: the session runs on the claims just verified, and later
-        // copies arriving with each request are dropped without being decoded at all.
-        if (client_block->authenticationBlock.authentication_type == UDA_AUTHENTICATION_BEARER) {
-            free(client_block->authenticationBlock.payload);
-            client_block->authenticationBlock.payload = nullptr;
-        }
-        udaDiscardAuthenticationPayload(true);
     }
 #else
     // Built without OIDC support: if the operator asked for token authentication, refuse
     // rather than silently serving every client unauthenticated (fail closed, as
     // startupServer does for UDA_SERVER_TLS_MODE without SSLAUTHENTICATION).
     if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
-        char msg[512];
-        snprintf(msg, sizeof(msg),
-                 "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
-                 "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.",
-                 auth_env);
-        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg);
+        // The detail is for the operator; the client is told only that the server is misconfigured.
+        UDA_LOG(UDA_LOG_ERROR,
+                "Authentication requested by UDA_SERVER_AUTHENTICATION=%s but this UDA server was built "
+                "without OIDC support. Rebuild with ENABLE_OIDC_AUTH=ON or unset UDA_SERVER_AUTHENTICATION.\n",
+                auth_env);
         auth_err = UDA_AUTH_ERR_CONFIG_INVALID;
-        UDA_ADD_ERROR(auth_err, msg);
+        UDA_ADD_ERROR(auth_err, "Server authentication is misconfigured; contact the administrator");
         concatUdaError(&server_block->idamerrorstack);
     }
 #endif

@@ -12,6 +12,8 @@
 #include <cstdarg>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 #include <regex>
@@ -312,11 +314,84 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
 
 namespace {
 
+// The interface the host is passing to the plugin now running on this thread. Only an interface the host built is
+// full-size, so only that one may have its version 2 fields read when its version is 1; an interface a plugin builds
+// itself is never looked at beyond comparing its address with this.
+struct ActiveHostInterface {
+    const IDAM_PLUGIN_INTERFACE* interface = nullptr;
+    bool warned = false;    // this invocation has already been through the warning below
+};
+thread_local ActiveHostInterface active_host_interface;
+
+std::mutex& warned_mutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::set<std::string>& warned_plugins()
+{
+    static std::set<std::string> warned;
+    return warned;
+}
+
+// A plugin called with interface version 1 (registered as 1 in udaPlugins.conf, or built without INTERFACE_VERSION 2 in
+// uda_plugin()) that uses the plugin logging or claims API gets nothing from it. Say so, once per plugin, through the
+// host's own sink. Only for the interface the host is passing to this plugin (see ActiveHostInterface): it carries the
+// sink whatever version was negotiated. The library's own logging on the plugin's behalf (CALL_PLUGIN, the path
+// helpers) goes through the same API and raises it too, so the text says "or the library on its behalf".
+void warn_version_1_plugin(const IDAM_PLUGIN_INTERFACE* plugin_interface, const char* api)
+{
+    if (plugin_interface == nullptr || plugin_interface != active_host_interface.interface ||
+        active_host_interface.warned || plugin_interface->interfaceVersion >= 2) {
+        return;
+    }
+    active_host_interface.warned = true;    // the rest of this invocation takes only the check above
+    if (plugin_interface->log_function == nullptr || plugin_interface->request_data == nullptr) {
+        return;
+    }
+
+    std::string name;
+    if (plugin_interface->pluginList != nullptr) {
+        const int id = findPluginIdByRequest(plugin_interface->request_data->request, plugin_interface->pluginList);
+        if (id >= 0) {
+            name = plugin_interface->pluginList->plugin[id].format;
+        }
+    }
+    if (name.empty()) {
+        name = "request " + std::to_string(plugin_interface->request_data->request);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(warned_mutex());
+        if (!warned_plugins().insert(name).second) {
+            return;
+        }
+    }
+
+    // The plugin cannot tell from here whether it was built for version 1 or only registered as version 1, so say what
+    // each means. The commonest case is an upgraded site that kept its 2.9.3 udaPlugins.conf: the plugin is already
+    // built for version 2 and only its registry entry is out of date.
+    const std::string message =
+        "plugin " + name + " is being called with interface version 1, but it (or the library on its behalf) uses " + api +
+        ", which needs version 2 and has no effect under version 1. If the plugin was built for version 2, set the interface "
+        "version (sixth field) of its entry in udaPlugins.conf to 2; if it was built for version 1, rebuild it with INTERFACE_VERSION 2 in "
+        "uda_plugin() and register it as version 2";
+    plugin_interface->log_function(plugin_interface->log_context, UDA_LOG_WARN, __FILE__, __LINE__, message.c_str());
+}
+
+} // namespace
+
+namespace {
+
 // The verified claims for this request, or nullptr if this invocation path carries no
 // authenticated token.
 const uda::authentication::PayloadType* claims_of(const IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     // auth_payload exists from interface version 2; a version-1 struct ends before it.
+    if (plugin_interface && plugin_interface->interfaceVersion < 2) {
+        warn_version_1_plugin(plugin_interface, "the plugin claims API");
+    }
     if (!plugin_interface || plugin_interface->interfaceVersion < 2 || !plugin_interface->auth_payload) {
         return nullptr;
     }
@@ -328,11 +403,15 @@ const uda::authentication::PayloadType* claims_of(const IDAM_PLUGIN_INTERFACE* p
 // the claims it came from: a plugin can hold the subject while it asks for the roles.
 // The cache is dropped when it is asked about a different set of claims. The UDA server
 // verifies one token per process, so in practice that never happens after the first call.
+//
+// The server is single-threaded, but a plugin may ask from threads of its own, so get() is serialised. The mutex is
+// not a thread_local cache: that would end a pointer's life with its thread.
 class ClaimTextCache {
 public:
     const char* get(const uda::authentication::PayloadType* claims, const std::string& key,
                     const std::function<std::string()>& make)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (claims != owner_) {
             entries_.clear();
             owner_ = claims;
@@ -345,6 +424,7 @@ public:
     }
 
 private:
+    std::mutex mutex_;
     const uda::authentication::PayloadType* owner_ = nullptr;
     std::unordered_map<std::string, std::string> entries_;
 };
@@ -787,6 +867,7 @@ UDA_DIAGNOSTICS plugin_log_diagnostics(const IDAM_PLUGIN_INTERFACE* plugin_inter
 
 bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level)
 {
+    warn_version_1_plugin(plugin_interface, "the plugin logging API (directly or via UDA_PLUGIN_RAISE_ERROR, CALL_PLUGIN, ...)");
     UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
     return udaDiagLogEnabled(&diag, level);
 }
@@ -794,6 +875,7 @@ bool udaPluginLogEnabled(const IDAM_PLUGIN_INTERFACE* plugin_interface, int leve
 void udaPluginLog(const IDAM_PLUGIN_INTERFACE* plugin_interface, int level, const char* file, int line,
                   const char* fmt, ...)
 {
+    warn_version_1_plugin(plugin_interface, "the plugin logging API (directly or via UDA_PLUGIN_RAISE_ERROR, CALL_PLUGIN, ...)");
     UDA_DIAGNOSTICS diag = plugin_log_diagnostics(plugin_interface);
     va_list args;
     va_start(args, fmt);
@@ -1053,6 +1135,20 @@ int call_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface, const PLUGINLIST* plugi
 
 } // namespace
 
+const IDAM_PLUGIN_INTERFACE* udaPluginSetHostInterface(const IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const IDAM_PLUGIN_INTERFACE* previous = active_host_interface.interface;
+    active_host_interface.interface = plugin_interface;
+    active_host_interface.warned = false;
+    return previous;
+}
+
+void udaPluginResetVersionWarnings()
+{
+    std::lock_guard<std::mutex> lock(warned_mutex());
+    warned_plugins().clear();
+}
+
 int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* plugin,
                       IDAM_PLUGIN_INTERFACE* child)
 {
@@ -1102,6 +1198,7 @@ int udaDispatchPlugin(const IDAM_PLUGIN_INTERFACE* parent, const PLUGIN_DATA* pl
     UdaLegacyBracket bracket(plugin->pluginHandle, &child->error_stack, caller_logs ? nested_log : nullptr,
                              caller_logs ? &nested_log_context : nullptr, caller_logs ? log_level : UDA_LOG_NONE);
 
+    UdaHostInterfaceScope host_interface(child);
     return plugin->idamPlugin(child);
 }
 

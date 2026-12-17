@@ -14,5 +14,4 @@ Version: @PROJECT_VERSION@
 Cflags: -I${includedir} -I${includedir}/c++
 Libs: -L${libdir} -luda_cpp
 Requires: @UDA_PC_REQUIRES@
-Requires.private: @UDA_PC_REQUIRES_PRIVATE@
 Libs.private: @UDA_PC_LIBS_PRIVATE@

@@ -7,6 +7,8 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cerrno>
+#include <poll.h>
 #include <pthread.h>
 #include <cstring>
 #include <thread>
@@ -123,12 +125,27 @@ TEST_CASE("server_write sends exactly the bytes it is given across short writes"
     setsockopt(sp.fd[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
     setsockopt(sp.fd[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
 
+    // The reader stops at end-of-stream, or once the writer is done and nothing more arrives, or at a deadline. It does
+    // not rely on the end-of-stream alone: on macOS a read() already blocked when the writer shuts the socket down is
+    // sometimes never woken (all the data has arrived, shutdown() succeeds, and the read blocks for ever).
     std::vector<char> received;
+    std::atomic<bool> writer_done{false};
+    bool reader_timed_out = false;    // checked after the join: Catch2 assertions stay out of helper threads
     std::thread reader([&] {
         block_alarm();
+        const auto deadline = Clock::now() + std::chrono::seconds(60);
         char buf[8192];
         for (;;) {
-            ssize_t n = read(sp.fd[1], buf, sizeof buf);
+            pollfd pfd = {sp.fd[1], POLLIN, 0};
+            const bool done = writer_done.load();    // read before poll(): what was sent before this is in the socket
+            const int ready = poll(&pfd, 1, 100);
+            if (ready < 0 && errno != EINTR) break;
+            if (ready <= 0) {
+                if (done && ready == 0) break;    // writer finished and the socket is drained
+                if (Clock::now() > deadline) { reader_timed_out = true; break; }
+                continue;
+            }
+            const ssize_t n = read(sp.fd[1], buf, sizeof buf);
             if (n <= 0) break;
             received.insert(received.end(), buf, buf + n);
             if (received.size() < N / 2) std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -145,9 +162,12 @@ TEST_CASE("server_write sends exactly the bytes it is given across short writes"
         rc = server_write(&io.data, storage.data(), static_cast<int>(N));
         alarms = g_alarms;
     }
-    shutdown(sp.fd[0], SHUT_WR);
+    const int shut = shutdown(sp.fd[0], SHUT_WR);
+    writer_done = true;
     reader.join();
 
+    REQUIRE(shut == 0);
+    REQUIRE_FALSE(reader_timed_out);
     REQUIRE(alarms > 10);    // signals arrived during the write; the pre-fix runs (macOS and Linux) show these produce short writes
     REQUIRE(rc >= 0);
     REQUIRE(received.size() == N);

@@ -25,6 +25,24 @@ target_include_directories( test_client_properties PRIVATE ${CMAKE_SOURCE_DIR}/s
 target_link_libraries( test_client_properties PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestClientProperties COMMAND test_client_properties )
 
+# A cache entry stores dimensions expanded, never as compression models
+add_executable( test_cache_dims cache_dims.test.cpp )
+target_include_directories( test_cache_dims PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_dims PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCacheDims COMMAND test_cache_dims )
+
+# Printing a data block whose rank is set but whose dimensions were never allocated
+add_executable( test_print_structs print_structs.test.cpp )
+target_include_directories( test_print_structs PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_print_structs PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestPrintStructs COMMAND test_print_structs )
+
+# A failed cache write does not fail the request
+add_executable( test_cache_write_failure cache_write_failure.test.cpp )
+target_include_directories( test_cache_write_failure PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_write_failure PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCacheWriteFailure COMMAND test_cache_write_failure )
+
 add_executable( test_batch_reply batch_reply.test.cpp )
 target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_batch_reply PRIVATE client-static Catch2::Catch2WithMain )
@@ -35,8 +53,20 @@ add_library( test_c_headers OBJECT c_headers.c )
 target_include_directories( test_c_headers PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver ${CMAKE_BINARY_DIR}/source )
 target_link_libraries( test_c_headers PRIVATE client-static )
 
-# A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling
+# A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling.
+# The cases for the client's own write (clientWriteout) are always built; the one for client2's write function only where
+# client2 is (not in 2.10).
 add_executable( test_sigpipe_write sigpipe_write.test.cpp )
 target_include_directories( test_sigpipe_write PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
-target_link_libraries( test_sigpipe_write PRIVATE client2-static Catch2::Catch2WithMain )
+target_link_libraries( test_sigpipe_write PRIVATE client-static Catch2::Catch2WithMain )
+if( TARGET client2-static )
+  target_compile_definitions( test_sigpipe_write PRIVATE UDA_TEST_CLIENT2 )
+  target_link_libraries( test_sigpipe_write PRIVATE client2-static )
+endif()
 add_test( NAME TestSigpipeWrite COMMAND test_sigpipe_write )
+
+# The error stack length read from the wire is bounded by the array that holds the records
+add_executable( test_server_block_errors server_block_errors.test.cpp )
+target_include_directories( test_server_block_errors PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_block_errors PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestServerBlockErrors COMMAND test_server_block_errors )

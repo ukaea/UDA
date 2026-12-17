@@ -1,5 +1,12 @@
 # Building and installing UDA with CMake
 
+## Not built in 2.10
+
+`client2` and `uda_server2` (both experimental, unused in production) are not built or installed: there is no option for
+`client2`, and `-DENABLE_SERVER2=ON` stops the configure with an error. Memcached support is disabled: `NO_MEMCACHE` stays
+`ON` (as before) and `-DNO_MEMCACHE=OFF` is an error; `LibMemcached` is not searched for, so the `uda-*` pkg-config modules and
+the CMake package name no memcached library. The sources are still in the tree.
+
 ## Install layouts
 
 `UDA_INSTALL_LAYOUT` selects where files are installed.
@@ -32,23 +39,56 @@ CMake consumers use the installed package:
 
 ```cmake
 find_package(UDA CONFIG REQUIRED COMPONENTS Client)   # UDA::client_static, UDA::client_shared
-find_package(UDACpp CONFIG REQUIRED)                  # UDA::cpp_static, UDA::cpp_shared
 ```
 
-`ClientShared` and `ClientStatic` request a single core target. `UDACpp` offers
-the corresponding `Shared` and `Static` components. Use the shared components
+`ClientShared` and `ClientStatic` request a single core target. Use the shared component
 when the project only links shared libraries so configuration skips the static
-client's dependencies.
+client's dependencies. `UDA::client_shared` exists only when `client-runtime` is installed.
 
-`UDA::client_shared` and `UDA::cpp_shared` exist only when `client-runtime` is installed.
-The C++ wrapper package requires the same UDA version as the core package.
+The UDA build, and so the Linux packages, installs the C++ wrapper libraries (`libuda_cpp`) and
+headers, but no CMake package for them: there is no `UDACpp` package and no `UDA::cpp_*` target in
+such an install. A CMake project can get them in one of two ways:
+
+- Build the standalone C++ wrapper against the installed core (see
+  [Building the C++ wrapper against an installed client](client_installation.md#building-the-c-wrapper-against-an-installed-client)).
+  It installs the `UDACpp` package:
+
+  ```cmake
+  find_package(UDACpp CONFIG REQUIRED)                  # UDA::cpp_static, UDA::cpp_shared
+  ```
+
+  `UDACpp` offers `Shared` and `Static` components, like the core package. `UDA::cpp_shared`
+  exists only if the wrapper was built with `-DBUILD_SHARED_LIBS=ON`. The C++ wrapper package
+  requires the same UDA version as the core package.
+- Use the installed `libuda_cpp` through the `uda-cpp` pkg-config module, for example with CMake's
+  `FindPkgConfig`.
+
+### C++ standard
+
+The C++ wrapper headers need C++17 or later. Below C++17 they stop with an error that says who sets
+the standard. Who that is depends on how the wrapper was installed:
+
+- **The UDA build and the Linux packages (deb, rpm)** install the wrapper with pkg-config modules
+  only. `uda-cpp` and `uda-fat-cpp` deliberately add no `-std` flag, so that a C++20 project stays on
+  C++20, and publish the minimum as a variable instead. Add it to the build line yourself:
+
+  ```sh
+  g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) main.cpp $(pkg-config --cflags --libs uda-cpp)
+  ```
+
+  A CMake project that uses these modules sets `CMAKE_CXX_STANDARD` to 17 or later. This matters on
+  a compiler whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8; GCC 11 and
+  later default to C++17.
+- **The standalone C++ wrapper build** installs the `UDACpp` CMake package. Its `UDA::cpp_static` and
+  `UDA::cpp_shared` targets require `cxx_std_17`, so a project that links them needs no change.
 
 Non-CMake Unix consumers can use the pkg-config files `uda-client`, `uda-cpp`,
-`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` (`UDA_INSTALL_PKGCONFIG`, on by default).
-The `-shared` variants, such as `uda-client-shared`, work without the private
-dependency metadata needed by archives. For a static consumer, stage the
-development component alone and query the original module name with
-`pkg-config --static`.
+`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` and, in Cap'n Proto builds, `uda-serialisation` (`-shared`)
+(`UDA_INSTALL_PKGCONFIG`, on by default).
+The plain modules list the link flags of the archives' dependencies (OpenSSL, fmt, libxml2) in `Libs.private`, which
+`pkg-config --static` adds; they name no private requirement, so no consumer needs the `.pc` files or headers of those
+libraries. The `-shared` variants, such as `uda-client-shared`, carry no private flags. For a static consumer, stage the
+development component alone and query the original module name with `pkg-config --static`.
 
 `test/consumer`, `test/pkgconfig` and `test/plugin_consumer` check these interfaces.
 `scripts/ci/smoke-installed.sh` runs them against an installed package.

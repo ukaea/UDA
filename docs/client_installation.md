@@ -361,7 +361,9 @@ installed for the same platform and toolchain; an export does not make binary
 libraries portable between compilers or operating systems.
 
 The installed-consumer check in `test/consumer` exercises this contract.
-The standalone C++ wrapper provides its own `UDACpp` package. Standalone
+The UDA build and the Linux packages install the C++ wrapper without a CMake
+package: only the standalone C++ wrapper (below) provides the `UDACpp` package
+and the `UDA::cpp_*` targets. Otherwise use the `uda-cpp` pkg-config module. Standalone
 plugins use the [`Plugin` component](creating_plugins.md#building-against-an-installed-uda).
 
 ## Building the C++ wrapper against an installed client
@@ -402,11 +404,11 @@ to describe the in-tree wrapper, whose archive includes the core objects.
 ## Legacy pkg-config integrations
 
 Existing Unix integrations can continue to use `uda-client`, `uda-cpp`,
-`uda-fat-client`, `uda-fat-cpp` and `uda-plugins`. Only modules whose libraries
-are built are installed. They use package requirements for public RPC headers
-and private requirements for static link dependencies such as OpenSSL and fmt.
-The `-shared` modules allow shared builds to query both compiler and linker flags
-without the private dependency `.pc` files.
+`uda-fat-client`, `uda-fat-cpp` and `uda-plugins` and, in Cap'n Proto builds, `uda-serialisation` (`-shared`). Only modules whose libraries
+are built are installed. They require the public RPC headers' package (libtirpc, where used) and list the link flags of
+the static archives' dependencies (OpenSSL, fmt, libxml2) as `Libs.private`, which `--static` adds. The modules name no
+private requirement, so a consumer needs neither the `.pc` files nor the headers of those libraries. The `-shared` modules
+carry no private flags at all and are the ones to query for a shared build.
 
 ```sh
 export PKG_CONFIG_PATH=/path/to/uda/lib/pkgconfig
@@ -423,6 +425,20 @@ an archive if shared libraries are also installed. Use a C++ linker driver for
 static UDA clients, including callers written in C, because the implementation
 uses C++. C++ wrapper consumers also need Boost headers in their toolchain's
 include search path.
+
+The C++ wrapper headers need C++17 or later, and the `uda-cpp` and `uda-fat-cpp`
+modules add no `-std` flag, so that a C++20 project stays on C++20
+(`pkg-config --variable=cxx_std uda-cpp` prints the minimum, `17`). On a compiler
+whose default is older than C++17, such as GCC 8 on Rocky Linux or RHEL 8, add the
+flag yourself:
+
+```sh
+g++ -std=c++$(pkg-config --variable=cxx_std uda-cpp) -o my_client main.cpp $(pkg-config --cflags --libs uda-cpp)
+```
+
+GCC 11 and later default to C++17. The standalone wrapper's CMake targets
+(`UDA::cpp_static`, `UDA::cpp_shared`) set the standard for you. See
+[C++ standard](cmake.md#c-standard).
 
 `UDA_INSTALL_PKGCONFIG` defaults to `ON` on Unix and `OFF` on Windows. Windows
 integrations should use the CMake exports; the legacy metadata does not claim

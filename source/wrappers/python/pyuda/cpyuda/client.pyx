@@ -223,8 +223,12 @@ def get_data(signal, source, cancellable=False):
     cdef int handle
     uda.udaSetThreadInterruptCancel(_interrupt_setting())
     if cancellable:
-        with nogil:
-            handle = uda.idamGetAPI(c_signal, c_source)
+        _nogil_enter()
+        try:
+            with nogil:
+                handle = uda.idamGetAPI(c_signal, c_source)
+        finally:
+            _nogil_exit()
     else:
         handle = uda.idamGetAPI(c_signal, c_source)
     uda.udaSetThreadInterruptCancel(-1)
@@ -257,8 +261,12 @@ def _get_data_batch_legacy(signals, sources, cancellable=False):
             sources_array[i] = bytes
         uda.udaSetThreadInterruptCancel(_interrupt_setting())
         if cancellable:
-            with nogil:
-                rc = uda.idamGetBatchAPI(signals_array, sources_array, count, handles)
+            _nogil_enter()
+            try:
+                with nogil:
+                    rc = uda.idamGetBatchAPI(signals_array, sources_array, count, handles)
+            finally:
+                _nogil_exit()
         else:
             rc = uda.idamGetBatchAPI(signals_array, sources_array, count, handles)
         uda.udaSetThreadInterruptCancel(-1)
@@ -316,8 +324,12 @@ def get_data_batch(signals, sources, collect=None, cancellable=False):
             sources_array[i] = bytes
         uda.udaSetThreadInterruptCancel(_interrupt_setting())
         if cancellable:
-            with nogil:
-                rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+            _nogil_enter()
+            try:
+                with nogil:
+                    rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+            finally:
+                _nogil_exit()
         else:
             rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
         uda.udaSetThreadInterruptCancel(-1)
@@ -341,7 +353,7 @@ def get_data_batch(signals, sources, collect=None, cancellable=False):
         if have_handles:
             for i in range(count):
                 if items[i].handle >= 0:
-                    uda.udaFree(items[i].handle)  # an exception above left it unclaimed
+                    free_handle(items[i].handle)  # an exception above left it unclaimed
         free(signals_array)
         free(sources_array)
         free(items)

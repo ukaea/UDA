@@ -1,4 +1,5 @@
 #include "handshake_auth.h"
+#include "auth_block_scrub.h"
 
 #include <authentication/auth_error.h>
 #include <authentication/auth_log.h>
@@ -55,21 +56,27 @@ struct Gate {
 
     // Fill in the result and write the audit record. Returns the result so call sites can
     // `return gate.refuse(...)` and read as a list of policy checks.
+    //
+    // `detail` is for the operator: it goes to the auth log and the refusal record. The client is told only
+    // client_message(reason), which names no configuration, path, policy or issuer. `verified_sub` is the token's
+    // sub, passed only when its signature has been verified.
     AuthGateResult refuse(RefusalReason reason,
                           int           error_code,
-                          std::string   message,
-                          RefusalStage  stage = RefusalStage::OidcAuth) const
+                          const std::string& detail,
+                          RefusalStage  stage = RefusalStage::OidcAuth,
+                          std::string   verified_sub = {}) const
     {
         AuthGateResult result;
         result.failed     = true;
         result.error_code = error_code;
-        result.message    = std::move(message);
+        result.message    = client_message(reason);
 
-        RefusalRecord rec = client_refusal(stage, reason, error_code, result.message,
+        RefusalRecord rec = client_refusal(stage, reason, error_code, detail,
                                            client_block->version, client_block->uid);
         if (cfg != nullptr) {
             rec.oidc_issuer = cfg->issuer;
         }
+        rec.oidc_sub = std::move(verified_sub);
         record_refused_request(rec);
 
         return result;
@@ -85,10 +92,7 @@ AuthGateResult check_oidc_client_auth(
 {
     Gate gate{client_block, nullptr};
 
-    // "OAUTH" is an undocumented alias kept for configurations written before the name
-    // settled on OIDC.
-    const bool is_oidc = (auth_mode == "OIDC" || auth_mode == "OAUTH");
-    if (!is_oidc) {
+    if (auth_mode != "OIDC") {
         AUTH_LOG(UDA_LOG_ERROR,
             "Auth: invalid UDA_SERVER_AUTHENTICATION value '%s'; expected OIDC\n",
             auth_mode.c_str());
@@ -141,7 +145,12 @@ AuthGateResult check_oidc_client_auth(
         }
     }
 
-    const std::string token{reinterpret_cast<const char*>(raw_payload), raw_len};
+    std::string token{reinterpret_cast<const char*>(raw_payload), raw_len};
+    // Our copy of the token is zeroed on every way out of this function
+    struct WipeToken {
+        std::string& text;
+        ~WipeToken() { wipe(text); }
+    } wipe_token{token};
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: token validation started (payload_length=%u)\n", raw_len);
 
     // A bearer token on a connection without TLS has been readable by anything on the
@@ -180,6 +189,9 @@ AuthGateResult check_oidc_client_auth(
     try {
         const OidcConfig& cfg = select_provider(config, token);
         gate.cfg = &cfg;
+        if (!fetcher) {
+            fetcher = curl_http_fetcher(cfg);
+        }
         result.auth_payload       = authenticate(token, cfg, fetcher);
         result.provider_name      = cfg.name;
         result.clock_skew_seconds = cfg.clock_skew_seconds;
@@ -187,7 +199,7 @@ AuthGateResult check_oidc_client_auth(
     } catch (const AuthError& e) {
         const int code = authErrorToUdaCode(e.code);
         AUTH_LOG(UDA_LOG_ERROR, "Auth: token validation failed [%d]: %s\n", code, e.what());
-        return gate.refuse(oidc_refusal_reason(e.code), code, e.what());
+        return gate.refuse(oidc_refusal_reason(e.code), code, e.what(), RefusalStage::OidcAuth, e.sub);
     } catch (const std::exception& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: unexpected exception: %s\n", e.what());
         return gate.refuse(RefusalReason::OidcTokenInvalid, 999, e.what());

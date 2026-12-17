@@ -101,14 +101,14 @@ bool_t xdr_meta(XDR* xdrs, DATA_BLOCK* str)
 // Prevents a malicious peer from forcing huge allocation before authentication is checked.
 static constexpr unsigned int MAX_AUTH_PAYLOAD_LENGTH = UDA_MAX_AUTH_PAYLOAD_LENGTH;
 
-// After the handshake the server has no use for the token: authentication is established
-// once per connection, and the claims from that one verification are what the rest of the
-// session runs on. The client still sends the block on every request — the wire format is
-// fixed by the protocol version, not by what either side currently wants — so the bytes
-// must still be consumed or the XDR stream desynchronises. Consuming them into a reusable
-// scratch buffer means no allocation and no parsing per request.
+// The server has no use for a token except at the handshake, and then only if it verifies tokens: authentication is
+// established once per connection, and the claims from that one verification are what the rest of the session runs on.
+// A client sends the block in the handshake only, but the block is self-describing, so a server that does not want the
+// token (authentication off, or any CLIENT_BLOCK after the handshake) must still consume the bytes or the XDR stream
+// desynchronises. Consuming them into a reusable scratch buffer means no allocation and no parsing. The scratch is
+// zeroed afterwards, so the token does not linger in it.
 //
-// Set by the server once the handshake is complete. The client never sets it.
+// Set by the server: on for a server that does not verify tokens and after the handshake. The client never sets it.
 static bool g_discard_auth_payload = false;
 
 void udaDiscardAuthenticationPayload(bool discard) { g_discard_auth_payload = discard; }
@@ -140,8 +140,13 @@ bool_t xdr_authentication_block(XDR* xdrs, AUTHENTICATION_BLOCK* str)
             static unsigned char scratch[MAX_AUTH_PAYLOAD_LENGTH];
             free(str->payload);
             str->payload = nullptr;
-            return rc && xdr_vector(xdrs, reinterpret_cast<char*>(scratch), static_cast<int>(str->payload_length),
-                                    sizeof(unsigned char), reinterpret_cast<xdrproc_t>(xdr_u_char));
+            const bool read = xdr_vector(xdrs, reinterpret_cast<char*>(scratch), static_cast<int>(str->payload_length),
+                                         sizeof(unsigned char), reinterpret_cast<xdrproc_t>(xdr_u_char)) != 0;
+            volatile unsigned char* bytes = scratch; // not optimised away: this is the point
+            for (unsigned int i = 0; i < str->payload_length; ++i) {
+                bytes[i] = 0;
+            }
+            return rc && read;
         }
 
         if (xdrs->x_op == XDR_DECODE) {
@@ -331,6 +336,16 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
     rc = rc && xdr_u_int(xdrs, &str->idamerrorstack.nerrors);
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 rc[3] = %d, error = %d\n", rc, str->idamerrorstack.nerrors);
 
+    // The record count comes from the peer but the records go into a fixed array: refuse a count the array cannot hold
+    if (rc && str->idamerrorstack.nerrors > UDA_MAX_ERRORS) {
+        UDA_LOG(UDA_LOG_ERROR, "Server #1 error stack size %u exceeds the maximum %d\n", str->idamerrorstack.nerrors,
+                UDA_MAX_ERRORS);
+        if (xdrs->x_op == XDR_DECODE) {
+            str->idamerrorstack.nerrors = 0; // leave no partial stack for the caller to use
+        }
+        return 0;
+    }
+
     rc = rc && WrapXDRString(xdrs, (char*)str->msg, STRING_LENGTH);
 
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 rc[4] = %d, strlen = %zd\n", rc, strlen(str->msg));
@@ -354,6 +369,10 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
 
 bool_t xdr_server2(XDR* xdrs, SERVER_BLOCK* str)
 {
+    if (str->idamerrorstack.nerrors > UDA_MAX_ERRORS) { // see xdr_server1
+        return 0;
+    }
+
     int rc = 1;
     for (unsigned int i = 0; i < str->idamerrorstack.nerrors; i++) {
         rc = rc && xdr_int(xdrs, &str->idamerrorstack.idamerror[i].type) &&

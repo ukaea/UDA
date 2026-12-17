@@ -51,9 +51,10 @@ void open_refusal_log(const char* logdir)
     if (g_fd >= 0) {
         close(g_fd);
     }
+    // O_CLOEXEC: no helper the server execs may inherit the audit trail's descriptor.
     // Always O_APPEND: this is an audit trail, and the server forks per connection.
     // Opening it for truncation would let each new connection erase its predecessors.
-    g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+    g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
     // Capture the reason now: anything called below (UDA_LOG included) may overwrite errno.
     std::string reason = g_fd < 0 ? strerror(errno) : "";
 
@@ -66,7 +67,7 @@ void open_refusal_log(const char* logdir)
         if (ec) {
             reason = "cannot create directory: " + ec.message();
         } else {
-            g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0640);
+            g_fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
             if (g_fd < 0) {
                 reason = strerror(errno);
             }
@@ -159,6 +160,50 @@ const char* reason_code_str(RefusalReason r) noexcept
         case RefusalReason::ClientBlockMalformed:     return "CLIENT_BLOCK_MALFORMED";
     }
     return "UNKNOWN";
+}
+
+std::string client_message(RefusalReason r)
+{
+    const char* text = "Authentication failed";
+    switch (r) {
+        case RefusalReason::OidcTokenMissing:
+            text = "No bearer token provided; set UDA_AUTH_TOKEN";
+            break;
+        case RefusalReason::OidcTokenExpired:
+            text = "Bearer token has expired";
+            break;
+        case RefusalReason::OidcTokenBadIssuer:
+            text = "Bearer token issuer is not trusted by this server";
+            break;
+        case RefusalReason::OidcTokenBadAudience:
+            text = "Bearer token audience is not accepted by this server";
+            break;
+        case RefusalReason::OidcTokenInvalid:
+            text = "Bearer token is invalid";
+            break;
+        case RefusalReason::OidcClaimPolicyFailed:
+            text = "Bearer token does not satisfy this server's access policy";
+            break;
+        case RefusalReason::OidcDiscoveryFailed:
+        case RefusalReason::OidcJwksFetchFailed:
+        case RefusalReason::OidcIdpUnreachable:
+            text = "Server could not verify the token with its identity provider; try later or contact the "
+                   "administrator";
+            break;
+        case RefusalReason::OidcConfigInvalid:
+            text = "Server authentication is misconfigured; contact the administrator";
+            break;
+        case RefusalReason::OidcTokenWithoutTls:
+            text = "Bearer token refused: the connection is not encrypted; the server administrator must enable TLS";
+            break;
+        case RefusalReason::ClientProtocolTooOld:
+            text = "OIDC authentication requires UDA client protocol version 11 or later; upgrade the UDA client "
+                   "library";
+            break;
+        default:
+            break;
+    }
+    return std::string(text) + " [reason=" + reason_code_str(r) + "]";
 }
 
 // One table gives the token_error tag of every reason, so a caller cannot pair a reason
@@ -281,7 +326,7 @@ std::string format_refusal_record(const RefusalRecord& rec)
     // OIDC fields — only present on OidcAuth stage
     put(j, "token_error",     token_error_str(rec.reason));
     put(j, "oidc_issuer",     rec.oidc_issuer);
-    put(j, "oidc_sub_sha256", rec.oidc_sub_sha256);
+    put(j, "oidc_sub",        rec.oidc_sub);
 
     // Protocol / client block detail
     put(j, "decode_error", rec.decode_error);

@@ -11,5 +11,4 @@ Version: @PROJECT_VERSION@
 Cflags: -DFATCLIENT -I${includedir}
 Libs: -L${libdir} -lfatuda_client
 Requires: @UDA_PC_REQUIRES@
-Requires.private: @UDA_PC_REQUIRES_PRIVATE@
 Libs.private: @UDA_PC_LIBS_PRIVATE@

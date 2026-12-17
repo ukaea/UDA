@@ -5,9 +5,7 @@
 #include <clientserver/initStructs.h>
 
 #ifdef UDA_CLIENT2
-#  include <client2/udaGetAPI.h>
-#  include <client2/udaPutAPI.h>
-#  include <client2/accAPI.h>
+#  error "client2 is not built or installed in UDA 2.10: do not define UDA_CLIENT2"
 #else
 #  include <client/udaGetAPI.h>
 #  include <client/udaPutAPI.h>

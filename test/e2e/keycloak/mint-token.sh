@@ -11,7 +11,10 @@ set -euo pipefail
 #   ./mint-token.sh sam       # uda-partner realm: in that realm's /uda-users group, no role
 
 mode=${1:-alice}
-base_url=${KEYCLOAK_URL:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}}
+base_url=${KEYCLOAK_URL:-https://${KEYCLOAK_HOST:-localhost}:${KEYCLOAK_PORT:-8443}}
+# Keycloak is served over HTTPS with the rig's test CA: curl trusts it through CURL_CA_BUNDLE when the caller has not set one.
+_certdir=${UDA_E2E_CERTDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs}
+[ -z "${CURL_CA_BUNDLE:-}" ] && [ -s "$_certdir/ca.pem" ] && export CURL_CA_BUNDLE="$_certdir/ca.pem"
 realm=${KEYCLOAK_REALM:-uda-test}
 client_id=${KEYCLOAK_CLIENT_ID:-uda-client}
 client_secret=${KEYCLOAK_CLIENT_SECRET:-uda-test-secret}

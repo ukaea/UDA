@@ -10,6 +10,8 @@
 #include <system_error>
 #include <vector>
 #include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
@@ -322,7 +324,12 @@ TEST_CASE("Plugin redirection restores streams and only removes its own temporar
         const auto inheritable_before = inheritable_descriptor_count();
         uda::PluginOutputCapture capture;
         REQUIRE(capture.status() == 0);
-        REQUIRE(std::distance(fs::directory_iterator(directory.path), fs::directory_iterator{}) == 2);
+        // The temporary redirect file has no name once opened (on POSIX), so a session that ends without closing it
+        // leaves nothing behind: only the fixed file made earlier is in the directory while capturing.
+        REQUIRE(std::distance(fs::directory_iterator(directory.path), fs::directory_iterator{}) == 1);
+        for (const auto& entry : fs::directory_iterator(directory.path)) {
+            REQUIRE(entry.path().filename().string().rfind("idamPLUGIN", 0) == std::string::npos);
+        }
         // Same for the mkstemp temporary redirect file (inherited by popen children otherwise).
         REQUIRE(inheritable_descriptor_count() == inheritable_before);
     }
@@ -334,3 +341,28 @@ TEST_CASE("Plugin redirection restores streams and only removes its own temporar
     REQUIRE(descriptor_count() == before);
 #endif
 }
+
+#if defined(__linux__) || defined(__APPLE__)
+TEST_CASE("A session ended by _exit while capturing plugin output leaves no temporary file")
+{
+    TestDirectory directory;
+    REQUIRE(unsetenv("UDA_PLUGIN_REDIRECT_FILE") == 0);
+    REQUIRE(setenv("UDA_PLUGIN_REDIRECT_DIR", directory.path.c_str(), 1) == 0);
+
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        // As abort_session does: no destructors, no close()
+        uda::PluginOutputCapture capture;
+        if (capture.status() != 0) _exit(2);
+        std::fputs("plugin output\n", stdout);
+        _exit(151);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 151);
+    REQUIRE(std::distance(fs::directory_iterator(directory.path), fs::directory_iterator{}) == 0);
+    REQUIRE(unsetenv("UDA_PLUGIN_REDIRECT_DIR") == 0);
+}
+#endif

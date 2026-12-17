@@ -11,6 +11,7 @@ endif()
 include( plugins )
 
 uda_plugin(
+  TEST_PLUGIN
   NAME TEMPLATEPLUGIN
   INTERFACE_VERSION 2
   ENTRY_FUNC templatePlugin

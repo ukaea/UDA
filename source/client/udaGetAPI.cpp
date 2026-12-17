@@ -295,11 +295,13 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
         startup = false;
     }
 
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
     if ((err = makeClientRequestBlock(&data_object, &data_source, 1, &request_block)) != 0) {
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        freeRequestBlock(&request_block);
         udaUnlockThread();
         return -err;
     }
@@ -336,6 +338,39 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
     return handle;
 }
 
+// Batch failures that happen before anything is sent, and the error helpers shared with the policy API below
+
+static UDA_BATCH_ERROR batchError(int index, int code, const char* message)
+{
+    UDA_BATCH_ERROR error{};
+    error.index = index;
+    error.code = code;
+    copyString(message && *message ? message : "Unable to complete batch request", error.message,
+               sizeof(error.message));
+    return error;
+}
+
+// Report a failure of the whole call: describe it in `failure` and in the client's error stack, where the accessors of
+// the single-request API (getIdamErrorCode and getIdamErrorMsg on the returned code) look for it.
+static int publishBatchError(const UDA_BATCH_ERROR& error, UDA_BATCH_ERROR* failure)
+{
+    if (failure != nullptr) {
+        *failure = error;
+    }
+    // The error is usually on the stack already (put there by the call that failed): only write it when it is not,
+    // so that the original record, with its location, is kept
+    auto* stack = getUdaServerErrorStack();
+    if (stack->nerrors == 0 || stack->idamerror[0].code != error.code ||
+        strcmp(stack->idamerror[0].msg, error.message) != 0) {
+        stack->nerrors = 0;
+        initUdaErrorStack();
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, error.code, error.message);
+        concatUdaError(stack);
+        closeUdaError();
+    }
+    return error.code > 0 ? -error.code : error.code;
+}
+
 int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles)
 {
     return idamGetBatchAPIWithHost(signals, sources, count, handles, nullptr, 0);
@@ -343,16 +378,18 @@ int idamGetBatchAPI(const char** signals, const char** sources, int count, int* 
 
 int idamGetBatchAPIWithHost(const char** signals, const char** sources, int count, int* handles, const char* host, int port)
 {
+    // Lock the thread: the error stack is shared, so nothing, an argument error included, may touch it before this
+    udaLockThread();
+
     if (count < 0 || (count > 0 && (signals == nullptr || sources == nullptr || handles == nullptr))) {
-        initUdaErrorStack();
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_INVALID_BATCH_ARGUMENT, "Invalid batch arguments");
-        return -UDA_INVALID_BATCH_ARGUMENT; // Rather than crash on them
+        // Rather than crash on them. The client's error accessors read the stack of the last server reply for a
+        // failed call, so the error goes there, as for the policy API.
+        const int rc = publishBatchError(batchError(-1, UDA_INVALID_BATCH_ARGUMENT, "Invalid batch arguments"), nullptr);
+        udaUnlockThread();
+        return rc;
     }
 
     CLIENT_FLAGS* client_flags = udaClientFlags();
-
-    // Lock the thread
-    udaLockThread();
 
     if (host != nullptr) {
         putIdamServerHost(host);
@@ -379,8 +416,9 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     static bool reopen_logs = true;
 
     if (udaStartup(0, client_flags, &reopen_logs) != 0) {
+        const int rc = publishBatchError(batchError(-1, PROBLEM_OPENING_LOGS, "Unable to open client logs"), nullptr);
         udaUnlockThread();
-        return PROBLEM_OPENING_LOGS;
+        return rc;
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "Returned from udaStartup\n");
@@ -416,10 +454,17 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
     }
 
     int err = 0;
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
     if ((err = makeClientRequestBlock(signals, sources, count, &request_block)) != 0) {
         if (udaNumErrors() == 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        // Make this call's error the one the error accessors report, not that of an earlier server reply
+        auto* stack = getUdaServerErrorStack();
+        stack->nerrors = 0;
+        concatUdaError(stack);
+        closeUdaError();
+        freeRequestBlock(&request_block);
         udaUnlockThread();
         return -err;
     }
@@ -455,37 +500,6 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
 
 //----------------------------------------------------------------------------------------------------------------------
 // Batch requests with an error policy
-
-static UDA_BATCH_ERROR batchError(int index, int code, const char* message)
-{
-    UDA_BATCH_ERROR error{};
-    error.index = index;
-    error.code = code;
-    copyString(message && *message ? message : "Unable to complete batch request", error.message,
-               sizeof(error.message));
-    return error;
-}
-
-// Report a failure of the whole call: describe it in `failure` and in the client's error stack, where the accessors of
-// the single-request API (getIdamErrorCode and getIdamErrorMsg on the returned code) look for it.
-static int publishBatchError(const UDA_BATCH_ERROR& error, UDA_BATCH_ERROR* failure)
-{
-    if (failure != nullptr) {
-        *failure = error;
-    }
-    // The error is usually on the stack already (put there by the call that failed): only write it when it is not,
-    // so that the original record, with its location, is kept
-    auto* stack = getUdaServerErrorStack();
-    if (stack->nerrors == 0 || stack->idamerror[0].code != error.code ||
-        strcmp(stack->idamerror[0].msg, error.message) != 0) {
-        stack->nerrors = 0;
-        initUdaErrorStack();
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, error.code, error.message);
-        concatUdaError(stack);
-        closeUdaError();
-    }
-    return error.code > 0 ? -error.code : error.code;
-}
 
 #ifndef FATCLIENT
 // The error the client recorded for a failed exchange (its first stack entry), else the return code itself
@@ -631,6 +645,12 @@ static int getBatch(const char** signals, const char** sources, int count, UDA_B
 int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
                               UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure, const char* host, int port)
 {
+    // The error stack is shared: take the lock before anything, an argument error included, touches it
+    struct ThreadLock {
+        ThreadLock() { udaLockThread(); }
+        ~ThreadLock() { udaUnlockThread(); }
+    } lock;
+
     initBatchResults(items, count, failure);
     if (count < 0 || (count > 0 && (signals == nullptr || sources == nullptr || items == nullptr)) ||
         (policy != UDA_BATCH_RAISE && policy != UDA_BATCH_COLLECT)) {
@@ -645,11 +665,6 @@ int idamGetBatchAPIExWithHost(const char** signals, const char** sources, int co
     return publishBatchError(batchError(-1, UDA_BATCH_UNSUPPORTED, "Batch error policies require the network client"),
                              failure);
 #else
-    struct ThreadLock {
-        ThreadLock() { udaLockThread(); }
-        ~ThreadLock() { udaUnlockThread(); }
-    } lock;
-
     if (host != nullptr) {
         putIdamServerHost(host);
     }

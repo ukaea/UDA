@@ -145,6 +145,72 @@ if find "$core_prefix" \( -name 'lib*uda_*.so.2' -o -name 'lib*uda_*.2.dylib' \)
   exit 1
 fi
 
+# The package carries no copy of a third-party dependency: jwt-cpp is fetched at build time and only linked, and its own
+# headers and CMake files (installed by its unconditional install rules on CMake before 3.28) must not reach the prefix.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  manifest="$build_dir/install_manifest.txt"
+  if [[ -f "$manifest" ]]; then
+    if grep -Eq '/(jwt-cpp|nlohmann|toml\+\+)(/|-)|/jwt-cpp-[a-z-]+\.cmake$' "$manifest"; then
+      echo "error: the installation contains files of a third-party header-only dependency:" >&2
+      grep -E '/(jwt-cpp|nlohmann|toml\+\+)(/|-)|/jwt-cpp-[a-z-]+\.cmake$' "$manifest" | head >&2
+      exit 1
+    fi
+  fi
+fi
+
+# No installed header may include nlohmann/json: a consumer of the installed headers has no reason to have it. (The claims
+# reach a plugin through the opaque AUTH_PAYLOAD; authentication/claims.h is not installed.) And the host header
+# server/pluginInterface.h is C: it must compile as C.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manifest.txt" ]]; then
+  nlohmann_headers=$(grep -E '\.(h|hpp)$' "$build_dir/install_manifest.txt" | xargs grep -l 'nlohmann' 2>/dev/null || true)
+  if [[ -n "$nlohmann_headers" ]]; then
+    echo "error: installed headers include or name nlohmann/json:" >&2
+    echo "$nlohmann_headers" >&2
+    exit 1
+  fi
+  plugin_interface_h=$(grep '/server/pluginInterface\.h$' "$build_dir/install_manifest.txt" | sed -n '1p')
+  if [[ -n "$plugin_interface_h" ]]; then
+    include_dir=$(dirname "$(dirname "$plugin_interface_h")")
+    tirpc_flags=$(pkg-config --cflags libtirpc 2>/dev/null || true)
+    printf '#include <server/pluginInterface.h>\nint main(void) { (void)udaInvokePlugin; return 0; }\n' > "$work/pi.c"
+    # shellcheck disable=SC2086
+    ${CC:-cc} -std=c99 -Wall -Werror -fsyntax-only "-I$include_dir" $tirpc_flags "$work/pi.c" \
+      || { echo "error: the installed server/pluginInterface.h does not compile as C" >&2; exit 1; }
+  fi
+fi
+
+# The test plugins (TESTPLUGIN, TEMPLATEPLUGIN, LEGACYTEST) are installed but not registered by default: udaPlugins.conf
+# must not name them, udaPlugins.test.conf (the opt-in) must, and "install_plugin install" must be able to add one.
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -f "$build_dir/install_manifest.txt" ]]; then
+  default_conf=$(grep '/udaPlugins\.conf$' "$build_dir/install_manifest.txt" | sed -n '1p')
+  if [[ -n "$default_conf" ]]; then
+    conf_dir=$(dirname "$default_conf")
+    test_conf="$conf_dir/udaPlugins.test.conf"
+    [[ -f "$test_conf" ]] || { echo "error: $test_conf is not installed" >&2; exit 1; }
+    # Everything registered by default is registered in the opt-in file too
+    while IFS= read -r line; do
+      grep -qxF -- "$line" "$test_conf" || { echo "error: '$line' is in udaPlugins.conf but not in udaPlugins.test.conf" >&2; exit 1; }
+    done < "$default_conf"
+    found_test_plugin=0
+    for name in TESTPLUGIN TEMPLATEPLUGIN LEGACYTEST; do
+      grep -q "^$name," "$test_conf" || continue   # not built in this configuration
+      found_test_plugin=1
+      if grep -q "^$name," "$default_conf"; then
+        echo "error: test plugin $name is registered in the default $default_conf" >&2
+        exit 1
+      fi
+      [[ -f "$conf_dir/udaPlugins_$name.conf" ]] || { echo "error: $conf_dir/udaPlugins_$name.conf is not installed" >&2; exit 1; }
+    done
+    # Opt-in with install_plugin, on a copy of the installed configuration
+    install_plugin_script=$(grep '/bin/install_plugin$' "$build_dir/install_manifest.txt" | sed -n '1p')
+    if [[ $found_test_plugin == 1 && -n "$install_plugin_script" ]] && command -v python3 >/dev/null; then
+      cp "$conf_dir"/udaPlugins*.conf "$work/"
+      python3 "$install_plugin_script" --config-dir "$work" install TESTPLUGIN
+      grep -q '^TESTPLUGIN,' "$work/udaPlugins.conf" || { echo "error: install_plugin did not register TESTPLUGIN" >&2; exit 1; }
+    fi
+  fi
+fi
+
 # Each runtime component must hold its own shared libraries, so that installing a component alone is enough to run
 # against it. A library whose install rule has no component lands in the default one and is lost here.
 component_has() {
@@ -221,8 +287,64 @@ for d in ${system_pc_dirs[@]+"${system_pc_dirs[@]}"}; do
   done
 done
 
-for linkage in shared shared-only static; do
+# The plain modules name no private requirement (Libs.private carries the link flags instead), so a consumer needs neither
+# the .pc files nor the headers of fmt, libxml2 or OpenSSL: leave their metadata out and query and build as a consumer.
+nodev_pc_dir="$work/system-pc-nodev"
+mkdir -p "$nodev_pc_dir"
+for f in "$system_pc_dir"/*.pc; do
+  case "$(basename "$f")" in fmt.pc|libxml-2.0.pc|openssl.pc|libssl.pc|libcrypto.pc|libmemcached.pc) ;; *) ln -s "$(readlink "$f")" "$nodev_pc_dir/" ;; esac
+done
+core_pc=$(pkgconfig_dir "$core_prefix")
+for module in uda-client uda-client-shared; do
+  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --cflags --libs "$module" >/dev/null \
+    || { echo "error: pkg-config $module needs more than the UDA metadata and libtirpc" >&2; exit 1; }
+done
+if grep -rq '^Requires.private:' "$core_pc"/uda-*.pc; then
+  echo "error: a uda-*.pc module names Requires.private" >&2
+  grep -r '^Requires.private:' "$core_pc"/uda-*.pc >&2
+  exit 1
+fi
+static_libs=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --static --libs uda-client)
+for lib in -lssl -lcrypto -lfmt; do
+  [[ " $static_libs " == *" $lib "* ]] || { echo "error: pkg-config --static --libs uda-client lacks $lib: $static_libs" >&2; exit 1; }
+done
+# libuda_plugins.a needs fmt: it must come first on a static fat-client link line
+if PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --exists uda-fat-client 2>/dev/null; then
+  fat_libs=" $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$nodev_pc_dir" pkg-config --static --libs uda-fat-client) "
+  prefix=${fat_libs%% -luda_plugins *}
+  [[ "$fat_libs" == *" -luda_plugins "* && "$prefix " != *" -lfmt "* ]] \
+    || { echo "error: -luda_plugins must precede -lfmt in pkg-config --static --libs uda-fat-client:$fat_libs" >&2; exit 1; }
+fi
+
+# With Cap'n Proto: uda-serialisation (2.9.3 had -luda_serialisation in uda-client.pc) is a module of its own. The
+# development component alone is the static one, which must carry what the archive needs.
+if grep -q '^ENABLE_CAPNP:BOOL=ON' "$build_dir/CMakeCache.txt" 2>/dev/null && [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+  static_pc=$(pkgconfig_dir "$static_prefix")
+  for module in uda-serialisation uda-serialisation-shared; do
+    [[ -f "$core_pc/$module.pc" ]] || { echo "error: $module.pc is not installed" >&2; exit 1; }
+  done
+  ser_pc_path="$static_pc:$system_pc_dir"
+  ser_libs=$(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$ser_pc_path" pkg-config --static --libs uda-serialisation)
+  for lib in -luda_serialisation -lcapnp -lkj; do
+    [[ " $ser_libs " == *" $lib "* ]] || { echo "error: pkg-config --static --libs uda-serialisation lacks $lib: $ser_libs" >&2; exit 1; }
+  done
+  # The archive must link: take the address of an API function
+  printf '#include <serialisation/capnp_serialisation.h>\nint main() { return uda_capnp_num_children == nullptr; }\n' > "$work/ser.cpp"
+  # shellcheck disable=SC2046
+  "${CXX:-c++}" -std=c++17 "$work/ser.cpp" -o "$work/ser-static" \
+    $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$ser_pc_path" pkg-config --static --cflags --libs uda-serialisation) \
+    || { echo "error: a static link of uda-serialisation failed" >&2; exit 1; }
+  "$work/ser-static"
+  # shellcheck disable=SC2046
+  "${CXX:-c++}" -std=c++17 "$work/ser.cpp" -o "$work/ser-shared" \
+    $(PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$core_pc:$system_pc_dir" pkg-config --cflags --libs uda-serialisation-shared) \
+    || { echo "error: a shared link of uda-serialisation-shared failed" >&2; exit 1; }
+fi
+
+for linkage in shared shared-nodev shared-only static; do
   pc_path=$(pkgconfig_dir "$core_prefix")
+  linkage_system_pc_dir=$system_pc_dir
+  if [[ "$linkage" == shared-nodev ]]; then linkage_system_pc_dir=$nodev_pc_dir; fi
   pc_static=OFF
   pc_shared_only=OFF
   if [[ "$linkage" == static ]]; then
@@ -231,7 +353,7 @@ for linkage in shared shared-only static; do
   elif [[ "$linkage" == shared-only ]]; then
     pc_shared_only=ON
   fi
-  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$system_pc_dir" \
+  PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$pc_path:$linkage_system_pc_dir" \
     cmake -G "$generator" -S "$root/test/pkgconfig" -B "$work/pkgconfig-$linkage" \
       -DCMAKE_BUILD_TYPE="$config" "-DUDA_PC_STATIC=$pc_static" "-DUDA_PC_SHARED_ONLY=$pc_shared_only" ${cxx14_args[@]+"${cxx14_args[@]}"} ${cmake_args[@]+"${cmake_args[@]}"}
   run_build_and_test "$work/pkgconfig-$linkage"
