@@ -5,6 +5,7 @@
 #include <cstring>
 #ifndef _WIN32
 #  include <fcntl.h>
+#  include <unistd.h>
 #endif
 
 #include <clientserver/errorLog.h>
@@ -118,6 +119,13 @@ int PluginStreamRedirect::open()
         file_.reset(::fdopen(fd.get(), "a"));
         if (file_) {
             fd.release(); // fdopen takes ownership on success.
+#ifndef _WIN32
+            // Nothing reopens the file by name, so remove the name at once: the captured output lives on through the
+            // descriptor, and a session that ends without close() (abort_session calls _exit) leaves nothing behind.
+            if (::unlink(temporary_path_.c_str()) == 0) {
+                temporary_path_.clear();
+            }
+#endif
         } else {
             fd.reset();
             close();
