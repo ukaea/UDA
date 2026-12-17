@@ -90,6 +90,13 @@ ClaimPolicy ClaimPolicy::parse(const std::string& spec)
         const std::string rule_str = trim(raw_rule);
         if (rule_str.empty()) continue;
 
+        // split() drops a trailing empty field, so "sub:equals:a:" would read as value "a".
+        // A rule never needs to end in a colon; refuse it rather than change its meaning.
+        if (rule_str.back() == ':') {
+            throw std::invalid_argument(
+                "Malformed claim rule (must not end in ':'): " + rule_str);
+        }
+
         const auto parts = split(rule_str, ':');
         if (parts.size() < 2) {
             throw std::invalid_argument(
