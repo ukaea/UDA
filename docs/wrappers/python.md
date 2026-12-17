@@ -125,14 +125,15 @@ threads may:
 - release references to earlier results, or to numpy arrays taken from them. The native
   free is deferred and performed as soon as the request has returned, raised or been
   cancelled;
-- use numpy arrays they already obtained; and
+- use numpy arrays they already obtained (see below); and
 - call `Client.cancel()`.
 
 Other threads must not do anything else with PyUDA while it is in flight:
 
 - do not read any attribute of an earlier result or signal (`data`, `time`, `dims`,
-  `label`, ...). These are read lazily from client memory that the request may
-  reallocate;
+  `label`, ...), or of anything obtained from one (dimensions, `time`, tree nodes).
+  These are read lazily from client memory that the request may reallocate. Only numpy
+  arrays already obtained are safe to use;
 - do not start any other request, including another cancellable one;
 - do not call `close_connection()`, `reset_connection()` or set a client property.
 
