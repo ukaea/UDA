@@ -121,12 +121,19 @@ ClaimPolicy ClaimPolicy::parse(const std::string& spec)
         rule.path = trim(rule.path);
         rule.op   = parse_op(trim(parts[op_idx]));
 
-        if (parts.size() > op_idx + 1) {
+        if (rule.op == ClaimOp::Exists) {
+            // exists tests presence only. A value ("groups:exists:admin") would be silently
+            // dropped and read as stricter than it is, so it is refused.
+            if (parts.size() > op_idx + 1) {
+                throw std::invalid_argument(
+                    "Claim rule op 'exists' takes no value (use equals or contains): " + rule_str);
+            }
+        } else if (parts.size() > op_idx + 1) {
             rule.value = parts[op_idx + 1];
             for (size_t i = op_idx + 2; i < parts.size(); ++i) {
                 rule.value += ':' + parts[i];
             }
-        } else if (rule.op != ClaimOp::Exists) {
+        } else {
             throw std::invalid_argument(
                 "Claim rule op '" + trim(parts[op_idx]) + "' requires a value: " + rule_str);
         }
