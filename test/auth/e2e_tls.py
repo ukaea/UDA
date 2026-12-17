@@ -405,6 +405,15 @@ def integration(server, library, plugin):
             rig.close()
         print("ok token not sent over plain TCP")
 
+        # An HTTPS issuer whose CA the server does not trust (no UDA_SERVER_OIDC_CA_BUNDLE): 702, documented for exactly this
+        rig, results, _ = run_cell("untrusted-issuer-ca", ca_bundle=False)
+        try:
+            assert abs(results[0]["error"]) == 702, f"an issuer with an untrusted certificate must be refused with 702: {results[0]}"
+            assert not rig.pdp.requests, "the plugin ran although the issuer's certificate is not trusted"
+        finally:
+            rig.close()
+        print("ok untrusted issuer certificate refused -> 702")
+
         # A plain-HTTP issuer is refused by the server without the HTTP override
         rig, results, _ = run_cell("http-issuer", issuer_scheme="http", ca_bundle=False)
         try:
