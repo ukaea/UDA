@@ -8,6 +8,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <fstream>
 #include <string>
 
@@ -263,4 +266,52 @@ TEST_CASE("oidc_sub is written in plain text when set and omitted when not", "[r
     const auto j = parse_record(rec);
     REQUIRE(j.contains("oidc_sub"));
     CHECK(j["oidc_sub"] == "alice \"the\" admin"); // JSON escaping keeps it one line
+}
+
+TEST_CASE("the log descriptor is not inherited across exec", "[refusal_log]")
+{
+    // The server forks and execs helpers; an audit log fd that leaked into them would let
+    // them write to it, and would keep it open after the server closes it.
+    const std::string dir  = "./";
+    const std::string path = dir + "refused_requests.log";
+    std::remove(path.c_str());
+
+    SECTION("created by the first open") {
+        open_refusal_log(dir.c_str());
+    }
+    SECTION("created by the retry after the directory is made") {
+        const std::string sub = "./refusal_cloexec_dir/";
+        std::remove((sub + "refused_requests.log").c_str());
+        rmdir(sub.c_str());
+        open_refusal_log(sub.c_str());
+        struct stat st {};
+        REQUIRE(stat((sub + "refused_requests.log").c_str(), &st) == 0);
+        int found = 0;
+        for (int fd = 3; fd < 1024; ++fd) {
+            struct stat fst {};
+            if (fstat(fd, &fst) == 0 && fst.st_ino == st.st_ino && fst.st_dev == st.st_dev) {
+                ++found;
+                CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+            }
+        }
+        close_refusal_log();
+        std::remove((sub + "refused_requests.log").c_str());
+        rmdir(sub.c_str());
+        REQUIRE(found == 1);
+        return;
+    }
+
+    struct stat st {};
+    REQUIRE(stat(path.c_str(), &st) == 0);
+    int found = 0;
+    for (int fd = 3; fd < 1024; ++fd) {
+        struct stat fst {};
+        if (fstat(fd, &fst) == 0 && fst.st_ino == st.st_ino && fst.st_dev == st.st_dev) {
+            ++found;
+            CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+        }
+    }
+    close_refusal_log();
+    std::remove(path.c_str());
+    REQUIRE(found == 1);
 }
