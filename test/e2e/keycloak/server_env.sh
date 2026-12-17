@@ -5,7 +5,7 @@
 # Source it, do not execute it:  source ./server_env.sh /path/to/install
 #
 # UDA_E2E_MODE selects the authentication posture:
-#   none   plain TCP, no OIDC       (baseline: proves the transport works)
+#   none   no OIDC, still server-only TLS (the TLS mode is exported for every mode; there is no plain-TCP mode)
 #   oidc   OIDC with a claim policy (the real subject of the tests)
 #   multi  OIDC with several identity providers, read from the TOML file named by
 #          UDA_E2E_AUTH_CONFIG (becomes UDA_SERVER_AUTH_CONFIG)
@@ -30,6 +30,23 @@ source "$UDA_INSTALL/etc/udaserver.cfg" > /dev/null 2>&1
 case "$__saved_opts" in *e*) set -e ;; esac
 case "$__saved_opts" in *u*) set -u ;; esac
 unset __saved_opts
+
+# TLS. The server presents the rig's test certificate and the cfg never sees a token over plain TCP: there is no
+# cleartext override anywhere in this rig. The certificates come from gen-test-certs.sh. The identity provider is
+# reached over HTTPS too: UDA_SERVER_OIDC_CA_BUNDLE gives the server the test CA for those fetches, so nothing is
+# installed in the system trust store.
+UDA_E2E_CERTDIR=${UDA_E2E_CERTDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs}
+if [ ! -s "$UDA_E2E_CERTDIR/server.pem" ]; then
+    echo "server_env.sh: no test certificates in $UDA_E2E_CERTDIR (run gen-test-certs.sh)" >&2
+    return 1 2>/dev/null || exit 1
+fi
+export UDA_SERVER_TLS_MODE=server
+export UDA_SERVER_TLS_CERT="$UDA_E2E_CERTDIR/server.pem"
+export UDA_SERVER_TLS_KEY="$UDA_E2E_CERTDIR/server.key"
+export UDA_SERVER_OIDC_CA_BUNDLE="$UDA_E2E_CERTDIR/ca.pem"
+if [ -n "${UDA_LANDLOCK_READONLY_PATHS:-}" ]; then
+    export UDA_LANDLOCK_READONLY_PATHS="$UDA_E2E_CERTDIR:$UDA_LANDLOCK_READONLY_PATHS"
+fi
 
 # Test overrides. These come after the cfg, because the cfg exports its own values.
 # TESTPLUGIN::authorise() is a test plugin: the installed default registry does not register it. Point at the test
@@ -59,13 +76,11 @@ case "${UDA_E2E_MODE:-oidc}" in
     ;;
   oidc)
     export UDA_SERVER_AUTHENTICATION=OIDC
-    export UDA_SERVER_OIDC_ISSUER=${KEYCLOAK_ISSUER:-http://127.0.0.1:${KEYCLOAK_PORT:-8080}/realms/uda-test}
+    export UDA_SERVER_OIDC_ISSUER=${KEYCLOAK_ISSUER:-https://${KEYCLOAK_HOST:-localhost}:${KEYCLOAK_PORT:-8443}/realms/uda-test}
     export UDA_SERVER_OIDC_AUDIENCE=uda
     export UDA_SERVER_OIDC_REQUIRED_CLAIMS=${UDA_E2E_POLICY:-'groups:contains:/uda-users'}
-    # This rig serves plain HTTP on loopback and carries tokens over plain TCP.
-    # Both overrides are why a real deployment must not copy this file verbatim.
-    export UDA_SERVER_OIDC_ALLOW_HTTP=1
-    export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
+    # Nothing here relaxes TLS: the server runs server-only TLS and the identity provider is HTTPS. A real deployment
+    # also sets UDA_SERVER_TLS_CERT/KEY from its own CA, and should consider mutual TLS.
 
     # TESTPLUGIN::authorise() asks this AuthZEN PDP for a decision, with a claim from the
     # verified token as the subject. It is a demonstration of the claim-to-authorisation-
@@ -82,9 +97,7 @@ case "${UDA_E2E_MODE:-oidc}" in
     # The providers and their policies come from the file. Setting any per-provider
     # UDA_SERVER_OIDC_* variable as well is a configuration error, so none is set here.
     export UDA_SERVER_AUTH_CONFIG=$UDA_E2E_AUTH_CONFIG
-    # Process-wide settings stay in the environment, as in oidc mode.
-    export UDA_SERVER_OIDC_ALLOW_HTTP=1
-    export UDA_ALLOW_TOKEN_WITHOUT_TLS=1
+    # Process-wide settings (TLS above) stay in the environment, as in oidc mode.
     # The server reads the file on every connection, after the sandbox is in place.
     if [ -n "${UDA_LANDLOCK_READONLY_PATHS:-}" ]; then
         export UDA_LANDLOCK_READONLY_PATHS="$UDA_SERVER_AUTH_CONFIG:$UDA_LANDLOCK_READONLY_PATHS"

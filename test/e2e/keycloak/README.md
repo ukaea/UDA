@@ -25,10 +25,24 @@ than from a file in here.
 ## Running it
 
 ```sh
-docker compose up -d --build     # Keycloak + the dummy authorisation service
+./gen-test-certs.sh              # once: a throwaway CA and server certificate in ./certs
+docker compose up -d --build     # Keycloak (HTTPS) + the dummy authorisation service
 UDA_INSTALL=/path/to/install ./run_matrix.sh
 docker compose down
 ```
+
+### The rig is TLS end to end
+
+Keycloak is served over HTTPS (`https://localhost:8443`, issuer `https://localhost:8443/realms/<realm>`), the UDA server
+runs server-only TLS, and the client verifies it against the test CA. There is no cleartext-token or plain-HTTP override
+anywhere in the rig: `UDA_ALLOW_TOKEN_WITHOUT_TLS` and `UDA_SERVER_OIDC_ALLOW_HTTP` are never set. A client with TLS
+switched off refuses to send its token (710), and the matrix checks that.
+
+The UDA server fetches Keycloak's discovery document and keys over HTTPS and trusts the rig's throwaway CA through
+`UDA_SERVER_OIDC_CA_BUNDLE` (set by `server_env.sh`), which replaces the system trust store for those fetches. Nothing
+is installed system-wide. `docker compose` mounts
+`./certs` into Keycloak. Set `KEYCLOAK_HOST` (and generate the certificates with the same value) to reach Keycloak by
+another name, for example from a container on the same network.
 
 `UDA_INSTALL` is an install prefix from a build with `-DENABLE_OIDC_AUTH=ON`
 (`cmake --install`). Given one, the suite starts a real UDA server, drives real requests
@@ -40,17 +54,20 @@ Configure the build with `-DCMAKE_INSTALL_PREFIX` set to the same directory you 
 *configured* with, so `cmake --install --prefix <elsewhere>` gives a server that cannot find
 its plugin configuration, and every connection test fails with "No such file or directory".
 
-The rig listens on 8080 (Keycloak) and 8765 (authorisation service). If either is taken,
+The rig listens on 8443 (Keycloak) and 8765 (authorisation service). If either is taken,
 choose others and export them for every command:
 
 ```sh
-export KEYCLOAK_PORT=18080 AUTHZ_PORT=18765
+export KEYCLOAK_PORT=18443 AUTHZ_PORT=18765
 docker compose up -d --build
 UDA_INSTALL=/path/to/install ./run_matrix.sh
 docker compose down
 ```
 
 `run_matrix.sh --list` shows the scenario groups without running them.
+
+A skipped check is reported but does not fail a local run. `UDA_E2E_REQUIRE_ALL=1` (set by CI) makes any skip fail the
+run, with the skipped checks listed, so a missing token checker, authorisation service or server cannot pass as green.
 
 The claim-policy scenarios need `uda_token_check`, which is built as part of any
 `-DENABLE_OIDC_AUTH=ON` build. The script finds it automatically in the usual build
@@ -126,7 +143,7 @@ Inspect one with Keycloak's introspection endpoint:
 ```sh
 curl -fsS -u uda-client:uda-test-secret \
   -d "token=$UDA_AUTH_TOKEN" \
-  http://127.0.0.1:8080/realms/uda-test/protocol/openid-connect/token/introspect \
+  --cacert certs/ca.pem https://localhost:8443/realms/uda-test/protocol/openid-connect/token/introspect \
   | jq '{active, username, aud, scope, exp}'
 ```
 
@@ -137,15 +154,14 @@ server's verdict:
 
 ```sh
 uda_token_check --token "$UDA_AUTH_TOKEN" \
-  --issuer http://127.0.0.1:8080/realms/uda-test \
+  --issuer https://localhost:8443/realms/uda-test \
   --audience uda \
-  --required-claims 'groups:contains:/uda-users' \
-  --allow-http
+  --required-claims 'groups:contains:/uda-users'
 ```
 
 Exit status: `0` accepted, `2` refused (the UDA error code and reason are printed), `3`
-usage or internal error. `--allow-http` is needed only because this local rig serves plain
-HTTP; a real deployment must not set it.
+usage or internal error. Give it the rig CA with `--ca-bundle certs/ca.pem`. `--allow-http` exists for an issuer
+that serves plain HTTP; the rig does not use it, and a real deployment must not set it.
 
 ## Running a UDA server by hand
 
@@ -167,13 +183,13 @@ the auth is at fault. `--mode multi` reads its providers from the TOML file name
 cat > /tmp/auth.toml <<'TOML'
 [[oidc.provider]]
 name            = "site"
-issuer          = "http://127.0.0.1:8080/realms/uda-test"
+issuer          = "https://localhost:8443/realms/uda-test"
 audience        = "uda"
 required_claims = ["groups:contains:/uda-users"]
 
 [[oidc.provider]]
 name            = "partner"
-issuer          = "http://127.0.0.1:8080/realms/uda-partner"
+issuer          = "https://localhost:8443/realms/uda-partner"
 audience        = "uda"
 required_claims = ["realm_access.roles:contains:partner-reader"]
 TOML
@@ -269,4 +285,4 @@ The plugin function is `TESTPLUGIN::authorise()`. TESTPLUGIN is a test plugin: t
 
 ## Admin console
 
-<http://127.0.0.1:8080/admin/>, `admin` / `admin-test-password`.
+<https://localhost:8443/admin/>, `admin` / `admin-test-password`.
