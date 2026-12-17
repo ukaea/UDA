@@ -58,3 +58,9 @@ if( TARGET client2-static )
   target_link_libraries( test_sigpipe_write PRIVATE client2-static )
 endif()
 add_test( NAME TestSigpipeWrite COMMAND test_sigpipe_write )
+
+# The error stack length read from the wire is bounded by the array that holds the records
+add_executable( test_server_block_errors server_block_errors.test.cpp )
+target_include_directories( test_server_block_errors PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_block_errors PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestServerBlockErrors COMMAND test_server_block_errors )

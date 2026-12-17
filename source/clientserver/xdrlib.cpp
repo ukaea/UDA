@@ -336,6 +336,16 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
     rc = rc && xdr_u_int(xdrs, &str->idamerrorstack.nerrors);
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 rc[3] = %d, error = %d\n", rc, str->idamerrorstack.nerrors);
 
+    // The record count comes from the peer but the records go into a fixed array: refuse a count the array cannot hold
+    if (rc && str->idamerrorstack.nerrors > UDA_MAX_ERRORS) {
+        UDA_LOG(UDA_LOG_ERROR, "Server #1 error stack size %u exceeds the maximum %d\n", str->idamerrorstack.nerrors,
+                UDA_MAX_ERRORS);
+        if (xdrs->x_op == XDR_DECODE) {
+            str->idamerrorstack.nerrors = 0; // leave no partial stack for the caller to use
+        }
+        return 0;
+    }
+
     rc = rc && WrapXDRString(xdrs, (char*)str->msg, STRING_LENGTH);
 
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 rc[4] = %d, strlen = %zd\n", rc, strlen(str->msg));
@@ -359,6 +369,10 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
 
 bool_t xdr_server2(XDR* xdrs, SERVER_BLOCK* str)
 {
+    if (str->idamerrorstack.nerrors > UDA_MAX_ERRORS) { // see xdr_server1
+        return 0;
+    }
+
     int rc = 1;
     for (unsigned int i = 0; i < str->idamerrorstack.nerrors; i++) {
         rc = rc && xdr_int(xdrs, &str->idamerrorstack.idamerror[i].type) &&
