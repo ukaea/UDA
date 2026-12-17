@@ -3,6 +3,56 @@
 Handle class, a thin wrapper around a handle integer that is refcounted.
 """
 cimport uda
+from libcpp.vector cimport vector
+
+
+# Deferred free. A cancellable request runs the C client without the GIL, holding the client's
+# (non-recursive) mutex, and may grow its global handle table. udaFree reads and writes that table
+# without the mutex, so it must not run meanwhile. While a nogil call is in flight (_nogil_inflight > 0)
+# Handle.__dealloc__ queues the handle instead; the last call to finish frees the queue.
+# Both variables are only touched with the GIL held, so the GIL is their lock. The counter (not a flag)
+# lets several cancellable requests overlap. A C++ vector is used because __dealloc__ must not
+# allocate Python objects or raise.
+cdef int _nogil_inflight = 0
+cdef vector[int] _deferred_handles
+
+
+cdef void _nogil_enter() noexcept:
+    global _nogil_inflight
+    _nogil_inflight += 1
+
+
+cdef void _nogil_exit() noexcept:
+    # Called with the GIL re-held, immediately after the nogil call returns.
+    global _nogil_inflight
+    _nogil_inflight -= 1
+    if _nogil_inflight == 0 and not _deferred_handles.empty():
+        _drain_deferred()
+
+
+cdef void _drain_deferred() noexcept:
+    cdef size_t i
+    # In a forked child the queued handles belong to the parent's connection: forget them.
+    if _client_pid == pyuda_getpid():
+        for i in range(_deferred_handles.size()):
+            uda.udaFree(_deferred_handles[i])
+    _deferred_handles.clear()
+
+
+cdef void free_handle(int handle) noexcept:
+    """udaFree, deferred while a nogil client call is in flight. The GIL must be held."""
+    if _nogil_inflight > 0:
+        try:
+            _deferred_handles.push_back(handle)
+            return
+        except Exception:
+            return  # out of memory: leak the handle rather than race with the in-flight call
+    uda.udaFree(handle)
+
+
+def _deferred_free_state():
+    """Private test hook: (nogil calls in flight, handles queued for freeing)."""
+    return _nogil_inflight, _deferred_handles.size()
 
 
 cdef class Handle:
@@ -16,7 +66,7 @@ cdef class Handle:
 
     def __dealloc__(self):
         if _client_pid == pyuda_getpid():
-            uda.udaFree(self._handle)
+            free_handle(self._handle)
 
 
 cdef int checked_handle_id(Handle handle) except? -1:
