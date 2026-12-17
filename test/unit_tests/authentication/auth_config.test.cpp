@@ -12,6 +12,8 @@
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaStructs.h>
 #include <server/handshake_auth.h>
+#include <authentication/auth_log.h>
+#include <logging/logging.h>
 
 namespace {
 
@@ -267,6 +269,72 @@ TEST_CASE("a required_claims value with no rules is not a claim policy", "[auth_
             CHECK(contains(e.what(), "no claim policy"));
         }
     }
+}
+
+TEST_CASE("a rule-less required_claims from the environment: legacy azp still enforced", "[auth_config][claim_policy]")
+{
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_CLIENT_ID",
+                     "UDA_SERVER_OIDC_AUDIENCE", "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY",
+                     "UDA_SERVER_KEYCLOAK_ISSUER", "UDA_SERVER_KEYCLOAK_CLIENT_ID"};
+    EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", ISSUER_A.c_str());
+    EnvGuard client("UDA_SERVER_KEYCLOAK_CLIENT_ID", "uda-client");
+    EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", ";");
+
+    AuthConfig config = AuthConfig::load();
+    REQUIRE(config.providers.size() == 1);
+    OidcConfig& provider = config.providers[0];
+    CHECK(provider.legacy_keycloak_config);
+    CHECK(provider.has_claim_policy());   // the legacy client-id policy
+    CHECK_FALSE(provider.has_required_claims());
+    provider.jwks_uri = "https://idp-a.example.com/jwks";
+    provider.verify_audience = false;
+
+    JwksCache cache;
+    TokenBuilder good;
+    good.issuer = ISSUER_A;
+    good.kid    = key_a().kid;
+    good.azp    = "uda-client";
+    CHECK_NOTHROW(authenticate(good.build(key_a()), provider, two_provider_fetcher(), cache));
+
+    TokenBuilder bad = good;
+    bad.azp = "someone-else";
+    require_auth_error([&] { (void)authenticate(bad.build(key_a()), provider, two_provider_fetcher(), cache); },
+                       AuthErrorCode::ClaimPolicyFailed);
+}
+
+TEST_CASE("policy none with a rule-less required_claims from the environment", "[auth_config][claim_policy]")
+{
+    EnvCleaner clean{"UDA_SERVER_AUTH_CONFIG", "UDA_SERVER_OIDC_ISSUER", "UDA_SERVER_OIDC_AUDIENCE",
+                     "UDA_SERVER_OIDC_REQUIRED_CLAIMS", "UDA_SERVER_OIDC_POLICY"};
+    EnvGuard issuer("UDA_SERVER_OIDC_ISSUER", ISSUER_A.c_str());
+    EnvGuard claims("UDA_SERVER_OIDC_REQUIRED_CLAIMS", ";");
+    EnvGuard policy("UDA_SERVER_OIDC_POLICY", "none");
+
+    AuthConfig config = AuthConfig::load();
+    REQUIRE(config.providers.size() == 1);
+    OidcConfig& provider = config.providers[0];
+    CHECK(provider.policy_none);
+    CHECK_FALSE(provider.has_claim_policy());
+    provider.jwks_uri = "https://idp-a.example.com/jwks";
+
+    // The "policy is none" warning goes to auth.log on every authentication.
+    const std::string dir = "./";
+    const std::string log = dir + "auth.log";
+    std::remove(log.c_str());
+    openAuthLog(dir.c_str(), "w");
+    const LOG_LEVEL saved = udaGetLogLevel();
+    udaSetLogLevel(UDA_LOG_WARN);
+
+    JwksCache cache;
+    CHECK_NOTHROW(authenticate(token_from(ISSUER_A, key_a()), provider, two_provider_fetcher(), cache));
+
+    udaSetLogLevel(saved);
+    closeAuthLog();
+    std::ifstream in(log);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::remove(log.c_str());
+    CHECK(contains(text, "claim policy is 'none'"));
 }
 
 TEST_CASE("providers must be distinguishable by issuer", "[auth_config]")
