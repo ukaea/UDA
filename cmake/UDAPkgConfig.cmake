@@ -87,6 +87,12 @@ function( _uda_pc_private_libs OUTVAR )
     string( REPLACE "|" ";" _DEP "${_DEP}" )
     list( GET _DEP 0 _TARGET )
     list( GET _DEP 1 _LIB )
+    # Imported targets are directory-scoped: the subdirectories that use these packages found them, but this function runs
+    # in the top-level directory, so find them again (quietly: the cache holds the earlier results) to read their locations.
+    if( NOT TARGET ${_TARGET} )
+      string( REGEX REPLACE "::.*" "" _PACKAGE "${_TARGET}" )
+      find_package( ${_PACKAGE} QUIET )
+    endif()
     if( TARGET ${_TARGET} )
       foreach( _PROP IN ITEMS IMPORTED_LOCATION IMPORTED_LOCATION_RELEASE IMPORTED_LOCATION_NONE IMPORTED_LOCATION_RELWITHDEBINFO
                                 IMPORTED_LOCATION_DEBUG IMPORTED_LOCATION_MINSIZEREL )
