@@ -87,13 +87,13 @@ cdef int checked_handle_id(Handle handle) except? -1:
 
 # Strings stored inline in a DATA_BLOCK (data_label, error_msg, ...) live inside the client's global vector, so
 # copy them to the stack before any Python allocation.
-cdef enum:
-    _INLINE_STRING = 1024  # STRING_LENGTH; callers declare char buffer[1024]
+cdef extern from "clientserver/udaDefines.h":
+    enum: STRING_LENGTH
 
 
 cdef bint copy_inline_string(const char* source, char* buffer) noexcept:
     if source == NULL:
         return False
-    strncpy(buffer, source, _INLINE_STRING - 1)
-    buffer[_INLINE_STRING - 1] = 0
+    strncpy(buffer, source, STRING_LENGTH - 1)
+    buffer[STRING_LENGTH - 1] = 0
     return True

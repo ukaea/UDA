@@ -44,7 +44,7 @@ cdef class Result:
             self._meta["pass_date"] = source.pass_date
 
     def error_message(self):
-        cdef char buffer[1024]
+        cdef char buffer[STRING_LENGTH]
         if not copy_inline_string(uda.getIdamErrorMsg(checked_handle_id(self._handle)), buffer):
             return b""
         return <bytes>buffer
@@ -109,21 +109,21 @@ cdef class Result:
         return self._data(DataType.ERRORS)
 
     def label(self):
-        cdef char buffer[1024]
+        cdef char buffer[STRING_LENGTH]
         cdef int handle_id = checked_handle_id(self._handle)
         if handle_id < 0 or not copy_inline_string(uda.getIdamDataLabel(handle_id), buffer):
             return ""
         return (<bytes>buffer).decode(errors='replace')
 
     def units(self):
-        cdef char buffer[1024]
+        cdef char buffer[STRING_LENGTH]
         cdef int handle_id = checked_handle_id(self._handle)
         if handle_id < 0 or not copy_inline_string(uda.getIdamDataUnits(handle_id), buffer):
             return ""
         return (<bytes>buffer).decode(errors='replace')
 
     def description(self):
-        cdef char buffer[1024]
+        cdef char buffer[STRING_LENGTH]
         cdef int handle_id = checked_handle_id(self._handle)
         if handle_id < 0 or not copy_inline_string(uda.getIdamDataDesc(handle_id), buffer):
             return ""
@@ -133,17 +133,14 @@ cdef class Result:
         cdef int handle_id = checked_handle_id(self._handle)
         cdef int rank = uda.getIdamRank(handle_id)
         cdef int i
-        cdef int* sizes = <int*>malloc((rank if rank > 0 else 1) * sizeof(int))  # no Python allocation between reads
-        if sizes == NULL:
-            raise MemoryError()
-        try:
-            for i in range(rank):
-                sizes[i] = uda.getIdamDimNum(handle_id, rank - 1 - i)
-            shape = numpy.zeros(rank, dtype=numpy.int32)
-            for i in range(rank):
-                shape[i] = sizes[i]
-        finally:
-            free(sizes)
+        cdef np.npy_intp sizes[1024]
+        if rank > 1024:
+            raise ClientException("unsupported rank %d" % rank)
+        for i in range(rank):
+            sizes[i] = uda.getIdamDimNum(handle_id, rank - 1 - i)
+        shape = numpy.zeros(rank, dtype=numpy.int32)
+        for i in range(rank):
+            shape[i] = sizes[i]
         return shape
 
     def dim(self, num, data_type):
