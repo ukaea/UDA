@@ -78,17 +78,16 @@ def test_free_deferred_then_performed_on_cancel(client):
     outcomes = []
     thread = _start(client, SLEEP % 30, outcomes)
     _wait_for(lambda: _state()[0] == 1)
-    time.sleep(0.5)  # let the request reach the server
     earlier.clear()
     assert _state() == (1, 3)
-    assert pyuda.Client.cancel() == 1
+    _wait_for(lambda: pyuda.Client.cancel() == 1)  # 0 until the request has a session to abort
     thread.join()
     assert isinstance(outcomes[0], pyuda.CancelledException)
     assert _state() == (0, 0)
     assert client.get(GOOD, '') is not None  # the client still works
 
 
-def test_free_deferred_then_performed_on_exception(client):
+def test_counter_balanced_when_request_raises(client):
     earlier = client.get(GOOD, '')
     outcomes = []
     thread = _start(client, BAD, outcomes)

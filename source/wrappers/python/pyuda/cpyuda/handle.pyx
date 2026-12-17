@@ -10,10 +10,9 @@ from libcpp.vector cimport vector
 # (non-recursive) mutex, and may grow its global handle table. udaFree reads and writes that table
 # without the mutex, so it must not run meanwhile. While a nogil call is in flight (_nogil_inflight > 0)
 # Handle.__dealloc__ queues the handle instead; the last call to finish frees the queue.
-# Both variables are only touched with the GIL held, so the GIL is their lock. The counter (not a flag)
-# keeps the queue held until every nogil call has finished (overlapping cancellable requests are still
-# not supported: see the docs). A C++ vector is used because __dealloc__ must not
-# allocate Python objects or raise.
+# Both variables are only touched with the GIL held, so the GIL is their lock. The counter only ensures
+# that frees are never run while any nogil call is in flight; concurrent requests remain unsupported
+# (see the docs). A C++ vector is used because __dealloc__ must not allocate Python objects or raise.
 cdef int _nogil_inflight = 0
 cdef vector[int] _deferred_handles
 
@@ -33,10 +32,10 @@ cdef void _nogil_exit() noexcept:
 
 cdef void _drain_deferred() noexcept:
     cdef size_t i
-    # In a forked child the queued handles belong to the parent's connection: forget them.
-    if _client_pid == pyuda_getpid():
-        for i in range(_deferred_handles.size()):
-            uda.udaFree(_deferred_handles[i])
+    # Never reached in a forked child: check_client_pid() raises before any request, and __dealloc__ does
+    # not queue there.
+    for i in range(_deferred_handles.size()):
+        uda.udaFree(_deferred_handles[i])
     _deferred_handles.clear()
 
 
