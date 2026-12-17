@@ -177,7 +177,7 @@ void udaPrintDataBlock(const UDA_DIAGNOSTICS* diag, DATA_BLOCK str)
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "data_label  : %s\n", str.data_label);
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "data_desc   : %s\n", str.data_desc);
 
-    for (int i = 0; i < (int)str.rank; i++) {
+    for (int i = 0; i < (int)str.rank && str.dims != nullptr; i++) {   // a failed read can leave rank set with no dimensions
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Dimension #%d Contents\n", i);
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "data_type    : %d\n", str.dims[i].data_type);
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "error_type   : %d\n", str.dims[i].error_type);

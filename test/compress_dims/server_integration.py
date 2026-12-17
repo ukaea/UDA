@@ -1,5 +1,8 @@
 """Exercise dimension compression through a real server: protocol negotiation, decoding a plugin-compressed
-dimension, and the client's noDimCompression property (CLIENT_BLOCK::compressDim, protocol >= 11)."""
+dimension, and the client's noDimCompression property (CLIENT_BLOCK::compressDim, protocol >= 11).
+
+With the extra argument `nulldims` it instead checks that a plugin that fails after setting the rank, with no
+dimensions allocated, gets its own error to the client and leaves the server running (single, and legacy batch)."""
 import ctypes
 import os
 from pathlib import Path
@@ -16,7 +19,47 @@ SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
 EXPECTED = list(range(100))   # testplugin::array1dtest() returns an int index dimension of length 100
 
 
+def null_dims_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIWithHost.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p),
+                                            ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamErrorMsg.argtypes = [ctypes.c_int]
+    uda.getIdamErrorMsg.restype = ctypes.c_char_p
+    uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
+    host = b"127.0.0.1"
+    good, rank2, rank1 = b"TESTPLUGIN::array1dtest()", b"TESTPLUGIN::nulldimstest()", b"TESTPLUGIN::nulldims1test()"
+
+    def check_good():
+        handle = uda.idamGetAPIWithHost(good, b"", host, int(port))
+        assert handle >= 0, uda.getIdamServerErrorStackRecordMsg(0)
+
+    def check_failed(handle):
+        # a failed get reports the plugin's own error, from the server's error stack
+        assert handle < 0, f"handle {handle}"
+        message = uda.getIdamServerErrorStackRecordMsg(0)
+        assert message is not None and b"simulated read failure" in message, message
+
+    check_good()
+    for request in (rank2, rank1):
+        check_failed(uda.idamGetAPIWithHost(request, b"", host, int(port)))
+        check_good()                    # the same server process is still serving this connection
+    for requests in ((good, rank2), (good, rank1), (rank2, good), (rank1, good), (rank1, rank2)):
+        count = len(requests)
+        signals = (ctypes.c_char_p * count)(*requests)
+        sources = (ctypes.c_char_p * count)(*([b""] * count))
+        handles = (ctypes.c_int * count)()
+        rc = uda.idamGetBatchAPIWithHost(signals, sources, count, handles, host, int(port))
+        assert rc < 0, f"batch {requests}: rc {rc}"
+        message = uda.getIdamServerErrorStackRecordMsg(0)
+        assert message is not None and b"simulated read failure" in message, (requests, message)
+        check_good()
+
+
 def client(library, port, disable_compression):
+    if disable_compression == "nulldims":
+        return null_dims_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -46,7 +89,7 @@ def client(library, port, disable_compression):
     assert compressed == expected_compressed, f"compressed on the wire: {compressed}"
 
 
-def integration(server, library, plugin):
+def integration(server, library, plugin, modes=("0", "1")):
     with tempfile.TemporaryDirectory(prefix="uda-compress-dims-") as temporary:
         root = Path(temporary)
         configuration = root / "plugins.conf"
@@ -68,7 +111,7 @@ def integration(server, library, plugin):
         def logs():
             return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
 
-        for disable_compression in ("0", "1"):
+        for disable_compression in modes:
             for path in root.glob("*.log"):
                 path.unlink()
             with socket.socket() as listener:
@@ -100,4 +143,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4])
+        integration(*sys.argv[1:4], modes=("nulldims",) if sys.argv[4:] == ["nulldims"] else ("0", "1"))

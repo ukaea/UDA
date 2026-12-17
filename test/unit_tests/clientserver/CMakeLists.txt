@@ -31,6 +31,12 @@ target_include_directories( test_cache_dims PRIVATE ${CMAKE_SOURCE_DIR}/source $
 target_link_libraries( test_cache_dims PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestCacheDims COMMAND test_cache_dims )
 
+# Printing a data block whose rank is set but whose dimensions were never allocated
+add_executable( test_print_structs print_structs.test.cpp )
+target_include_directories( test_print_structs PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_print_structs PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestPrintStructs COMMAND test_print_structs )
+
 # A failed cache write does not fail the request
 add_executable( test_cache_write_failure cache_write_failure.test.cpp )
 target_include_directories( test_cache_write_failure PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

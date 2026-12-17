@@ -158,6 +158,7 @@ static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
+static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank);
 
 static int do_call_plugin_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_index(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -371,6 +372,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
     } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
         err = do_baddimtest(plugin_interface, 99); // unknown method (45)
+    } else if (STR_IEQUALS(request->function, "nulldimstest")) {
+        err = do_nulldimstest(plugin_interface, 2);
+    } else if (STR_IEQUALS(request->function, "nulldims1test")) {
+        err = do_nulldimstest(plugin_interface, 1);
     } else if (STR_IEQUALS(request->function, "call_plugin_test")) {
         err = do_call_plugin_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "silent_error_test")) {
@@ -4178,6 +4183,16 @@ static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method)
     data_block->dims[0].udoms = 1;
 
     return 0;
+}
+
+// A read that fails after setting the rank and before allocating the dimensions (as readHDF5Att does): the server must
+// report the plugin's own error, not dereference the missing dimensions
+static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+    data_block->rank = rank;
+    UDA_PLUGIN_RAISE_ERROR(plugin_interface, "simulated read failure after the rank was set");
 }
 
 int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface)

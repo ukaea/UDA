@@ -97,6 +97,12 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplug
     math( EXPR COMPRESS_DIMS_TEST_TIMEOUT "60 * ${UDA_TEST_TIMEOUT_SCALE}" )
     set_tests_properties( CompressDims_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
       ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
+    # Same harness: a plugin error after the rank was set but before the dimensions were allocated (uda-8xg.79)
+    add_test( NAME NullDims_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compress_dims/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> nulldims )
+    set_tests_properties( NullDims_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
+      ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
   endif()
 endif()
 

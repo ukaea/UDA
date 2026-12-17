@@ -1158,6 +1158,15 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          &claims);
 
+        if (err != 0) {
+            // A plugin can fail after setting the rank and before allocating the dimensions (readHDF5Att does), which
+            // leaves rank > 0 with dims == nullptr. Make the block safe to validate, print and report before anything
+            // reads its dimensions: the plugin's own error is already on the error stack, and nothing is cached.
+            prepareDimsForClient(data_block);
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
+            continue;
+        }
+
         // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
         // not check, so a truncated entry would be cached. The invalid block is reported to the client instead.
         bool dims_valid = true;
