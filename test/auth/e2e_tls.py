@@ -242,7 +242,11 @@ class Rig:
             UDA_SERVER_OIDC_ALLOWED_ALGS="RS256,ES256,ES384,ES512")
         if ca_bundle:
             self.server_env["UDA_SERVER_OIDC_CA_BUNDLE"] = str(ca)
-        self.server_env.update(extra_env or {})
+        for name, value in (extra_env or {}).items():  # None removes a variable the rig would otherwise set
+            if value is None:
+                self.server_env.pop(name, None)
+            else:
+                self.server_env[name] = value
         for forbidden in ("UDA_ALLOW_TOKEN_WITHOUT_TLS", "UDA_SERVER_OIDC_ALLOW_HTTP"):
             assert forbidden not in self.server_env
         self.listener = socket.socket()
@@ -440,6 +444,19 @@ def integration(server, library, plugin):
             finally:
                 rig.close()
             print("ok claim policy not met -> 705")
+
+            # A claim policy that is only separators or blanks is no policy: with no audience either, the configuration is
+            # refused (701) rather than every validly signed token being accepted (uda-8xg.77, e8217682)
+            for index, empty in enumerate((";", " ", " ; ")):
+                rig, results, _ = run_cell(f"policy-empty-{index}", extra_env={"UDA_SERVER_OIDC_REQUIRED_CLAIMS": empty,
+                                                                               "UDA_SERVER_OIDC_AUDIENCE": None})
+                try:
+                    assert abs(results[0]["error"]) == 701, \
+                        f"required claims {empty!r} and no audience must be refused with 701: {results[0]}"
+                    assert not rig.pdp.requests, f"the plugin ran under a configuration with no claim policy ({empty!r})"
+                finally:
+                    rig.close()
+                print(f"ok rule-less claim policy {empty!r} and no audience refused -> 701")
 
             # The overrides are not implied: a plain-TCP client holding a token does not send it
             rig, results, _ = run_cell("plain-client", client_tls="off")
