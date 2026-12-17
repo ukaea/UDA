@@ -374,7 +374,7 @@ void warn_version_1_plugin(const IDAM_PLUGIN_INTERFACE* plugin_interface, const 
     // built for version 2 and only its registry entry is out of date.
     const std::string message =
         "plugin " + name + " is being called with interface version 1, but it (or the library on its behalf) uses " + api +
-        " needs version 2 and does nothing for it. If the plugin was built for version 2, set the interface version (sixth field) of its "
+        ", which needs version 2 and does nothing for it. If the plugin was built for version 2, set the interface version (sixth field) of its "
         "entry in udaPlugins.conf to 2; if it was built for version 1, rebuild it with INTERFACE_VERSION 2 in "
         "uda_plugin() and register it as version 2";
     plugin_interface->log_function(plugin_interface->log_context, UDA_LOG_WARN, __FILE__, __LINE__, message.c_str());
