@@ -81,7 +81,6 @@ TEST_CASE("operations that are accepted give the same bounds as before", "[parse
         {"2:", true, 2, false, 0, false, 0, ":"},       {"1:9:2", true, 1, true, 9, true, 2, ":"},
         {"[1:9]", true, 1, true, 9, false, 0, ":"},     {"#:5", false, 0, true, 5, false, 0, ":"},
         {"*", true, 0, false, 0, false, 0, ""},         {"#", true, -1, false, 0, false, 0, ""},
-        {"9223372036854775806", true, 9223372036854775806L, true, LONG_MAX, false, 0, ":"},
     };
     for (const Expected& e : accepted) {
         INFO("operation [" << e.text << "]");
@@ -98,6 +97,13 @@ TEST_CASE("operations that are accepted give the same bounds as before", "[parse
             CHECK(std::string(subset.operation[0]) == e.stored);
         }
     }
+
+    // the largest index that has a successor, whatever the width of long
+    const std::string largest = std::to_string(LONG_MAX - 1);
+    SUBSET subset = make({largest});
+    REQUIRE(parseOperation(&subset) == 0);
+    CHECK(subset.lbindex[0].value == LONG_MAX - 1);
+    CHECK(subset.ubindex[0].value == LONG_MAX);
 }
 
 namespace {

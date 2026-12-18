@@ -122,8 +122,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   request syntax reaches it yet: bracket subsets take indices only, and the server-side `SUBSET` function and
   XML subset actions refuse a value operation with an error, so a value subset is still an error to a client.
 - A bracket subset component `*` selects the whole of its dimension, as `[:]` does: `[*]`, `[*,3]` and `[2:5,*]`.
-  In earlier 2.10 release candidates `[*]` returned only the first element (no error); 2.9.3 refused it with an error.
-  A 2.9.3 server still refuses it, so a new client talking to a 2.9.3 server gets that error; a 2.9.3 client
+  In earlier 2.10 release candidates `[*]` returned only the first element (no error); 2.9.3 failed the request.
+  A 2.9.3 server still fails it, so a new client talking to a 2.9.3 server gets that failure; a 2.9.3 client
   talking to a 2.10 server gets the whole dimension.
 - When a signal has separate upper and lower errors, a subset returns the lower errors of the selected
   elements. Before, they were returned unsubset, so a client got the lower errors of the first elements, not
@@ -157,11 +157,13 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A subset's bounds and stride are checked before it is applied (see the subset entries above).
 - An operation of the server-side `SUBSET` function, or of an XML subset action, that is not a supported form or is
   not a whole number that fits is refused with an error reply, and the connection goes on serving requests.
-- A bracket subset with more components than the maximum rank (`UDA_MAX_DATA_RANK`), an XML subset action with more
-  operations than that, or subset text, a function
-  name, or a device-substituted source too long for its request field, is refused with an error, not written
-  past the end of the field. Nothing is truncated. An over-long function name is error 18000
-  (`SIGNAL_ARG_TOO_LONG`) and an over-long substituted source 18001 (`SOURCE_ARG_TOO_LONG`).
+- Request text that does not fit the fixed field it is copied to is refused with an error, not written past the end of
+  the field, and nothing is truncated. This covers a bracket subset with more components than the maximum rank
+  (`UDA_MAX_DATA_RANK`) or with text longer than its field; an XML subset action with more operations than that; the
+  function name, the substituted source, and on the server-side `SUBSET` function and in XML subset, composite,
+  documentation and calibration actions every name, signal, member, function, file, format, label, unit and
+  description value (1023 characters is the longest that fits). An over-long function name or SUBSET/XML value is
+  error 18000 (`SIGNAL_ARG_TOO_LONG`) and an over-long substituted source 18001 (`SOURCE_ARG_TOO_LONG`).
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the

@@ -126,6 +126,21 @@ def client(library, port, data_file, with_test_plugin="0"):
         assert errors(), f"no error stack for [{operation}]"
         normal_request()
 
+    # text longer than the fields it is copied to, on both routes: an error reply, then the connection serves the next request
+    long_text = "m" * 1100
+    for form in ('SS::SUBSET("BYTES::read(path=%s)", [1:3], member="' + long_text + '")',
+                 'SS::SUBSET("BYTES::read(path=%s)", [1:3], function="' + long_text + '")',
+                 'SS::SUBSET("' + "s" * 1100 + '", [1:3])'):
+        handle = get(form % data_file if "%s" in form else form)
+        assert handle < 0 or uda.getIdamErrorCode(handle) != 0, "an over-long SS::SUBSET field was accepted"
+        normal_request()
+    for attribute in ("data", "member", "function"):
+        document = ('<?xml version="1.0"?><action><signal><subset %s="%s" operation=":" bound="0" dimid="0"/></signal></action>'
+                    % (attribute, long_text))
+        handle = get(document)
+        assert handle < 0 or uda.getIdamErrorCode(handle) != 0, "an over-long XML attribute was accepted: " + attribute
+        normal_request()
+
     # more operations than a subset has dimensions, in a list
     for operation in (",".join(["0:1"] * 9), ",".join(["0:1"] * 40)):
         assert get(xml % (data_file, operation)) < 0, "XML subset with too many operations was accepted"
