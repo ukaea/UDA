@@ -1728,9 +1728,8 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
     // without this check the client sends a TLS ClientHello, the server tries to parse it as an
     // XDR record mark (~369 MB length field), and both sides hang until timeout with no
     // intelligible error message.
-    if (!isValidTlsModeEnv("UDA_SERVER_TLS_MODE")) {
+    if (const std::string msg = serverTlsConfigError(); !msg.empty()) {
         // A misspelt mode would read as off and serve in the clear, so refuse it as a TLS build does.
-        const std::string msg = tlsModeErrorMessage("UDA_SERVER_TLS_MODE");
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_TLS_ERR_CONFIG_INVALID, msg.c_str());
         UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
         return UDA_TLS_ERR_CONFIG_INVALID;

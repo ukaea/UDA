@@ -278,6 +278,16 @@ jobs:
             echo "the path expansion test was skipped or did not run"; exit 1
           fi
 
+      # An unrecognised TLS setting is refused, not read as off. As above: exactly one test must run and pass.
+      - name: Test refusal of an unrecognised TLS setting
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^TlsMode_typo_refused$' --output-on-failure --no-tests=error | tee tlsmode-ctest.log
+          if grep -Eq 'Skipped|Not Run' tlsmode-ctest.log; then
+            echo "the TLS mode test was skipped or did not run"; exit 1
+          fi
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error

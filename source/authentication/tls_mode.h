@@ -99,6 +99,29 @@ inline bool isValidTlsModeEnv(const char* var_name)
     return mode == "off" || mode == "server" || mode == "mutual";
 }
 
+// The legacy on/off flag (UDA_SERVER_SSL_AUTHENTICATE): unset or empty is off, and 1/true/yes/on or 0/false/no/off
+// (any case) are on and off. Any other text used to read as off, which serves in the clear what the operator meant
+// to protect, so the server refuses to start with it.
+inline bool isValidLegacyTlsFlagEnv(const char* var_name)
+{
+    const char* value = uda::common::env_config::get_setting(var_name);
+    return value == nullptr || uda::common::env_config::parse_bool(value).has_value();
+}
+
+// Empty if the server's TLS settings are valid, otherwise the message to refuse to start with. The legacy flag is
+// only read, so only checked, when UDA_SERVER_TLS_MODE is not set.
+inline std::string serverTlsConfigError()
+{
+    if (!isValidTlsModeEnv("UDA_SERVER_TLS_MODE")) {
+        return tlsModeErrorMessage("UDA_SERVER_TLS_MODE");
+    }
+    if (!isTlsModeSet("UDA_SERVER_TLS_MODE") && !isValidLegacyTlsFlagEnv("UDA_SERVER_SSL_AUTHENTICATE")) {
+        return std::string("Invalid UDA_SERVER_SSL_AUTHENTICATE value '") + std::getenv("UDA_SERVER_SSL_AUTHENTICATE") +
+               "'; expected 1, 0, true, false, yes, no, on or off (or set UDA_SERVER_TLS_MODE to off, server or mutual)";
+    }
+    return {};
+}
+
 
 // UDA_CLIENT_TLS_VERIFY_HOSTNAME: default enabled (1).
 // Disable with =0 to skip hostname verification (logs a warning).

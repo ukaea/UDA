@@ -65,6 +65,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   with `-DENABLE_TLS=ON`.
 - A misspelt `UDA_SERVER_TLS_MODE` or `UDA_CLIENT_TLS_MODE`, or `UDA_SERVER_AUTHENTICATION` on a server
   built without OIDC, refuses every connection.
+- A server whose `UDA_SERVER_SSL_AUTHENTICATE` (the older switch, read only when `UDA_SERVER_TLS_MODE` is not
+  set) holds text that is not a boolean now refuses every connection, as a misspelt `UDA_SERVER_TLS_MODE`
+  does, with a message in the server log. 2.9.3 and the earlier 2.10 builds read it as off and served in the
+  clear. `1`, `true`, `yes`, `on` (any case) still mean TLS on, `0`, `false`, `no`, `off` still mean off, and
+  unset or empty is still off. What changes: `y`, `n`, `t`, `enable`, `disable`, `01`, `2` and a value with a
+  space round it. The client's `UDA_CLIENT_SSL_AUTHENTICATE` is unchanged.
 - The client sends its token once per connection, in the handshake. The server never keeps a token or
   passes it to plugins.
 - A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
