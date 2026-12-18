@@ -22,9 +22,9 @@ LIBRARY_API int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairL
                                   unsigned short strip);
 /**
  * Replaces each $NAME in path, in place, with the value of that environment variable (NAME runs to the next '/').
- * capacity is the size of the buffer path points to. Returns 0, or an error (also recorded on diag) if path is not
- * terminated within capacity or the expanded path does not fit; path is then unchanged. A name that is empty or not
- * set is left as written.
+ * capacity is the size of the buffer path points to. Returns 0, or an error (also recorded on diag) if path has a '$'
+ * and is not terminated within capacity, or the expanded path does not fit; path is then unchanged. A path with no '$'
+ * is not looked at. A name that is empty or not set is left as written.
  */
 LIBRARY_API int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path, size_t capacity);
 /// As above for a buffer of STRING_LENGTH characters, without a result: a path that does not fit is left unchanged
