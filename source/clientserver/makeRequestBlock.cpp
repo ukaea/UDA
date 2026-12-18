@@ -1109,8 +1109,9 @@ int extract_archive(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, int redu
 //------------------------------------------------------------------------------
 // Does the Path contain an Environment variable
 
-// Appends the value of an environment variable to the expanded path. A value is joined to what precedes it without a
-// doubled slash, except at the start of the path, where a relative value is made absolute
+// Appends the value of an environment variable to the expanded path. At the start of the path a relative value is made
+// absolute. After other text an absolute value loses its leading slash, as in 2.9.3: "/mnt/$V/x" and "/mnt$V/x" with
+// V=/data give "/mnt/data/x" and "/mntdata/x"
 static void append_variable_value(std::string& expanded, const char* value)
 {
     std::string_view text{value};
@@ -1118,7 +1119,7 @@ static void append_variable_value(std::string& expanded, const char* value)
         if (text.empty() || text.front() != '/') {
             expanded += '/';
         }
-    } else if (expanded.back() == '/' && !text.empty() && text.front() == '/') {
+    } else if (!text.empty() && text.front() == '/') {
         text.remove_prefix(1);
     }
     expanded.append(text);
@@ -1207,6 +1208,10 @@ int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path
 // For callers that have no error return: the buffer is a STRING_LENGTH one. A path that would not fit is left as it was
 void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
 {
+    // As before, a path with no '$' in it is not looked at, so a caller that ignores errors never gets one for it
+    if (path == nullptr || memchr(path, '$', strnlen(path, STRING_LENGTH)) == nullptr) {
+        return;
+    }
     udaExpandEnvironmentVariablesBounded(diag, path, STRING_LENGTH);
 }
 
