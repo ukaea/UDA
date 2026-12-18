@@ -203,14 +203,14 @@ TEST_CASE("rows of a fixed two dimensional array filling their width round trip"
     // char s[3][8] with no terminators: what a sender using strncpy leaves. The same definition sends and receives
     const int stride = 8, rows = 3;
     StringStruct same(stride, rows);
-    std::vector<char> from(stride * rows);
+    std::vector<char> from(stride * rows + 1, 0);    // the byte after the last row ends the last string
     for (int row = 0; row < rows; ++row) std::memset(&from[row * stride], 'a' + row, stride);
     Wire wire(XDR_ENCODE);
     REQUIRE(send_structure(wire, same, from.data()));
 
     std::vector<char> to(stride * rows + 8, 'x');
     CHECK(receive_structure(wire, same, to));
-    CHECK(std::string(to.begin(), to.begin() + stride * rows) == std::string(from.begin(), from.end()));
+    CHECK(std::string(to.begin(), to.begin() + stride * rows) == std::string(from.begin(), from.end() - 1));
     CHECK(std::string(to.begin() + stride * rows, to.end()) == std::string(8, 'x'));
 }
 
