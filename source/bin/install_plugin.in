@@ -4,28 +4,50 @@ from __future__ import print_function
 
 import os
 import argparse
-from collections import namedtuple
+
+# The registry is "name, class, entry, library, extension, interface, cache, public, description, example", one plugin
+# per line. Fields 6-8 are per-plugin settings an administrator may have changed, so lines are never rebuilt from
+# fields: they are kept or dropped whole. Text is read and written without newline translation, byte for byte.
+ENCODING = dict(encoding='utf-8', errors='surrogateescape', newline='\n')
 
 
-Plugin = namedtuple('Plugin', 'cls entry lib desc example extension')
+def read_lines(path):
+    with open(path, **ENCODING) as file:
+        return file.readlines()
 
 
-def parse(lines):
-    plugins = {}
-    for line in lines:
-        line = line.strip()
-        if line.startswith('#') or not line:
-            continue
-        (name, cls, entry, lib, extension, _, _, _, desc, example) = [i.strip() for i in line.split(',', 9)]
-        plugins[name] = Plugin(cls, entry, lib, desc, example, extension) 
-    return plugins
+def line_name(line):
+    """Plugin name of a registry line, or None for a blank or comment line."""
+    line = line.strip()
+    if not line or line.startswith('#'):
+        return None
+    return line.split(',', 1)[0].strip()
 
 
-def write(plugin_file, plugins):
-    with open(plugin_file, 'w') as file:
-        for name, plugin in plugins.items():
-            print('%s, %s, %s, %s, %s, 1, 1, 1, %s, %s'
-                  % (name, plugin.cls, plugin.entry, plugin.lib, plugin.extension, plugin.desc, plugin.example), file=file)
+def entries(lines):
+    """(name, comma separated fields) of each plugin line; the description and example may contain commas."""
+    return [(line_name(line), line.split(',', 9)) for line in lines if line_name(line) is not None]
+
+
+def fragment_entries(path):
+    """(name, line) of each plugin line of a plugin's own udaPlugins_<NAME>.conf, as shipped."""
+    if not os.path.exists(path):
+        raise SystemExit('%s not found' % path)
+    lines = [line if line.endswith('\n') else line + '\n' for line in read_lines(path)]
+    return [(line_name(line), line) for line in lines if line_name(line) is not None]
+
+
+def write_lines(path, lines):
+    """Rewrite the registry in place, so its owner, group, mode, links and labels are kept."""
+    try:
+        file = open(path, 'w', **ENCODING)
+    except OSError as e:
+        raise SystemExit('cannot write %s: %s' % (path, e.strerror or e))
+    try:
+        with file:
+            file.writelines(lines)
+    except OSError as e:
+        raise SystemExit('cannot write %s: %s; the file may now be incomplete' % (path, e.strerror or e))
 
 
 def main(args):
@@ -59,37 +81,36 @@ def main(args):
     if not os.path.exists(plugins_conf):
         raise SystemExit('udaPlugins.conf not found')
 
-    with open(plugins_conf) as file:
-        lines = file.readlines()
-        installed_plugins = parse(lines)
-
+    lines = read_lines(plugins_conf)
     plugin_name = args.plugin.upper() if args.plugin else None
 
     if args.command == 'list':
-        for (name, plugin) in installed_plugins.items():
-            print('%s: %s' % (name, plugin.lib))
-    elif args.command == 'uninstall':
-        if plugin_name not in installed_plugins:
+        installed = dict((name, fields) for name, fields in entries(lines))
+        for name, fields in installed.items():
+            print('%s: %s' % (name, fields[3].strip() if len(fields) > 3 else ''))
+        return
+
+    # Only the lines that are added or removed are touched: every other line, comment and blank line is kept as it is.
+    fragment_path = os.path.join(config_dir, 'udaPlugins_%s.conf' % plugin_name)
+    registered = [name for name, _ in entries(lines)]
+    if args.command == 'uninstall':
+        if plugin_name not in registered:
             raise SystemExit('plugin %s not installed' % args.plugin)
-        del installed_plugins[plugin_name]
-        write(plugins_conf, installed_plugins)
-    elif args.command == 'install':
-        if plugin_name in installed_plugins:
-            raise SystemExit('plugin %s already installed' % args.plugin)
-        plugin_conf = os.path.join(config_dir, 'udaPlugins_%s.conf' % plugin_name)
-        if not os.path.exists(plugin_conf):
-            raise SystemExit('%s not found' % plugin_conf)
-        with open(plugin_conf) as file:
-            lines = file.readlines()
-            plugins = parse(lines)
-            if not plugin_name in plugins:
-                raise SystemExit('plugin %s not found in %s' % (args.plugin, plugin_conf))
-            extra_names = [name for name in plugins if name is not plugin_name]
-            plugin = plugins[plugin_name]
-        installed_plugins[plugin_name] = plugin
-        for name in extra_names:
-            installed_plugins[name] = plugins[name]
-        write(plugins_conf, installed_plugins)
+        # Also drop the other lines this plugin's fragment added (aliases), but only if they are still exactly as shipped
+        shipped = set(line for _, line in fragment_entries(fragment_path)) if os.path.exists(fragment_path) else set()
+        lines = [line for line in lines
+                 if line_name(line) != plugin_name and line not in shipped]
+    else:
+        fragment = fragment_entries(fragment_path)
+        if plugin_name not in [name for name, _ in fragment]:
+            raise SystemExit('plugin %s not found in %s' % (args.plugin, fragment_path))
+        clash = [name for name, _ in fragment if name in registered]
+        if clash:
+            raise SystemExit('plugin %s already installed (registered: %s)' % (args.plugin, ', '.join(clash)))
+        if lines and not lines[-1].endswith('\n'):
+            lines[-1] += '\n'
+        lines += [line for _, line in fragment]
+    write_lines(plugins_conf, lines)
 
 
 if __name__ == '__main__':

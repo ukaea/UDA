@@ -255,6 +255,17 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: ctest --test-dir build/test -R plugin_link_guard --output-on-failure --no-tests=error
 
+      # The test is registered on every leg that builds the server (not on Windows); ctest exits 0 when none match
+      # or one is skipped, so this step fails itself unless exactly one test ran and passed.
+      - name: Test install_plugin keeps the plugin registry
+        if: matrix.os != 'windows-latest'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^InstallPlugin_registry_preserved$' --output-on-failure --no-tests=error | tee installplugin-ctest.log
+          if grep -Eq 'Skipped|Not Run' installplugin-ctest.log; then
+            echo "the install_plugin test was skipped or did not run"; exit 1
+          fi
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error

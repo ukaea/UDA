@@ -17,7 +17,8 @@ client-server and fat-client forms, including deployment, request paths, and
 the native plugin interface. The thin client connects to a remote server over TCP.
 The fat client runs plugins inside the calling application.
 
-UDA supports SSL certificate based authentication.
+UDA supports TLS with client certificates and OIDC bearer tokens; see
+[Authentication]({{ '/authentication' | relative_url }}).
 
 ### Server
 
@@ -44,16 +45,20 @@ to a remote server.
 
 ## Installing
 
-Information about installing a UDA client (including the pyuda Python wrapper)
-can be found [here](client_installation).
+The quickest way to start is the Python client:
 
-Information about installing and configuring a UDA server can be found
-[here](server_installation).
+```sh
+# Ubuntu: sudo apt install python3-venv python3-pip
+python3 -m venv venv && source venv/bin/activate
+python -m pip install pyuda
+```
+
+- [Client installation]({{ '/client_installation' | relative_url }}): pip, building the C and C++ client on Linux,
+  macOS and Windows, containers, and using an installed client from your own code.
+- [Server installation]({{ '/server_installation' | relative_url }}): the Ubuntu and Rocky/RHEL packages, building
+  from source, running and configuring a server.
 
 ## Development
 
-Information about developing new plugin functionality can be found 
-[here](creating_plugins).
-
-Information about general development of the UDA code can be found
-[here](development).
+- [Creating a UDA plugin]({{ '/creating_plugins' | relative_url }}): add new data access functionality.
+- [UDA development]({{ '/development' | relative_url }}): work on the UDA code itself.

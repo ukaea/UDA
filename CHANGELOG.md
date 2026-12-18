@@ -35,6 +35,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   installed beside it as `udaPlugins.conf.rpmnew` (RPM) or `udaPlugins.conf.dpkg-dist` (DEB): merge it. On a
   site with its own plugins, add the test plugins with `install_plugin install TESTPLUGIN` rather than
   pointing `UDA_PLUGIN_CONFIG` at `udaPlugins.test.conf`, which lists only the bundled plugins.
+- `install_plugin install NAME` and `uninstall NAME` now add or remove only that plugin's lines, copied
+  unchanged from its `udaPlugins_NAME.conf`, and leave every other line and comment of `udaPlugins.conf` as
+  it was. The 2.9.3 script rewrote every entry with fields 6 to 8 set to `1, 1, 1` (interface version 1,
+  cacheable, public) and dropped the comments: if a registry was ever edited with it, check the interface
+  version, cache permission and public use of each entry (`BYTES`, `HELP` and `UDA` are interface version 2).
+  `uninstall` also removes the alias entries the plugin's file added, unless they were edited.
 - A request to a registered plugin whose library could not be loaded fails with 999 ("Plugin NAME is
   registered but could not be loaded …; see server log"; for a library built against another UDA version,
   a message telling you to rebuild it), where 2.9.3 returned empty data and no error.

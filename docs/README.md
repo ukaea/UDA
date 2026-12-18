@@ -1,5 +1,17 @@
 # Build the UDA documentation
 
+## Quick check of the pages
+
+To build only the Jekyll pages, without the architecture explorer, install the Ruby dependencies and build from
+this directory. The theme is downloaded from GitHub, so the build needs network access.
+
+```sh
+bundle install
+bundle exec jekyll build --destination /tmp/uda-site
+```
+
+## Full build with the architecture explorer
+
 Install the Ruby dependencies with `bundle install` from this directory.
 The architecture export uses the [Structurizr WAR](https://docs.structurizr.com/binaries)
 and Java 21 or newer.

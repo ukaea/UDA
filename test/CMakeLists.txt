@@ -31,6 +31,18 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET help_plu
   endif()
 endif()
 
+if( NOT WIN32 )
+  # install_plugin must change only the registry lines it adds or removes (fields 6-8, comments and blank lines kept).
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME InstallPlugin_registry_preserved
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/install_plugin/registry_preserve.py
+      ${CMAKE_BINARY_DIR}/bin/install_plugin )
+    set_tests_properties( InstallPlugin_registry_preserved PROPERTIES TIMEOUT 60 )
+  endif()
+endif()
+
 if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared )
   # A misspelt TLS mode must be refused with or without TLS support in the build.
   find_package( Python3 COMPONENTS Interpreter QUIET )
