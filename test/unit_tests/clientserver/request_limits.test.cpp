@@ -36,6 +36,20 @@ struct Builder {
         request->put = CANARY;    // follows the fields that are filled from the text
     }
 
+    // A function library named LIB is registered
+    std::vector<PLUGIN_DATA> library{1};
+
+    void register_library()
+    {
+        std::memset(library.data(), 0, sizeof(PLUGIN_DATA));
+        std::strcpy(library[0].format, "LIB");
+        library[0].plugin_class = UDA_PLUGIN_CLASS_FUNCTION;
+        library[0].request = 1000;
+        plugins.count = 1;
+        plugins.mcount = 1;
+        plugins.plugin = library.data();
+    }
+
     int build(const std::string& signal, const std::string& source = "")
     {
         std::strcpy(request->signal, signal.c_str());
@@ -115,5 +129,61 @@ TEST_CASE("subset text that does not fit its field is refused and the fields aft
         CHECK(builder.request->datasubset.lbindex[0].value != 0x20202020);
         CHECK(builder.errors.nerrors > 0);
         CHECK(builder.request->put == CANARY);
+    }
+}
+
+TEST_CASE("a function name fills its field up to its terminator, and no further", "[request-limits]")
+{
+    for (size_t length : {size_t{5}, size_t{STRING_LENGTH - 1}}) {
+        INFO("function name of " << length);
+        Builder builder;
+        builder.register_library();
+        REQUIRE(builder.build("LIB::" + std::string(length, 'f') + "(a=1)") == 0);
+        CHECK(std::string(builder.request->function) == std::string(length, 'f'));
+        CHECK(builder.request->put == CANARY);
+    }
+}
+
+TEST_CASE("a function name that does not fit its field is refused and the fields after it are untouched", "[request-limits]")
+{
+    for (size_t length : {size_t{STRING_LENGTH}, size_t{STRING_LENGTH + 10}, size_t{5000}}) {
+        INFO("function name of " << length);
+        Builder builder;
+        builder.register_library();
+        CHECK(builder.build("LIB::" + std::string(length, 'f') + "(a=1)") != 0);
+        CHECK(std::string(builder.request->api_delim) == "::");
+        CHECK(builder.errors.nerrors > 0);
+        CHECK(builder.request->put == CANARY);
+    }
+}
+
+TEST_CASE("a source that does not fit once a registered device name is replaced is refused", "[request-limits]")
+{
+    // DEV is a device whose data is served by the protocol PROTO on a host: the source becomes PROTO::host/<rest>
+    std::vector<PLUGIN_DATA> list(2);
+    std::memset(list.data(), 0, list.size() * sizeof(PLUGIN_DATA));
+    std::strcpy(list[0].format, "DEV");
+    list[0].plugin_class = UDA_PLUGIN_CLASS_DEVICE;
+    std::strcpy(list[0].deviceProtocol, "PROTO");
+    std::strcpy(list[0].deviceHost, "host.example");
+    std::strcpy(list[1].format, "PROTO");
+    list[1].plugin_class = UDA_PLUGIN_CLASS_SERVER;
+
+    for (size_t length : {size_t{10}, size_t{STRING_LENGTH - 40}, size_t{STRING_LENGTH - 6}}) {
+        INFO("rest of the source " << length);
+        Builder builder;
+        builder.plugins.count = 2;
+        builder.plugins.mcount = 2;
+        builder.plugins.plugin = list.data();
+        const int rc = builder.build("signal", "DEV::" + std::string(length, 'x'));
+        const size_t grown = std::strlen("PROTO::host.example/") + length;
+        if (grown < STRING_LENGTH) {
+            CHECK(rc == 0);
+        } else {
+            CHECK(rc != 0);
+            CHECK(builder.errors.nerrors > 0);
+        }
+        CHECK(builder.request->put == CANARY);
+        CHECK(std::strlen(builder.request->source) < STRING_LENGTH);
     }
 }

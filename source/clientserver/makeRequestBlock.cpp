@@ -39,7 +39,7 @@
 #define MAXMAPDEPTH     10  // Maximum number of chained signal name mappings (Recursive depth)
 #define MAXREQDEPTH     4   // Maximum number of Device Name to Server Protocol and Host substitution
 
-static void extract_function_name(const char* str, REQUEST_DATA* request);
+static int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request);
 
 static int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
                                    const ENVIRONMENT* environment);
@@ -283,7 +283,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                     TrimString(work2);
 
                     request->request = REQUEST_READ_SERVERSIDE;
-                    extract_function_name(work, request);
+                    if (int rc_name = extract_function_name(diag, work, request)) {
+                        return rc_name;
+                    }
 
                     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "**** Server Side Function ??? ****\n");
 
@@ -333,7 +335,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                             strcpy(request->file, "");                // Clean the filename
                             if (pluginList.plugin[i].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
                                 isFunction = true;
-                                extract_function_name(work, request);
+                                if (int rc_name = extract_function_name(diag, work, request)) {
+                        return rc_name;
+                    }
                             }
                         } else {
 #ifndef __GNUC__
@@ -381,6 +385,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                             }
                             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#4: %s\n", work);
 
+                            if (strlen(work) >= sizeof(request->source)) {
+                                UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The source is too long after substituting the device name!");
+                            }
                             strcpy(request->source, work);
                             if (depth++ > MAXREQDEPTH) {
                                 UDA_DIAG_THROW_ERROR(diag, 999, "Too many chained Device Name to Server Protocol Host subtitutions!");
@@ -547,7 +554,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
             if (udaNameValuePairs(diag, work, &request->nameValueList, strip) == -1) {
                 UDA_DIAG_THROW_ERROR(diag, 999, "Name Value pair syntax is incorrect!");
             }
-            extract_function_name(request->signal, request);
+            if (int rc_name = extract_function_name(diag, request->signal, request)) {
+                return rc_name;
+            }
         }
     }
 
@@ -737,32 +746,36 @@ int udaMakeRequestBlock(const UDA_DIAGNOSTICS* diag, REQUEST_BLOCK* request_bloc
     return rc;
 }
 
-void extract_function_name(const char* str, REQUEST_DATA* request)
+// The name is copied to the fixed function field of the request: one that does not fit is an error, not truncated
+int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request)
 {
     int lstr;
     char* p;
     if (str[0] == '\0') {
-        return;
+        return 0;
     }
-    char* work = (char*)malloc((strlen(str) + 1) * sizeof(char));
-    strcpy(work, str);
-    if ((p = strchr(work, '(')) == nullptr) {
-        return;
+    std::string work(str);
+    if ((p = strchr(work.data(), '(')) == nullptr) {
+        return 0;
     }
     p[0] = '\0';
-    p = strstr(work, request->api_delim);
+    p = strstr(work.data(), request->api_delim);
     if (p != nullptr) {
         do {
-            lstr = (int)(p - work) + (int)strlen(request->api_delim);
+            lstr = (int)(p - work.data()) + (int)strlen(request->api_delim);
             for (int i = 0; i < lstr; i++) {
                 work[i] = ' ';
             }
-            TrimString(work);
-            LeftTrimString(work);
-        } while ((p = strstr(work, request->api_delim)) != nullptr);
+            TrimString(work.data());
+            LeftTrimString(work.data());
+        } while ((p = strstr(work.data(), request->api_delim)) != nullptr);
     }
-    strcpy(request->function, work);
-    free(work);
+    if (strlen(work.c_str()) >= sizeof(request->function)) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "The function name is too long");
+        return 999;
+    }
+    strcpy(request->function, work.c_str());
+    return 0;
 }
 
 #ifndef _WIN32
