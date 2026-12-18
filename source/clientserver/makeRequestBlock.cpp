@@ -336,8 +336,8 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                             if (pluginList.plugin[i].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
                                 isFunction = true;
                                 if (int rc_name = extract_function_name(diag, work, request)) {
-                        return rc_name;
-                    }
+                                    return rc_name;
+                                }
                             }
                         } else {
 #ifndef __GNUC__

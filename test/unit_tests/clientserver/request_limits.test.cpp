@@ -19,7 +19,7 @@ namespace {
 constexpr int CANARY = 0x5a5a5a5a;
 
 struct Builder {
-    std::unique_ptr<REQUEST_DATA> request{new REQUEST_DATA};
+    std::unique_ptr<REQUEST_DATA> request{new REQUEST_DATA()};   // zeroed: initRequestData leaves api_delim as it was
     ENVIRONMENT environment = {};
     PLUGINLIST plugins = {};
     UDA_ERROR_STACK errors = {};
@@ -180,8 +180,10 @@ TEST_CASE("a source that does not fit once a registered device name is replaced 
         // What follows a source that fits depends on the host (the file format test), so only the refusal is checked
         bool refused_for_length = false;
         for (unsigned i = 0; i < builder.errors.nerrors; ++i) {
+            INFO("error " << i << ": " << builder.errors.idamerror[i].msg);
             refused_for_length = refused_for_length || std::strstr(builder.errors.idamerror[i].msg, "too long after") != nullptr;
         }
+        INFO("rc " << rc << ", request " << builder.request->request << ", source [" << builder.request->source << "]");
         CHECK(refused_for_length == (grown >= STRING_LENGTH));
         if (grown >= STRING_LENGTH) {
             CHECK(rc != 0);
