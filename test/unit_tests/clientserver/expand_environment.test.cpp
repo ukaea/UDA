@@ -1,7 +1,7 @@
 // Server-side expansion of $NAME in a request path (udaExpandEnvironmentVariablesBounded in makeRequestBlock.cpp).
 //
 // The first table holds the shapes that gave a usable path in 2.9.3 and must give the same path now; the second those that
-// crashed or gave a different, unusable path.
+// gave a different path there.
 
 // catch includes
 #include <catch2/catch_test_macros.hpp>
@@ -65,7 +65,7 @@ const Case corrected_cases[] = {
     {"unset variable at the start", "$UDA_EXPTEST_UNSET/x", "$UDA_EXPTEST_UNSET/x"},
     {"unset variable alone", "$UDA_EXPTEST_UNSET", "$UDA_EXPTEST_UNSET"},
     {"unset variable in the middle", "/mnt/$UDA_EXPTEST_UNSET/x", "/mnt/$UDA_EXPTEST_UNSET/x"},
-    // crashed in 2.9.3 when nothing followed the name
+    // not expanded in 2.9.3
     {"variable at the end of a longer path", "/mnt/$UDA_EXPTEST_ABS", "/mnt/data/root"},
     {"unset variable at the end of a longer path", "/mnt/$UDA_EXPTEST_UNSET", "/mnt/$UDA_EXPTEST_UNSET"},
     {"dollar at the end of a longer path", "/mnt/$", "/mnt/$"},
@@ -146,7 +146,7 @@ TEST_CASE("Paths that expanded to a usable path in 2.9.3 expand to the same path
     }
 }
 
-TEST_CASE("Shapes that crashed or gave an unusable path in 2.9.3 give the obvious result", "[expand-environment]")
+TEST_CASE("Shapes that gave a different path in 2.9.3 give the obvious result", "[expand-environment]")
 {
     TableEnvironment environment;
     for (const auto& test : corrected_cases) {

@@ -160,21 +160,21 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   requests such as `$MAST_DATA/30420/my_data.nc`) still takes the variable from the server's environment, and
   gives the same path as before for every path that gave a usable one before, including `$NAME/x` and
   `/mnt/$NAME/x` with an absolute value, and `/mnt$NAME/x`. A path that does not fit in 1023 characters once
-  expanded is refused with error 18001 (`SOURCE_ARG_TOO_LONG`). Where the result differs from 2.9.3, 2.9.3
-  stopped the server or gave a path that names nothing:
+  expanded is refused with error 18001 (`SOURCE_ARG_TOO_LONG`). Where the result differs from 2.9.3,
+  2.9.3 gave a different path:
   - a variable that is not set, and a `$` with no name (`$`, `$/x`), are left in the path as written (2.9.3
     dropped the `$`); a variable that is set but empty is expanded (`/mnt/$EMPTY/x` gives `/mnt//x`);
-  - every variable in the path expands, and a variable may stand at the end of a path (2.9.3 expanded the first
-    only, and stopped the server when nothing followed it);
+  - every variable in the path expands, and a variable may stand at the end of a path (2.9.3 did not expand
+    these);
   - after other text, a relative or empty value is joined as written (`/mnt/$REL/x` gives `/mnt/relative/dir/x`;
     2.9.3 kept the variable's name in the path).
 - A `BYTES` `path` argument of 1024 characters or more is refused with error 18001 (2.9.3 cut it to 1023
   characters, so the file was reported as not found). The stock client can send a path of that length.
-- A string field of a request or reply (a path, a signal name, an error message), or of a structure sent as
-  structured data, that arrives with as many characters as the array it is stored in (1024 for most) is now
-  refused by the receiver, which used to accept it. A UDA client or server never sends one: a field holds at
-  most one character fewer than its size, for the terminator. The strings of a two dimensional character array
-  are held to the length of one row.
+- A string field of a request or reply (a path, a signal name, an error message) that arrives with as many
+  characters as the array it is stored in (1024 for most) is now refused by the receiver, which used to accept
+  it. A UDA client or server never sends one: a field holds at most one character fewer than its size, for the
+  terminator. Character arrays inside structures sent as structured data are not affected: one that fills its
+  array with no terminator is transferred as before. A string longer than the array is refused.
 - A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
   (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
   path. An external user is refused before the path is looked at.

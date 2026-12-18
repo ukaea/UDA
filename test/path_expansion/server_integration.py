@@ -65,7 +65,7 @@ def client(library, port, scenario):
         assert any("too long" in m for m in messages), messages
         assert not any("vvvvvvvv" in m for m in messages), "the error carries the expanded path"
         assert 18001 in codes, codes
-        # nothing follows the variable name: not a crash, and an unset variable is left as written
+        # nothing follows the variable name, and it is unset: left as written
         handle = get("BYTES::read(path=/a/$UDA_TEST_UNSET)")
         assert handle < 0
         messages, _ = error_text()

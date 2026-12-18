@@ -1,6 +1,7 @@
-// A string field the receiver decodes into a fixed array of N bytes can hold N-1 characters: xdr_string accepts up to
-// the maximum it is given and then writes a terminator after them. WrapXDRString(xdrs, field, N) is called with the
-// array's size, so a string of exactly N characters must be refused, not stored one byte past the array.
+// A string received into a fixed array of N bytes must not be stored past it: xdr_string accepts up to the maximum it is
+// given and then writes a terminator after them. The fields of the request and reply blocks (xdrlib.cpp) decode with a
+// limit one under the array size; the strings of structured data are stored within their array, and one that fills
+// it with no terminator is still transferred.
 #include <catch2/catch_test_macros.hpp>
 
 #include <clientserver/initStructs.h>
@@ -9,6 +10,8 @@
 #include <structures/genStructs.h>
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
+#include <clientserver/protocolXML2Put.h>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <arpa/inet.h>
 
@@ -20,6 +23,7 @@
 
 namespace {
 
+constexpr int V11 = 11;
 constexpr size_t WIRE_SIZE = 64 * 1024;
 
 struct Wire {
@@ -83,6 +87,42 @@ TEST_CASE("a string as long as the field is refused, not stored past it", "[xdr-
     }
 }
 
+TEST_CASE("a request path is refused at STRING_LENGTH characters and kept at one fewer", "[xdr-string]")
+{
+    // Written field by field as xdr_request_data reads them (protocol 11), with no limit on the sender
+    auto encode_request = [](Wire& wire, const std::string& path) {
+        int request = 0, exp_number = 0, pass = 0, put = 0;
+        REQUIRE(xdr_int(&wire.xdrs, &request));
+        REQUIRE(xdr_int(&wire.xdrs, &exp_number));
+        REQUIRE(xdr_int(&wire.xdrs, &pass));
+        for (const std::string& text : {std::string("tpass"), std::string("archive"), std::string("device"), std::string("server")}) {
+            send(wire, text);
+        }
+        send(wire, path);
+        for (const std::string& text : {std::string("file"), std::string("format"), std::string("signal"), std::string("source"),
+                                        std::string("/")}) {
+            send(wire, text);
+        }
+        REQUIRE(xdr_int(&wire.xdrs, &put));
+    };
+
+    auto decode = [&](const std::string& path, REQUEST_DATA* request) {
+        Wire wire(XDR_ENCODE);
+        encode_request(wire, path);
+        wire.rewind_for_decode();
+        initRequestData(request);
+        return xdr_request_data(&wire.xdrs, request, V11) != 0;
+    };
+
+    REQUEST_DATA request;
+    const std::string longest(STRING_LENGTH - 1, 'p');
+    REQUIRE(decode(longest, &request));
+    CHECK(std::string(request.path) == longest);
+    CHECK(std::string(request.file) == "file");   // the next field is intact
+
+    CHECK_FALSE(decode(std::string(STRING_LENGTH, 'p'), &request));
+}
+
 TEST_CASE("a compound field whose name, type and description fill their arrays less the terminator round-trips", "[xdr-string]")
 {
     // These travel with a limit one under the array size already (MAXELEMENTNAME - 1 characters stored): 255 characters
@@ -108,6 +148,11 @@ TEST_CASE("a compound field whose name, type and description fill their arrays l
 }
 
 namespace {
+
+// The structured data is sent and received by xdrUserDefinedData (replies) and xdrUserDefinedDataPut (a put from a client)
+using Codec = decltype(&xdrUserDefinedData);
+Codec codec = xdrUserDefinedData;
+#define EACH_CODEC() codec = GENERATE(as<Codec>{}, xdrUserDefinedData, xdrUserDefinedDataPut)
 
 // A structure of one fixed array of characters, as the structured-data protocol describes it: a single string of `size`
 // bytes (rank 1, count = size), or strings of `stride` bytes laid end to end (rank 2, shape {stride, n}, count = total)
@@ -149,7 +194,7 @@ int send_structure(Wire& wire, StringStruct& as, char* data)
     initUserDefinedTypeList(&types);
     NTREE* tree = nullptr;
     void* pointer = data;
-    return xdrUserDefinedData(&wire.xdrs, &mallocs, &structs, &types, &as.type, &pointer, 0, 0, nullptr, 0, &tree, 7,
+    return codec(&wire.xdrs, &mallocs, &structs, &types, &as.type, &pointer, 0, 0, nullptr, 0, &tree, 7,
                               UDA_MALLOC_SOURCE_NONE);
 }
 
@@ -165,7 +210,7 @@ int receive_structure(Wire& wire, StringStruct& as, std::vector<char>& data)
     NTREE* tree = nullptr;
     void* pointer = data.data();
     wire.rewind_for_decode();
-    const int rc = xdrUserDefinedData(&wire.xdrs, &mallocs, &structs, &types, &as.type, &pointer, 0, 0, nullptr, 0,
+    const int rc = codec(&wire.xdrs, &mallocs, &structs, &types, &as.type, &pointer, 0, 0, nullptr, 0,
                                       &tree, 7, UDA_MALLOC_SOURCE_NONE);
     freeMallocLogList(&mallocs);
     return rc;
@@ -175,6 +220,7 @@ int receive_structure(Wire& wire, StringStruct& as, std::vector<char>& data)
 
 TEST_CASE("a string in a fixed array of a structure is stored within the array", "[xdr-string]")
 {
+    EACH_CODEC();
     // The array holds `size` bytes. A string that fills it with no terminator (as strncpy leaves it) is stored as it is, with
     // nothing written after it. A longer one, which only a sender with a larger array can send, is refused
     const int size = 16;
@@ -200,6 +246,7 @@ TEST_CASE("a string in a fixed array of a structure is stored within the array",
 
 TEST_CASE("rows of a fixed two dimensional array filling their width round trip", "[xdr-string]")
 {
+    EACH_CODEC();
     // char s[3][8] with no terminators: what a sender using strncpy leaves. The same definition sends and receives
     const int stride = 8, rows = 3;
     StringStruct same(stride, rows);
@@ -216,6 +263,7 @@ TEST_CASE("rows of a fixed two dimensional array filling their width round trip"
 
 TEST_CASE("strings in a fixed two dimensional array are stored within their row", "[xdr-string]")
 {
+    EACH_CODEC();
     const int stride = 8, rows = 3;
     StringStruct small(stride, rows), large(4 * stride, rows);
     for (const size_t length : {size_t{stride - 1}, size_t{stride}, size_t{stride * rows}}) {
@@ -239,6 +287,7 @@ TEST_CASE("strings in a fixed two dimensional array are stored within their row"
 
 TEST_CASE("a negative length for an allocated string is refused", "[xdr-string]")
 {
+    EACH_CODEC();
     // A pointer to a string (rank 0): the wire carries the count of the allocation, then the string
     USERDEFINEDTYPE type;
     initUserDefinedType(&type);
@@ -267,7 +316,7 @@ TEST_CASE("a negative length for an allocated string is refused", "[xdr-string]"
     NTREE* tree = nullptr;
     Wire wire(XDR_ENCODE);
     void* pointer = &in;
-    REQUIRE(xdrUserDefinedData(&wire.xdrs, &mallocs, &structs, &types, &type, &pointer, 0, 0, nullptr, 0, &tree, 7,
+    REQUIRE(codec(&wire.xdrs, &mallocs, &structs, &types, &type, &pointer, 0, 0, nullptr, 0, &tree, 7,
                                UDA_MALLOC_SOURCE_NONE));
     const auto end = static_cast<size_t>(xdr_getpos(&wire.xdrs));
 
@@ -286,7 +335,7 @@ TEST_CASE("a negative length for an allocated string is refused", "[xdr-string]"
         initLogMallocList(&received);
         NTREE* out_tree = nullptr;
         wire.rewind_for_decode();
-        const int rc = xdrUserDefinedData(&wire.xdrs, &received, &structs, &types, &type, &target, 0, 0, nullptr, 0,
+        const int rc = codec(&wire.xdrs, &received, &structs, &types, &type, &target, 0, 0, nullptr, 0,
                                           &out_tree, 7, UDA_MALLOC_SOURCE_NONE);
         if (count < 0) {
             CHECK_FALSE(rc);
