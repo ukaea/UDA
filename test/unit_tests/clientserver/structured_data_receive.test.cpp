@@ -761,3 +761,174 @@ TEST_CASE("a structure held within a structure that was defined after it is refu
     freeMallocLogList(&mallocs);
     freeUserDefinedTypeList(&received);
 }
+
+TEST_CASE("a non-pointer void field is refused when a pointer does not fit, whatever its atomic type", "[structured-data]")
+{
+    for (const int atomic : {UDA_TYPE_UNSIGNED_CHAR, UDA_TYPE_CHAR, UDA_TYPE_VOID, UDA_TYPE_UNKNOWN, UDA_TYPE_DOUBLE}) {
+        INFO("atomic type " << atomic);
+        USERDEFINEDTYPE received;
+        CHECK_FALSE(send_definition({{"pad", "double", UDA_TYPE_DOUBLE, 0, 0, 1, 8, 0, 8}, {"v", "void", atomic, 0, 0, 1, 1, 8, 1}}, 9,
+                                    &received));
+        release(&received);
+    }
+}
+
+//--------------------------------------------------------------------------------------------------------------------
+// Every combination of atomic type, type name, pointer and rank at the end of a small structure: nothing is written past
+// the structure the receiver lays out, or the definition or data is refused
+
+namespace {
+
+struct Cell
+{
+    int atomic;
+    const char* name;
+    int pointer;
+    int rank;
+    bool own_size;    // the sender gives the size the receiver derives from the type name, so its layout is kept
+};
+
+// One field at the last byte of a structure of 9 bytes, following an 8 byte member, as a sender describes it; the sender's
+// data are bytes that form short strings. Returns 0 when not encodable, 1 when refused, 2 when decoded, -1 when the
+// receiver wrote past its structure
+int matrix_cell(Codec codec, const Cell& cell)
+{
+    const bool put = codec == xdrUserDefinedDataPut;
+    auto make_field = [&](const char* name, const char* type, int atomic, int pointer, int rank, int count, int size, int offset) {
+        COMPOUNDFIELD f;
+        initCompoundField(&f);
+        std::strcpy(f.name, name);
+        std::strcpy(f.type, type);
+        f.atomictype = atomic;
+        f.pointer = pointer;
+        f.rank = rank;
+        f.count = count;
+        f.size = size;
+        f.offset = offset;
+        f.alignment = getalignmentof(type);
+        if (rank == 1) {
+            f.shape = static_cast<int*>(malloc(sizeof(int)));
+            f.shape[0] = count;
+        } else if (rank > 1) {
+            f.shape = static_cast<int*>(malloc(rank * sizeof(int)));
+            f.shape[0] = 4;
+            f.shape[1] = count / 4;
+        }
+        return f;
+    };
+    const int count = cell.rank == 0 ? 1 : 8;
+
+    USERDEFINEDTYPELIST sent;
+    initUserDefinedTypeList(&sent);
+    USERDEFINEDTYPE known;
+    initUserDefinedType(&known);
+    std::strcpy(known.name, "KNOWN");
+    known.size = 64;
+    addCompoundField(&known, make_field("k", "double", UDA_TYPE_DOUBLE, 0, 1, 8, 8, 0));
+    USERDEFINEDTYPE top;
+    initUserDefinedType(&top);
+    std::strcpy(top.name, "T");
+    top.size = 9;
+    addCompoundField(&top, make_field("pad", "double", UDA_TYPE_DOUBLE, 0, 0, 1, 8, 0));
+    addUserDefinedType(&sent, known);
+    const int own = cell.pointer ? static_cast<int>(sizeof(void*)) : static_cast<int>(getsizeof(&sent, cell.name));
+    addCompoundField(&top, make_field("v", cell.name, cell.atomic, cell.pointer, cell.rank, count,
+                                      cell.own_size ? own : (cell.pointer ? 8 : 1), 8));
+    addUserDefinedType(&sent, top);
+
+    int result = 0;
+    std::vector<char> data(4096);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = (i % 7 == 6) ? 0 : static_cast<char>('a' + i % 20);
+    // a pointer field of the sender points nowhere, so only its slot is exchanged
+
+    LOGMALLOCLIST out_mallocs;
+    initLogMallocList(&out_mallocs);
+    Wire wire;
+    bool encoded = xdr_userdefinedtypelist(&wire.xdrs, &sent, true) != 0;    // the stream is encoded as the reply stream is
+    if (encoded) {
+        for (int i = 0; i < 16; ++i) {    // the pointer slot of the sender is null
+            if (cell.pointer) std::memset(&data[8], 0, 8);
+        }
+        LOGSTRUCTLIST structs;
+        initLogStructList(&structs);
+        NTREE* tree = nullptr;
+        void* holder = data.data();
+        encoded = xdrUserDefinedData(&wire.xdrs, &out_mallocs, &structs, &sent, findUserDefinedType(&sent, "T", 0), &holder, 0, 0, nullptr, 0,
+                        &tree, 7, UDA_MALLOC_SOURCE_NONE) != 0;
+    }
+    if (encoded) {
+        wire.rewind_for_decode();
+        USERDEFINEDTYPELIST received;
+        initUserDefinedTypeList(&received);
+        const bool list_ok = (put ? xdr_userdefinedtypelistPut(&wire.xdrs, &received) : xdr_userdefinedtypelist(&wire.xdrs, &received, true)) != 0;
+        result = 1;
+        USERDEFINEDTYPE* t = list_ok ? findUserDefinedType(&received, "T", 0) : nullptr;
+        if (t != nullptr) {
+            constexpr size_t GUARD = 512;
+            std::vector<char> storage(t->size + GUARD, 0x5a);
+            LOGMALLOCLIST mallocs;
+            initLogMallocList(&mallocs);
+            LOGSTRUCTLIST structs;
+            initLogStructList(&structs);
+            NTREE* tree = nullptr;
+            void* holder = storage.data();
+            if (codec(&wire.xdrs, &mallocs, &structs, &received, t, &holder, 0, 0, nullptr, 0, &tree, 7, UDA_MALLOC_SOURCE_NONE)) {
+                result = 2;
+            }
+            for (size_t b = 0; b < GUARD; ++b) {
+                if (storage[t->size + b] != 0x5a) {
+                    result = -1;
+                    break;
+                }
+            }
+            freeMallocLogList(&mallocs);
+        }
+        freeUserDefinedTypeList(&received);
+    }
+    freeMallocLogList(&out_mallocs);
+    freeUserDefinedTypeList(&sent);
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("nothing is written past a received structure for any atomic type, type name, pointer and rank", "[structured-data]")
+{
+    std::vector<int> atomics;
+    for (int a = -1; a <= 24; ++a) atomics.push_back(a);
+    atomics.push_back(UDA_TYPE_STRING2);
+    atomics.push_back(100);
+    const char* names[] = {"int", "unknown_type", "void", "STRING", "STRING *", "KNOWN", "double", "unsigned char", "char"};
+    int cells = 0, not_encodable = 0, refused = 0, decoded = 0;
+    for (const Codec codec : {&xdrUserDefinedData, &xdrUserDefinedDataPut}) {
+        for (const int atomic : atomics) {
+            for (const char* name : names) {
+                for (const int pointer : {0, 1}) {
+                    for (const int rank : {0, 1, 2}) {
+                      for (const bool own_size : {false, true}) {
+                        const Cell cell{atomic, name, pointer, rank, own_size};
+                        INFO((codec == xdrUserDefinedData ? "reply" : "put") << " atomic " << atomic << " name " << name << " pointer "
+                                                                             << pointer << " rank " << rank << " own size " << own_size);
+                        const int result = matrix_cell(codec, cell);
+                        CHECK(result >= 0);
+                        ++cells;
+                        if (result == 0) ++not_encodable;
+                        if (result == 1) ++refused;
+                        if (result == 2) ++decoded;
+                      }
+                    }
+                }
+            }
+        }
+    }
+    WARN("cells " << cells << ": not encodable " << not_encodable << ", refused " << refused << ", decoded " << decoded
+                  << ", wrote past the structure " << cells - not_encodable - refused - decoded);
+}
+
+TEST_CASE("a void field with the atomic type of a byte is not received over the structure that holds it", "[structured-data]")
+{
+    for (const Codec codec : {&xdrUserDefinedData, &xdrUserDefinedDataPut}) {
+        const int result = matrix_cell(codec, Cell{UDA_TYPE_UNSIGNED_CHAR, "void", 0, 0, true});
+        CHECK(result >= 0);
+    }
+}
