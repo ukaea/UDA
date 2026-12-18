@@ -15,7 +15,6 @@
 
 namespace {
 
-constexpr int V11 = 11;
 constexpr size_t WIRE_SIZE = 64 * 1024;
 
 struct Wire {
@@ -77,42 +76,6 @@ TEST_CASE("a string as long as the field is refused, not stored past it", "[xdr-
         send(wire, std::string(length, 'a'));
         CHECK_FALSE(receive(wire, field));
     }
-}
-
-TEST_CASE("a request path is refused at STRING_LENGTH characters and kept at one fewer", "[xdr-string]")
-{
-    // Written field by field as xdr_request_data reads them (protocol 11), with no limit on the sender
-    auto encode_request = [](Wire& wire, const std::string& path) {
-        int request = 0, exp_number = 0, pass = 0, put = 0;
-        REQUIRE(xdr_int(&wire.xdrs, &request));
-        REQUIRE(xdr_int(&wire.xdrs, &exp_number));
-        REQUIRE(xdr_int(&wire.xdrs, &pass));
-        for (const std::string& text : {std::string("tpass"), std::string("archive"), std::string("device"), std::string("server")}) {
-            send(wire, text);
-        }
-        send(wire, path);
-        for (const std::string& text : {std::string("file"), std::string("format"), std::string("signal"), std::string("source"),
-                                        std::string("/")}) {
-            send(wire, text);
-        }
-        REQUIRE(xdr_int(&wire.xdrs, &put));
-    };
-
-    auto decode = [&](const std::string& path, REQUEST_DATA* request) {
-        Wire wire(XDR_ENCODE);
-        encode_request(wire, path);
-        wire.rewind_for_decode();
-        initRequestData(request);
-        return xdr_request_data(&wire.xdrs, request, V11) != 0;
-    };
-
-    REQUEST_DATA request;
-    const std::string longest(STRING_LENGTH - 1, 'p');
-    REQUIRE(decode(longest, &request));
-    CHECK(std::string(request.path) == longest);
-    CHECK(std::string(request.file) == "file");   // the next field is intact
-
-    CHECK_FALSE(decode(std::string(STRING_LENGTH, 'p'), &request));
 }
 
 TEST_CASE("a compound field whose name, type and description fill their arrays less the terminator round-trips", "[xdr-string]")

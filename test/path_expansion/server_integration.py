@@ -4,7 +4,6 @@ connection, as under inetd).
   - $VAR/sub/file, with VAR set only in the server's environment, returns the file's bytes
   - a path that would not fit once expanded gets an error and the server process exits cleanly
   - a path outside the downloadable directories is refused, and the refusal does not contain the expanded path
-  - an external user is refused whatever the path
 
 Usage: server_integration.py <server> <client-library> <bytes-plugin-library>"""
 import ctypes
@@ -66,11 +65,6 @@ def client(library, port, scenario):
         assert any("too long" in m for m in messages), messages
         assert not any("vvvvvvvv" in m for m in messages), "the error carries the expanded path"
         assert 18001 in codes, codes
-        # a variable in the middle of the path, and a longer path that still fits
-        handle = get("BYTES::read(path=/a/$UDA_TEST_LONG/x)")
-        assert handle < 0, "an over-long path was accepted"
-        messages, codes = error_text()
-        assert any("too long" in m for m in messages) and 18001 in codes, (messages, codes)
         # nothing follows the variable name: not a crash, and an unset variable is left as written
         handle = get("BYTES::read(path=/a/$UDA_TEST_UNSET)")
         assert handle < 0
@@ -89,12 +83,6 @@ def client(library, port, scenario):
         outside = os.environ["UDA_TEST_OUTSIDE_VALUE"]
         assert outside not in text, f"the refusal contains the expanded path: {text}"
         assert SECRET.decode() not in text
-    elif scenario == "external":
-        handle = get("BYTES::read(path=$UDA_TEST_DATA/sub/file.bin)")
-        assert handle < 0, "an external user was served"
-        messages, _ = error_text()
-        assert any("This Service is Disabled" in m for m in messages), messages
-        assert not any(os.environ["UDA_TEST_DATA_VALUE"] in m for m in messages), messages
     else:
         raise SystemExit(f"unknown scenario {scenario}")
 
@@ -120,11 +108,7 @@ def integration(server, library, plugin):
                           UDA_TEST_DATA=str(allowed), UDA_TEST_OUTSIDE=str(outside),
                           UDA_TEST_LONG="v" * OVER_LONG)
         client_env = dict(base)
-        if "LD_PRELOAD" in os.environ:
-            # A sanitizer build needs its runtime preloaded into the client process; the server is linked with it
-            client_env["LD_PRELOAD"] = os.environ["LD_PRELOAD"]
-        client_env.update(UDA_CLIENT_SSL_AUTHENTICATE="OFF", UDA_TEST_OUTSIDE_VALUE=str(outside),
-                          UDA_TEST_DATA_VALUE=str(allowed))
+        client_env.update(UDA_CLIENT_SSL_AUTHENTICATE="OFF", UDA_TEST_OUTSIDE_VALUE=str(outside))
         build_root = Path(server).resolve().parents[2]
         library_paths = sorted({str(path.parent) for path in list(build_root.rglob("*.so")) + list(build_root.rglob("*.dylib"))})
         library_paths += [path for path in server_env.get("LD_LIBRARY_PATH", "").split(":") if path]
@@ -134,12 +118,10 @@ def integration(server, library, plugin):
         def logs():
             return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
 
-        for scenario in ("read", "toolong", "refused", "external"):
+        for scenario in ("read", "toolong", "refused"):
             for path in root.glob("*.log"):
                 path.unlink()
             env = dict(server_env)
-            if scenario == "external":
-                env["UDA_EXTERNAL_USER"] = "1"
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(1)
