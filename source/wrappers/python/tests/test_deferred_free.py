@@ -81,7 +81,9 @@ def test_free_deferred_then_performed_on_cancel(client):
     _wait_for(lambda: _state()[0] == 1)
     earlier.clear()
     assert _state() == (1, 3)
-    _wait_for(lambda: pyuda.Client.cancel() == 1)  # 0 until the request has a session to abort
+    # The session left idle by the earlier gets can be aborted from the moment the request is in flight, so the first
+    # cancel may already return 1; a cancel that returns 1 always ends the request, so one is enough.
+    _wait_for(lambda: pyuda.Client.cancel() == 1)
     thread.join()
     assert isinstance(outcomes[0], pyuda.CancelledException)
     assert _state() == (0, 0)
