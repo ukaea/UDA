@@ -177,11 +177,14 @@ TEST_CASE("a source that does not fit once a registered device name is replaced 
         builder.plugins.plugin = list.data();
         const int rc = builder.build("signal", "DEV::" + std::string(length, 'x'));
         const size_t grown = std::strlen("PROTO::host.example/") + length;
-        if (grown < STRING_LENGTH) {
-            CHECK(rc == 0);
-        } else {
+        // What follows a source that fits depends on the host (the file format test), so only the refusal is checked
+        bool refused_for_length = false;
+        for (unsigned i = 0; i < builder.errors.nerrors; ++i) {
+            refused_for_length = refused_for_length || std::strstr(builder.errors.idamerror[i].msg, "too long after") != nullptr;
+        }
+        CHECK(refused_for_length == (grown >= STRING_LENGTH));
+        if (grown >= STRING_LENGTH) {
             CHECK(rc != 0);
-            CHECK(builder.errors.nerrors > 0);
         }
         CHECK(builder.request->put == CANARY);
         CHECK(std::strlen(builder.request->source) < STRING_LENGTH);
