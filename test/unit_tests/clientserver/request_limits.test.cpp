@@ -25,6 +25,8 @@ struct Builder {
     UDA_ERROR_STACK errors = {};
     UDA_DIAGNOSTICS diag = {};
 
+    ~Builder() { freeNameValueList(&request->nameValueList); }
+
     Builder()
     {
         initRequestData(request.get());
