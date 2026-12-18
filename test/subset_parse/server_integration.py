@@ -36,6 +36,8 @@ def client(library, port, data_file, with_test_plugin="0"):
         getattr(uda, name).argtypes = [ctypes.c_int]
         getattr(uda, name).restype = ctypes.c_void_p
     uda.getIdamDataErrAsymmetry.argtypes = [ctypes.c_int]
+    uda.getIdamDimNum.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamRank.argtypes = [ctypes.c_int]
 
     def get(signal, source=""):
         return uda.idamGetAPIWithHost(signal.encode(), source.encode(), b"127.0.0.1", int(port))
@@ -77,6 +79,30 @@ def client(library, port, data_file, with_test_plugin="0"):
         for subset in ("[" + ",".join(str(i) for i in range(9)) + "]", "[" + " " * 1500 + "5]", "[" + ",".join(["1"] * 200) + "]"):
             assert get("TESTPLUGIN::array1dtest()" + subset) < 0, f"accepted subset of {len(subset)} characters"
             normal_request()
+        # [*] as a component selects the whole of its dimension, as [:] does: data, errors and dimensions whole
+        def result(signal):
+            handle = get(signal)
+            assert handle >= 0, (signal, errors())
+            n = uda.getIdamDataNum(handle)
+            return (n, uda.getIdamRank(handle), [uda.getIdamDimNum(handle, d) for d in range(uda.getIdamRank(handle))],
+                    doubles(uda.getIdamData(handle), n), doubles(uda.getIdamDataErrHi(handle), n),
+                    doubles(uda.getIdamDataErrLo(handle), n))
+
+        whole = result("TESTPLUGIN::asymerrtest()")
+        assert whole[0] == 10 and whole[5] == [200.0 + i for i in range(10)]
+        for subset in ("[*]", "[:]", "[*:*]", "[0:*]", "[*:*:1]"):
+            assert result("TESTPLUGIN::asymerrtest()" + subset) == whole, subset
+            assert result('SS::SUBSET("TESTPLUGIN::asymerrtest()", [%s])' % subset.strip("[]")) == whole, subset
+        whole2 = result("TESTPLUGIN::asymerr2dtest()")
+        assert whole2[0] == 12 and whole2[2] == [4, 3]
+        for subset in ("[*]", "[*,*]", "[:,*]", "[*,:]"):
+            assert result("TESTPLUGIN::asymerr2dtest()" + subset) == whole2, subset
+        for star, colon in (("[*,1]", "[:,1]"), ("[1:3,*]", "[1:3,:]"), ("[*,1:3]", "[:,1:3]"), ("[2,*]", "[2,:]")):
+            starred = result("TESTPLUGIN::asymerr2dtest()" + star)
+            assert starred == result("TESTPLUGIN::asymerr2dtest()" + colon), star
+            assert starred != whole2, star      # the other component did select
+        normal_request()
+
         # a function name longer than its field: the client sees the argument-too-long code (18000) and its text
         handle = get("TESTPLUGIN::" + "f" * 2000 + "()")
         assert uda.getIdamErrorCode(handle) == 18000, uda.getIdamErrorCode(handle)

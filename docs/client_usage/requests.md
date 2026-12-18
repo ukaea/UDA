@@ -61,7 +61,11 @@ c.get("testplugin::array1dtest()[0:10:3]", "").data  # [0. 3. 6. 9.]         sta
 c.get("testplugin::array1dtest()[::25]", "").data    # [ 0. 25. 50. 75.]     omitted bounds mean the whole range
 c.get("testplugin::array1dtest()[5]", "").data       # [5.]                  one element
 c.get("testplugin::array1dtest()[90:]", "").data     # [90. ... 99.]
+c.get("testplugin::array1dtest()[*]", "").data       # [0. ... 99.]         * as a whole component: all of that dimension
 ```
+
+With several dimensions the components are separated by commas, one per dimension, and `*` leaves its
+dimension whole: `[*,3]` takes index 3 along the second dimension, as `[:,3]` does.
 
 The dimension values are subset in step with the data. A malformed subset fails the request:
 `[1:2:3:4]` gives `Invalid number of elements in subset operation` and `[0:10:0]` gives

@@ -121,6 +121,10 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   subsets (compared in double precision, with `!=` dropping exact matches and `!~=` the nearest value), but no
   request syntax reaches it yet: bracket subsets take indices only, and the server-side `SUBSET` function and
   XML subset actions refuse a value operation with an error, so a value subset is still an error to a client.
+- A bracket subset component `*` selects the whole of its dimension, as `[:]` does: `[*]`, `[*,3]` and `[2:5,*]`.
+  In earlier 2.10 release candidates `[*]` returned only the first element (no error); 2.9.3 refused it with an error.
+  A 2.9.3 server still refuses it, so a new client talking to a 2.9.3 server gets that error; a 2.9.3 client
+  talking to a 2.10 server gets the whole dimension.
 - When a signal has separate upper and lower errors, a subset returns the lower errors of the selected
   elements. Before, they were returned unsubset, so a client got the lower errors of the first elements, not
   of the ones it asked for (and the server could fail when only the dimension had lower errors).
