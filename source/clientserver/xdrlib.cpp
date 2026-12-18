@@ -105,15 +105,17 @@ int WrapXDRCharRow(XDR* xdrs, char* field, int size, int maxlen)
     }
     // Let xdr_string allocate, so the allocation follows the length on the wire, not the definition of the field
     char* received = nullptr;
-    if (!xdr_string(xdrs, &received, static_cast<unsigned int>(maxlen))) {
-        return 0;
+    const bool ok = xdr_string(xdrs, &received, static_cast<unsigned int>(maxlen)) != 0;
+    if (ok) {
+        const size_t length = strlen(received);
+        memcpy(field, received, length < static_cast<size_t>(size) ? length + 1 : static_cast<size_t>(size));
     }
-    const size_t length = strlen(received);
-    memcpy(field, received, length < static_cast<size_t>(size) ? length + 1 : static_cast<size_t>(size));
+    // Release it with the library's own free. After a failure some libraries (libtirpc) have freed it already and left
+    // null, others (macOS) leave it to the caller; releasing a null string does nothing
     xdrs->x_op = XDR_FREE;
     xdr_string(xdrs, &received, static_cast<unsigned int>(maxlen));
     xdrs->x_op = XDR_DECODE;
-    return 1;
+    return ok ? 1 : 0;
 }
 
 //-----------------------------------------------------------------------
