@@ -12,6 +12,7 @@
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaDiagnostics.h>
+#include <clientserver/udaErrors.h>
 #include <plugins/pluginStructs.h>
 
 namespace {
@@ -152,9 +153,10 @@ TEST_CASE("a function name that does not fit its field is refused and the fields
         INFO("function name of " << length);
         Builder builder;
         builder.register_library();
-        CHECK(builder.build("LIB::" + std::string(length, 'f') + "(a=1)") != 0);
+        CHECK(builder.build("LIB::" + std::string(length, 'f') + "(a=1)") == SIGNAL_ARG_TOO_LONG);
         CHECK(std::string(builder.request->api_delim) == "::");
-        CHECK(builder.errors.nerrors > 0);
+        REQUIRE(builder.errors.nerrors > 0);
+        CHECK(builder.errors.idamerror[0].code == SIGNAL_ARG_TOO_LONG);
         CHECK(builder.request->put == CANARY);
     }
 }

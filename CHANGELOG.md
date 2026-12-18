@@ -156,7 +156,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A bracket subset with more components than the maximum rank (`UDA_MAX_DATA_RANK`), an XML subset action with more
   operations than that, or subset text, a function
   name, or a device-substituted source too long for its request field, is refused with an error, not written
-  past the end of the field. Nothing is truncated.
+  past the end of the field. Nothing is truncated. An over-long function name is error 18000
+  (`SIGNAL_ARG_TOO_LONG`) and an over-long substituted source 18001 (`SOURCE_ARG_TOO_LONG`).
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the

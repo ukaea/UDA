@@ -28,6 +28,7 @@ def client(library, port, data_file, with_test_plugin="0"):
     uda.getIdamData.restype = ctypes.c_void_p
     uda.getIdamErrorMsg.argtypes = [ctypes.c_int]
     uda.getIdamErrorMsg.restype = ctypes.c_char_p
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
     uda.getIdamServerErrorStackSize.restype = ctypes.c_int
     uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
     uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
@@ -76,6 +77,11 @@ def client(library, port, data_file, with_test_plugin="0"):
         for subset in ("[" + ",".join(str(i) for i in range(9)) + "]", "[" + " " * 1500 + "5]", "[" + ",".join(["1"] * 200) + "]"):
             assert get("TESTPLUGIN::array1dtest()" + subset) < 0, f"accepted subset of {len(subset)} characters"
             normal_request()
+        # a function name longer than its field: the client sees the argument-too-long code (18000) and its text
+        handle = get("TESTPLUGIN::" + "f" * 2000 + "()")
+        assert uda.getIdamErrorCode(handle) == 18000, uda.getIdamErrorCode(handle)
+        assert b"too long" in uda.getIdamErrorMsg(handle), uda.getIdamErrorMsg(handle)
+        normal_request()
         handle = get("TESTPLUGIN::array1dtest()[" + ",".join(["0:1"] * 8) + "]")   # the most components: refused later, by rank
         normal_request()
 

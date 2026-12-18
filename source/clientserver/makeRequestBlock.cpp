@@ -770,9 +770,10 @@ int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_
             LeftTrimString(work.data());
         } while ((p = strstr(work.data(), request->api_delim)) != nullptr);
     }
+    // strlen, not work.size(): the text was trimmed in place, which leaves the string's size unchanged
     if (strlen(work.c_str()) >= sizeof(request->function)) {
-        UDA_DIAG_ADD_ERROR(diag, 999, "The function name is too long");
-        return 999;
+        UDA_DIAG_ADD_ERROR(diag, SIGNAL_ARG_TOO_LONG, "The Signal/Data Object Argument, the function name, is too long!");
+        return SIGNAL_ARG_TOO_LONG;
     }
     strcpy(request->function, work.c_str());
     return 0;
