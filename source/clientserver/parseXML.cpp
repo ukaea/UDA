@@ -18,6 +18,7 @@
 
 #include <cstdlib>
 #include <sstream>
+#include <string>
 
 #include <logging/logging.h>
 #ifndef NOXMLPARSER
@@ -29,14 +30,29 @@
 #include <clientserver/stringUtils.h>
 #include <clientserver/parseOperation.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/actionStructs.h>
 
 static double deScale(char* scale);
 static void parse_target_value(xmlDocPtr doc, xmlNodePtr cur, const char* target, double* value);
-static void parse_target_string(xmlDocPtr doc, xmlNodePtr cur, const char* target, char* str);
+// Text from the document is copied into fixed fields: a value that does not fit is refused, not truncated
+template <size_t N>
+static int copy_text(const char* what, char (&dest)[N], const char* text)
+{
+    if (strlen(text) >= N) {
+        addIdamError(UDA_CODE_ERROR_TYPE, "parseDoc", SIGNAL_ARG_TOO_LONG,
+                     (std::string("XML action: the value of ") + what + " is too long").c_str());
+        return SIGNAL_ARG_TOO_LONG;
+    }
+    strcpy(dest, text);
+    return 0;
+}
+
+template <size_t N>
+static int parse_target_string(xmlDocPtr doc, xmlNodePtr cur, const char* target, char (&str)[N]);
 static void parse_fixed_length_array(xmlNodePtr cur, const char* target, void* array, int arraytype, int* n);
-static void parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
-static void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
+static int parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
+static int parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 static void parse_time_offset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 static void parse_error_model(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 static int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
@@ -344,19 +360,22 @@ void parse_target_value(xmlDocPtr doc, xmlNodePtr cur, const char* target, doubl
     }
 }
 
-void parse_target_string(xmlDocPtr doc, xmlNodePtr cur, const char* target, char* str)
+template <size_t N>
+int parse_target_string(xmlDocPtr doc, xmlNodePtr cur, const char* target, char (&str)[N])
 {
     xmlChar* key = nullptr;
+    int rc_text = 0;
     cur = cur->xmlChildrenNode;
     while (cur != nullptr) {
         if ((!xmlStrcmp(cur->name, (const xmlChar*)target))) {
             key = xmlNodeListGetString(doc, cur->xmlChildrenNode, 1);
-            if (key != nullptr) strcpy(str, (char*)key);
+            if (key != nullptr) rc_text = copy_text(target, str, (char*)key);
             xmlFree(key);
             break;
         }
         cur = cur->next;
     }
+    return rc_text;
 }
 
 void parse_time_offset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
@@ -459,6 +478,7 @@ int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
 {
 
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     SUBSET* str = comp->subsets;
     int n = 0;                // Counter
@@ -478,7 +498,10 @@ int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
             // Attributes
 
             if ((att = xmlGetProp(cur, (xmlChar*)"data")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].data_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("data_signal", str[n - 1].data_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Subset Signal: %s\n", str[n - 1].data_signal);
                 xmlFree(att);
             }
@@ -489,13 +512,19 @@ int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"member")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].member, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("member", str[n - 1].member, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Subset member: %s\n", str[n - 1].member);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"function")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].function, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("function", str[n - 1].function, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Subset function: %s\n", str[n - 1].function);
                 xmlFree(att);
             }
@@ -542,7 +571,7 @@ int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
     comp->nsubsets = n;        // Number of Subsets
     comp->subsets = str;    // Array of Subset Actions
 
-    return 0;
+    return rc_text;
 }
 
 
@@ -551,10 +580,11 @@ void parseMaps(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
 }
 
 
-void parseDimComposite(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
+int parseDimComposite(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
 {
 
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     DIMENSION* str = comp->dimensions;
     int n = 0;                // Counter
@@ -590,28 +620,43 @@ void parseDimComposite(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
 
             if ((att = xmlGetProp(cur, (xmlChar*)"dim")) != nullptr ||
                 (att = xmlGetProp(cur, (xmlChar*)"data")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].dimcomposite.dim_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("dim_signal", str[n - 1].dimcomposite.dim_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Dimension Signal  : %s\n", str[n - 1].dimcomposite.dim_signal);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"error")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].dimcomposite.dim_error, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("dim_error", str[n - 1].dimcomposite.dim_error, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Error Signal  : %s\n", str[n - 1].dimcomposite.dim_error);
                 xmlFree(att);
             }
             if ((att = xmlGetProp(cur, (xmlChar*)"aserror")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].dimcomposite.dim_aserror, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("dim_aserror", str[n - 1].dimcomposite.dim_aserror, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Error Signal  : %s\n", str[n - 1].dimcomposite.dim_aserror);
                 xmlFree(att);
             }
             if ((att = xmlGetProp(cur, (xmlChar*)"file")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].dimcomposite.file, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("file", str[n - 1].dimcomposite.file, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Dimension Source File: %s\n", str[n - 1].dimcomposite.file);
                 xmlFree(att);
             }
             if ((att = xmlGetProp(cur, (xmlChar*)"format")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].dimcomposite.format, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("format", str[n - 1].dimcomposite.format, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Dimension Source File Format: %s\n", str[n - 1].dimcomposite.format);
                 xmlFree(att);
             }
@@ -622,12 +667,14 @@ void parseDimComposite(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
     }
     comp->ndimensions = n;    // Number of Tags Found
     comp->dimensions = str;    // Array of Composite Signal Actions on Dimensions
+    return rc_text;
 }
 
 int parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
 
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     ACTION* str = actions->action;
     int n = actions->nactions;        // Counter
@@ -676,35 +723,53 @@ int parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"data")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.data_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("data_signal", str[n - 1].composite.data_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Data Signal  : %s\n", str[n - 1].composite.data_signal);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"file")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.file, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("file", str[n - 1].composite.file, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Data Source File: %s\n", str[n - 1].composite.file);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"format")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.format, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("format", str[n - 1].composite.format, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Source File Format: %s\n", str[n - 1].composite.format);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"error")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.error_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("error_signal", str[n - 1].composite.error_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Error Signal  : %s\n", str[n - 1].composite.error_signal);
                 xmlFree(att);
             }
             if ((att = xmlGetProp(cur, (xmlChar*)"aserror")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.aserror_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("aserror_signal", str[n - 1].composite.aserror_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Error Signal  : %s\n", str[n - 1].composite.aserror_signal);
                 xmlFree(att);
             }
             if ((att = xmlGetProp(cur, (xmlChar*)"mapto")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].composite.aserror_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("aserror_signal", str[n - 1].composite.aserror_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Map to Signal  : %s\n", str[n - 1].composite.map_to_signal);
                 xmlFree(att);
             }
@@ -718,7 +783,9 @@ int parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
             // Child Tags
 
-            parseDimComposite(doc, cur, &str[n - 1].composite);
+            if ((rc_text = parseDimComposite(doc, cur, &str[n - 1].composite)) != 0) {
+                break;
+            }
             if (int rc = parseCompositeSubset(doc, cur, &str[n - 1].composite)) {
                 actions->nactions = n;
                 actions->action = str;
@@ -737,7 +804,7 @@ int parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
-    return 0;
+    return rc_text;
 }
 
 void parseDimErrorModel(xmlDocPtr doc, xmlNodePtr cur, ERRORMODEL* mod)
@@ -869,9 +936,10 @@ void parse_error_model(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
     actions->action = str;    // Array of Actions bounded by a Ranges
 }
 
-void parseDimDocumentation(xmlDocPtr doc, xmlNodePtr cur, DOCUMENTATION* document)
+int parseDimDocumentation(xmlDocPtr doc, xmlNodePtr cur, DOCUMENTATION* document)
 {
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     DIMENSION* str = document->dimensions;
     int n = 0;                // Counter
@@ -897,19 +965,27 @@ void parseDimDocumentation(xmlDocPtr doc, xmlNodePtr cur, DOCUMENTATION* documen
 
             // Child Tags
 
-            parse_target_string(doc, cur, "label", str[n - 1].dimdocumentation.label);
-            parse_target_string(doc, cur, "units", str[n - 1].dimdocumentation.units);
+            if ((rc_text = parse_target_string(doc, cur, "label", str[n - 1].dimdocumentation.label)) != 0) {
+
+                break;
+
+            }
+            if ((rc_text = parse_target_string(doc, cur, "units", str[n - 1].dimdocumentation.units)) != 0) {
+                break;
+            }
 
         }
         cur = cur->next;
     }
     document->ndimensions = n;    // Number of Tags Found
     document->dimensions = str;    // Array of Composite Signal Actions on Dimensions
+    return rc_text;
 }
 
-void parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
+int parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     ACTION* str = actions->action;
     int n = actions->nactions;        // Counter
@@ -959,22 +1035,34 @@ void parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
             // Child Tags
 
-            parse_target_string(doc, cur, "description", str[n - 1].documentation.description);
-            parse_target_string(doc, cur, "label", str[n - 1].documentation.label);
-            parse_target_string(doc, cur, "units", str[n - 1].documentation.units);
+            if ((rc_text = parse_target_string(doc, cur, "description", str[n - 1].documentation.description)) != 0) {
 
-            parseDimDocumentation(doc, cur, &str[n - 1].documentation);
+                break;
+
+            }
+            if ((rc_text = parse_target_string(doc, cur, "label", str[n - 1].documentation.label)) != 0) {
+                break;
+            }
+            if ((rc_text = parse_target_string(doc, cur, "units", str[n - 1].documentation.units)) != 0) {
+                break;
+            }
+
+            if ((rc_text = parseDimDocumentation(doc, cur, &str[n - 1].documentation)) != 0) {
+                break;
+            }
 
         }
         cur = cur->next;
     }
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
+    return rc_text;
 }
 
-void parseDimCalibration(xmlDocPtr doc, xmlNodePtr cur, CALIBRATION* cal)
+int parseDimCalibration(xmlDocPtr doc, xmlNodePtr cur, CALIBRATION* cal)
 {
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     DIMENSION* str = cal->dimensions;
     int n = 0;                // Counter
@@ -1006,7 +1094,11 @@ void parseDimCalibration(xmlDocPtr doc, xmlNodePtr cur, CALIBRATION* cal)
 
             // Child Tags
 
-            parse_target_string(doc, cur, "units", str[n - 1].dimcalibration.units);
+            if ((rc_text = parse_target_string(doc, cur, "units", str[n - 1].dimcalibration.units)) != 0) {
+
+                break;
+
+            }
             parse_target_value(doc, cur, "factor", &str[n - 1].dimcalibration.factor);
             parse_target_value(doc, cur, "offset", &str[n - 1].dimcalibration.offset);
 
@@ -1018,11 +1110,13 @@ void parseDimCalibration(xmlDocPtr doc, xmlNodePtr cur, CALIBRATION* cal)
     }
     cal->ndimensions = n;    // Number of Tags Found
     cal->dimensions = str;    // Array of Composite Signal Actions on Dimensions
+    return rc_text;
 }
 
-void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
+int parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     ACTION* str = actions->action;
     int n = actions->nactions;        // Counter
@@ -1071,7 +1165,10 @@ void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"target")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(str[n - 1].calibration.target, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("target", str[n - 1].calibration.target, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Calibration Target: %s\n", str[n - 1].calibration.target);
                 xmlFree(att);
             }
@@ -1084,7 +1181,11 @@ void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
             // Child Tags
 
-            parse_target_string(doc, cur, "units", str[n - 1].calibration.units);
+            if ((rc_text = parse_target_string(doc, cur, "units", str[n - 1].calibration.units)) != 0) {
+
+                break;
+
+            }
             parse_target_value(doc, cur, "factor", &str[n - 1].calibration.factor);
             parse_target_value(doc, cur, "offset", &str[n - 1].calibration.offset);
 
@@ -1092,19 +1193,23 @@ void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             UDA_LOG(UDA_LOG_DEBUG, "Data Calibration Factor  : %f\n", str[n - 1].calibration.factor);
             UDA_LOG(UDA_LOG_DEBUG, "Data Calibration Offset  : %f\n", str[n - 1].calibration.offset);
 
-            parseDimCalibration(doc, cur, &str[n - 1].calibration);
+            if ((rc_text = parseDimCalibration(doc, cur, &str[n - 1].calibration)) != 0) {
+                break;
+            }
 
         }
         cur = cur->next;
     }
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
+    return rc_text;
 }
 
 
 int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
     xmlChar* att;    // General Input of tag attribute values
+    int rc_text = 0;    // set when a value does not fit its field: the loop stops and the error is returned
 
     ACTION* str = actions->action;
     SUBSET* sub = nullptr;
@@ -1132,7 +1237,10 @@ int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"data")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(sub->data_signal, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("data_signal", sub->data_signal, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Data Signal  : %s\n", sub->data_signal);
                 xmlFree(att);
             }
@@ -1147,13 +1255,19 @@ int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"member")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(sub->member, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("member", sub->member, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Subset Member: %s\n", sub->member);
                 xmlFree(att);
             }
 
             if ((att = xmlGetProp(cur, (xmlChar*)"function")) != nullptr) {
-                if (strlen((char*)att) > 0) strcpy(sub->function, (char*)att);
+                if (strlen((char*)att) > 0 && (rc_text = copy_text("function", sub->function, (char*)att)) != 0) {
+                    xmlFree(att);
+                    break;
+                }
                 UDA_LOG(UDA_LOG_DEBUG, "Subset function: %s\n", sub->function);
                 xmlFree(att);
             }
@@ -1201,7 +1315,7 @@ int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
 
-    return 0;
+    return rc_text;
 }
 
 int parseDoc(char* docname, ACTIONS* actions)
@@ -1249,8 +1363,12 @@ int parseDoc(char* docname, ACTIONS* actions)
                 xmlCleanupParser();
                 return rc_subset;
             }
-            parse_documentation(doc, cur, actions);
-            parse_calibration(doc, cur, actions);
+            if ((rc_subset = parse_documentation(doc, cur, actions)) != 0 ||
+                (rc_subset = parse_calibration(doc, cur, actions)) != 0) {
+                xmlFreeDoc(doc);
+                xmlCleanupParser();
+                return rc_subset;
+            }
             parse_time_offset(doc, cur, actions);
             parse_error_model(doc, cur, actions);
 

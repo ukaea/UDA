@@ -4,10 +4,12 @@
 
 #include <climits>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include <clientserver/initStructs.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/parseOperation.h>
 #include <clientserver/parseXML.h>
 
@@ -162,5 +164,122 @@ TEST_CASE("an XML subset action with more operations than the arrays hold is ref
             }
         }
         freeActions(&parsed.actions);
+    }
+}
+
+// Text of an XML action is copied into fixed fields: the longest value that fits is accepted and unchanged, one more is
+// refused with an error, and the fields next to it in the structure are as they were (a sanitizer does not see a write
+// inside a structure).
+namespace {
+
+using Getter = std::function<std::string(const ACTIONS&)>;
+
+struct FieldCase {
+    std::string name;
+    std::function<std::string(const std::vector<std::string>&)> body;   // the values of the fields, in order
+    std::vector<Getter> fields;                                         // reads the same fields back
+};
+
+std::string text_of(const char* field) { return field; }
+
+std::vector<FieldCase> field_cases()
+{
+    std::vector<FieldCase> cases;
+    cases.push_back({"subset", [](const std::vector<std::string>& v) {
+        return "<subset data=\"" + v[0] + "\" member=\"" + v[1] + "\" function=\"" + v[2] + "\" operation=\":\" bound=\"0\" dimid=\"0\"/>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].subset.data_signal); },
+        [](const ACTIONS& a) { return text_of(a.action[0].subset.member); },
+        [](const ACTIONS& a) { return text_of(a.action[0].subset.function); }}});
+    cases.push_back({"composite", [](const std::vector<std::string>& v) {
+        return "<composite data=\"" + v[0] + "\" file=\"" + v[1] + "\" format=\"" + v[2] + "\" error=\"" + v[3] + "\" aserror=\"" + v[4] + "\"/>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.data_signal); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.file); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.format); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.error_signal); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.aserror_signal); }}});
+    cases.push_back({"composite_dim", [](const std::vector<std::string>& v) {
+        return "<composite><composite_dim dim=\"" + v[0] + "\" error=\"" + v[1] + "\" aserror=\"" + v[2] + "\" file=\"" + v[3] +
+               "\" format=\"" + v[4] + "\"/></composite>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.dimensions[0].dimcomposite.dim_signal); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.dimensions[0].dimcomposite.dim_error); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.dimensions[0].dimcomposite.dim_aserror); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.dimensions[0].dimcomposite.file); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.dimensions[0].dimcomposite.format); }}});
+    cases.push_back({"composite_subset", [](const std::vector<std::string>& v) {
+        return "<composite><subset data=\"" + v[0] + "\" member=\"" + v[1] + "\" function=\"" + v[2] + "\" operation=\":\" bound=\"0\" dimid=\"0\"/></composite>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.subsets[0].data_signal); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.subsets[0].member); },
+        [](const ACTIONS& a) { return text_of(a.action[0].composite.subsets[0].function); }}});
+    cases.push_back({"documentation", [](const std::vector<std::string>& v) {
+        return "<documentation><description>" + v[0] + "</description><label>" + v[1] + "</label><units>" + v[2] +
+               "</units><dimension dimid=\"0\"><label>" + v[3] + "</label><units>" + v[4] + "</units></dimension></documentation>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].documentation.description); },
+        [](const ACTIONS& a) { return text_of(a.action[0].documentation.label); },
+        [](const ACTIONS& a) { return text_of(a.action[0].documentation.units); },
+        [](const ACTIONS& a) { return text_of(a.action[0].documentation.dimensions[0].dimdocumentation.label); },
+        [](const ACTIONS& a) { return text_of(a.action[0].documentation.dimensions[0].dimdocumentation.units); }}});
+    cases.push_back({"calibration", [](const std::vector<std::string>& v) {
+        return "<calibration target=\"" + v[0] + "\"><units>" + v[1] + "</units><dimension dimid=\"0\"><units>" + v[2] +
+               "</units></dimension></calibration>";
+    }, {
+        [](const ACTIONS& a) { return text_of(a.action[0].calibration.target); },
+        [](const ACTIONS& a) { return text_of(a.action[0].calibration.units); },
+        [](const ACTIONS& a) { return text_of(a.action[0].calibration.dimensions[0].dimcalibration.units); }}});
+    return cases;
+}
+
+} // namespace
+
+TEST_CASE("text of an XML action fills its field up to the terminator, and no further", "[parse-operation][xml-fields]")
+{
+    for (const auto& c : field_cases()) {
+        for (size_t target = 0; target < c.fields.size(); ++target) {
+            for (size_t length : {size_t{1}, size_t{UDA_SXML_MAX_STRING - 1}}) {
+                INFO(c.name << " field " << target << " of " << length << " characters");
+                std::vector<std::string> values;
+                for (size_t i = 0; i < c.fields.size(); ++i) {
+                    values.push_back(i == target ? std::string(length, 'x') : "n" + std::to_string(i));
+                }
+                Parsed parsed = parse_document("<?xml version=\"1.0\"?><action><signal>" + c.body(values) + "</signal></action>");
+                REQUIRE(parsed.rc == 0);
+                for (size_t i = 0; i < c.fields.size(); ++i) {
+                    CHECK(c.fields[i](parsed.actions) == values[i]);
+                }
+                freeActions(&parsed.actions);
+            }
+        }
+    }
+}
+
+TEST_CASE("text of an XML action that does not fit its field is refused and the fields beside it are untouched", "[parse-operation][xml-fields]")
+{
+    for (const auto& c : field_cases()) {
+        for (size_t target = 0; target < c.fields.size(); ++target) {
+            for (size_t length : {size_t{UDA_SXML_MAX_STRING}, size_t{UDA_SXML_MAX_STRING + 1}, size_t{5000}}) {
+                INFO(c.name << " field " << target << " of " << length << " characters");
+                std::vector<std::string> values;
+                for (size_t i = 0; i < c.fields.size(); ++i) {
+                    values.push_back(i == target ? std::string(length, 'x') : "n" + std::to_string(i));
+                }
+                Parsed parsed = parse_document("<?xml version=\"1.0\"?><action><signal>" + c.body(values) + "</signal></action>");
+                CHECK(parsed.rc == SIGNAL_ARG_TOO_LONG);
+                if (parsed.actions.action != nullptr && parsed.actions.nactions > 0) {
+                    // what was parsed before the value that did not fit is as given; the field itself is empty
+                    for (size_t i = 0; i < c.fields.size(); ++i) {
+                        if (i == target) {
+                            CHECK(c.fields[i](parsed.actions).empty());
+                        } else if (i < target) {
+                            CHECK(c.fields[i](parsed.actions) == values[i]);
+                        }
+                    }
+                }
+                freeActions(&parsed.actions);
+            }
+        }
     }
 }
