@@ -153,7 +153,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A subset's bounds and stride are checked before it is applied (see the subset entries above).
 - An operation of the server-side `SUBSET` function, or of an XML subset action, that is not a supported form or is
   not a whole number that fits is refused with an error reply, and the connection goes on serving requests.
-- A bracket subset with more components than the maximum rank (`UDA_MAX_DATA_RANK`), or subset text, a function
+- A bracket subset with more components than the maximum rank (`UDA_MAX_DATA_RANK`), an XML subset action with more
+  operations than that, or subset text, a function
   name, or a device-substituted source too long for its request field, is refused with an error, not written
   past the end of the field. Nothing is truncated.
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the

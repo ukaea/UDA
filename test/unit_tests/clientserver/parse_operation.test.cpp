@@ -97,3 +97,70 @@ TEST_CASE("operations that are accepted give the same bounds as before", "[parse
         }
     }
 }
+
+namespace {
+
+std::string repeated(const std::string& item, int count)
+{
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+        text += (i ? "," : "") + item;
+    }
+    return text;
+}
+
+std::string subset_document(const std::string& operation, const std::string& bound, const std::string& dimid)
+{
+    return "<?xml version=\"1.0\"?><action><signal><subset data=\"S\" operation=\"" + operation + "\" bound=\"" + bound +
+           "\" dimid=\"" + dimid + "\"/></signal></action>";
+}
+
+struct Parsed {
+    int rc;
+    ACTIONS actions;
+};
+
+Parsed parse_document(std::string xml)
+{
+    Parsed parsed = {};
+    initActions(&parsed.actions);
+    parsed.rc = parseDoc(xml.data(), &parsed.actions);
+    return parsed;
+}
+
+} // namespace
+
+TEST_CASE("an XML subset action with as many operations as there are dimensions at most is accepted", "[parse-operation][xml-lists]")
+{
+    Parsed parsed = parse_document(subset_document(repeated("0:1", UDA_MAX_DATA_RANK), repeated("0", UDA_MAX_DATA_RANK),
+                                                   repeated("0", UDA_MAX_DATA_RANK)));
+    REQUIRE(parsed.rc == 0);
+    REQUIRE(parsed.actions.nactions == 1);
+    CHECK(parsed.actions.action[0].subset.nbound == UDA_MAX_DATA_RANK);
+    freeActions(&parsed.actions);
+}
+
+TEST_CASE("an XML subset action with more operations than the arrays hold is refused", "[parse-operation][xml-lists]")
+{
+    const int over = UDA_MAX_DATA_RANK + 1;
+    const std::string ok_list = "0";
+    const std::vector<std::vector<std::string>> cases = {
+        {repeated("0:1", over), repeated("0", over), repeated("0", over)},
+        {repeated("0:1", over), ok_list, ok_list},
+        {repeated("0:1", 40), repeated("0", 40), repeated("0", 40)},
+    };
+    for (const auto& c : cases) {
+        INFO("operations " << c[0].size() << " bound " << c[1].size() << " dimid " << c[2].size() << " characters");
+        Parsed parsed = parse_document(subset_document(c[0], c[1], c[2]));
+        CHECK(parsed.rc != 0);
+        if (parsed.actions.action != nullptr && parsed.actions.nactions > 0) {
+            // what follows the operations in the subset was not written to
+            const SUBSET& subset = parsed.actions.action[0].subset;
+            CHECK(subset.nbound <= UDA_MAX_DATA_RANK);
+            for (int i = 0; i < UDA_MAX_DATA_RANK; ++i) {
+                CHECK_FALSE(subset.isindex[i]);
+            }
+        }
+        freeActions(&parsed.actions);
+    }
+}

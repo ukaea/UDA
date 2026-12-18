@@ -108,8 +108,11 @@ void parse_fixed_length_array(xmlNodePtr cur, const char* target, void* array, i
                 std::stringstream ss{ item };
                 ss >> p[nco - 1];
 
-                while ((item = strtok(nullptr, delim)) != nullptr && nco <= UDA_MAX_DATA_RANK) {
+                while ((item = strtok(nullptr, delim)) != nullptr) {
                     nco++;
+                    if (nco > UDA_MAX_DATA_RANK) {
+                        continue;       // counted, not stored: the caller checks the count against the arrays
+                    }
                     ss = std::stringstream{ item };
                     ss >> p[nco - 1];
                 }
@@ -191,8 +194,11 @@ void parse_fixed_length_array(xmlNodePtr cur, const char* target, void* array, i
                         return;
                 }
 
-                while ((item = strtok(nullptr, delim)) != nullptr && nco <= UDA_MAX_DATA_RANK) {
+                while ((item = strtok(nullptr, delim)) != nullptr) {
                     nco++;
+                    if (nco > UDA_MAX_DATA_RANK) {
+                        continue;       // counted, not stored: the caller checks the count against the arrays
+                    }
                     switch (arraytype) {
                         case UDA_TYPE_FLOAT: {
                             auto fp = (float*)array;
@@ -277,8 +283,11 @@ void parse_fixed_length_str_array(xmlNodePtr cur, const char* target, char array
                     array[nco - 1][UDA_SXML_MAX_STRING - 1] = '\0';
                 }
 
-                while ((item = strtok(nullptr, delim)) != nullptr && nco <= UDA_MAX_DATA_RANK) {
+                while ((item = strtok(nullptr, delim)) != nullptr) {
                     nco++;
+                    if (nco > UDA_MAX_DATA_RANK) {
+                        continue;       // counted, not stored: the caller checks the count against the arrays
+                    }
                     if (strlen(item) < UDA_SXML_MAX_STRING) {
                         strcpy(array[nco - 1], item);
                     } else {
@@ -500,6 +509,12 @@ int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
             // Fixed Length Attribute Arrays
 
             parse_fixed_length_str_array(cur, "operation", str[n - 1].operation, &str[n - 1].nbound);
+            if (str[n - 1].nbound > UDA_MAX_DATA_RANK) {
+                str[n - 1].nbound = 0;
+                comp->nsubsets = n;
+                comp->subsets = str;
+                UDA_THROW_ERROR(9999, "Subset action: Too many operations");
+            }
             for (int i = 0; i < str[n - 1].nbound; i++) {
                 str[n - 1].dimid[i] = i;                    // Ordering is as DATA[4][3][2][1][0]
             }
@@ -1152,6 +1167,12 @@ int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             // Fixed Length Attribute Arrays
 
             parse_fixed_length_str_array(cur, "operation", &sub->operation[0], &sub->nbound);
+            if (sub->nbound > UDA_MAX_DATA_RANK) {
+                sub->nbound = 0;
+                actions->nactions = n;
+                actions->action = str;
+                UDA_THROW_ERROR(9999, "Subset action: Too many operations");
+            }
             for (int i = 0; i < sub->nbound; i++) {
                 sub->dimid[i] = i;                    // Ordering is as DATA[4][3][2][1][0]
             }
