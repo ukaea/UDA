@@ -147,13 +147,13 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   `test_tcp_connection()` is a TCP-only check.
 
 **Limits and robustness.**
-- A request such as `[5:10:2147483647]` no longer crashes the server process handling that connection.
+- An invalid or out-of-range subset in a request is reported to the client as an error.
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the
   latter, `format::` plus the file name) before connecting. They return `-18001` (`SOURCE_ARG_TOO_LONG`)
-  with an error recorded, where 2.9.3 overflowed a buffer (or, for `idamClientFileAPI()` with a format,
-  silently truncated the name).
+  with an error recorded. (2.9.3 truncated the file name silently when `idamClientFileAPI()` was given a
+  format.)
 - If a plugin fails after setting the rank of its result but before allocating the dimensions, the server
   reports the plugin's error to the client.
 - Server-side expansion of `$NAME` in a request path (the `BYTES` plugin's `path` argument, and file-format
