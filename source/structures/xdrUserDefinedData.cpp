@@ -8,6 +8,7 @@
 #include <clientserver/stringUtils.h>
 #include <clientserver/xdrlib.h>
 #include <clientserver/udaErrors.h>
+#include <climits>
 #include <structures/xdrReceiveChecks.h>
 
 #include "struct.h"
@@ -1393,6 +1394,15 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                 if (utype != nullptr) {
 
+                    // A structure held within this one lies within it, whatever size it was given while the list was received
+                    if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
+                        static_cast<long long>(loopcount) * utype->size >
+                                static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", 999, "Received structured data is not valid!");
+                        rc = 0;
+                        break;
+                    }
+
                     for (int i = 0; i < loopcount; i++) {
                         if (!rc) break;
 
@@ -1441,7 +1451,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                                     } else {                                    // Multiple branches (user types) originating in the same node
                                         auto old = (VOIDTYPE)newNTree->children;
                                         size_t bytes = 0;
-                                        if (!received_bytes(static_cast<long long>(newNTree->branches) + loopcount,
+                                        if (static_cast<long long>(newNTree->branches) + loopcount > INT_MAX ||
+                                            !received_bytes(static_cast<long long>(newNTree->branches) + loopcount,
                                                             sizeof(NTREE*), 0, &bytes)) {
                                             rc = 0;
                                             break;

@@ -662,3 +662,99 @@ TEST_CASE("a definition sized from a summed count cannot hold the array it descr
     CHECK_FALSE(receive_definition(&sent.type, &received));
     release(&received);
 }
+
+//--------------------------------------------------------------------------------------------------------------------
+// Strings held in a structure, and structures held in a structure, lie within it
+
+TEST_CASE("single strings and arrays of strings held in a structure are accepted when they fit and refused when they do not", "[structured-data]")
+{
+    struct Case { const char* type; int atomic; int rank; int count; int size; int bytes; bool fits; };
+    const Case cases[] = {
+        {"STRING", UDA_TYPE_STRING, 1, 8, 1, 8, true},
+        {"STRING", UDA_TYPE_STRING, 1, 8, 1, 7, false},
+        {"STRING", UDA_TYPE_STRING2, 1, 8, 1, 8, true},
+        {"STRING2", UDA_TYPE_STRING2, 1, 8, 1, 7, false},
+        {"STRING *", UDA_TYPE_STRING, 1, 3, 8, 3 * static_cast<int>(sizeof(char*)), true},
+        // a type name the receiver does not know describes no storage
+        {"unknown_type", UDA_TYPE_STRING, 1, 1024, 0, 1, false},
+        {"unknown_type", UDA_TYPE_STRING2, 1, 1024, 0, 1, false},
+    };
+    for (const Case& c : cases) {
+        INFO(c.type << " atomic " << c.atomic << " count " << c.count << " structure " << c.bytes << " fits " << c.fits);
+        USERDEFINEDTYPE received;
+        const bool accepted = send_definition({{"s", c.type, c.atomic, 0, c.rank, c.count, c.size, 0, 1}}, c.bytes, &received);
+        CHECK(accepted == c.fits);
+        release(&received);
+    }
+}
+
+TEST_CASE("a structure held within a structure that was defined after it is refused rather than written past its holder", "[structured-data]")
+{
+    EACH_CODEC();
+    // TOP { MID m; }  MID { int a; INNER in; }  INNER { double x[8]; }: a list that names MID before INNER
+    auto field = [](const char* name, const char* type, int atomic, int count, int rank, int size, int offset) {
+        COMPOUNDFIELD f;
+        initCompoundField(&f);
+        std::strcpy(f.name, name);
+        std::strcpy(f.type, type);
+        f.atomictype = atomic;
+        f.count = count;
+        f.rank = rank;
+        f.size = size;
+        f.offset = offset;
+        f.alignment = getalignmentof(type);
+        if (rank == 1) {
+            f.shape = static_cast<int*>(malloc(sizeof(int)));
+            f.shape[0] = count;
+        }
+        return f;
+    };
+    USERDEFINEDTYPELIST sent;
+    initUserDefinedTypeList(&sent);
+    USERDEFINEDTYPE inner, mid, top;
+    initUserDefinedType(&inner);
+    std::strcpy(inner.name, "INNER");
+    inner.size = 64;
+    addCompoundField(&inner, field("x", "double", UDA_TYPE_DOUBLE, 8, 1, 8, 0));
+    initUserDefinedType(&mid);
+    std::strcpy(mid.name, "MID");
+    mid.size = 72;
+    addCompoundField(&mid, field("a", "int", UDA_TYPE_INT, 1, 0, 4, 0));
+    addCompoundField(&mid, field("in", "INNER", UDA_TYPE_UNKNOWN, 1, 0, 64, 8));
+    initUserDefinedType(&top);
+    std::strcpy(top.name, "TOP");
+    top.size = 72;
+    addCompoundField(&top, field("m", "MID", UDA_TYPE_UNKNOWN, 1, 0, 72, 0));
+    addUserDefinedType(&sent, mid);
+    addUserDefinedType(&sent, inner);
+    addUserDefinedType(&sent, top);
+
+    std::vector<char> data(72, 0);
+    Wire wire;
+    REQUIRE(xdr_userdefinedtypelist(&wire.xdrs, &sent, true));
+    {
+        LOGMALLOCLIST mallocs;
+        initLogMallocList(&mallocs);
+        LOGSTRUCTLIST structs;
+        initLogStructList(&structs);
+        NTREE* tree = nullptr;
+        void* holder = data.data();
+        codec(&wire.xdrs, &mallocs, &structs, &sent, findUserDefinedType(&sent, "TOP", 0), &holder, 0, 0, nullptr, 0, &tree, 7,
+              UDA_MALLOC_SOURCE_NONE);
+    }
+    wire.rewind_for_decode();
+    USERDEFINEDTYPELIST received;
+    initUserDefinedTypeList(&received);
+    REQUIRE(xdr_userdefinedtypelist(&wire.xdrs, &received, true));
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    NTREE* tree = nullptr;
+    void* holder = nullptr;
+    CHECK_FALSE(codec(&wire.xdrs, &mallocs, &structs, &received, findUserDefinedType(&received, "TOP", 0), &holder, 1, 0,
+                      nullptr, 0, &tree, 7, UDA_MALLOC_SOURCE_NONE));
+    freeMallocLogList(&mallocs);
+    freeUserDefinedTypeList(&received);
+}

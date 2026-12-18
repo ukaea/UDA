@@ -715,17 +715,30 @@ static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& f
     return extent <= static_cast<long long>(type.size) - field.offset;
 }
 
-// The rows of a fixed array of strings (rank 2 or more) are received one after the other, the whole shape long,
-// whatever the count of the field says. The shape has to lie within the structure as the receiver lays it out
-static bool fixed_strings_fit(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+// Strings held within a structure (not by a pointer) are received where the field lies, as many bytes as the codec
+// writes for the field's type and rank: one row after the other for a rank of 2 or more (whatever the count says), the
+// count for one string, a pointer for each of the count of an array of strings. They have to lie within the structure as
+// the receiver lays it out
+static bool string_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
 {
-    if (field.pointer || field.atomictype != UDA_TYPE_STRING || field.rank < 2 || field.shape == nullptr) {
+    if (field.pointer || (field.atomictype != UDA_TYPE_STRING && field.atomictype != UDA_TYPE_STRING2) || field.rank < 0) {
         return true;
     }
-    long long extent = 1;
-    for (int i = 0; i < field.rank; i++) {
-        extent *= field.shape[i];
-        if (extent > static_cast<long long>(type.size)) return false;
+    long long extent = 0;
+    if (field.atomictype == UDA_TYPE_STRING2) {
+        if (field.rank != 1) return true;
+        extent = field.count;
+    } else if (field.rank == 0) {
+        extent = sizeof(char*);
+    } else if (field.rank == 1) {
+        extent = strcmp(field.type, "STRING *") == 0 ? static_cast<long long>(field.count) * sizeof(char*) : field.count;
+    } else {
+        if (field.shape == nullptr) return true;
+        extent = 1;
+        for (int i = 0; i < field.rank; i++) {
+            extent *= field.shape[i];
+            if (extent > static_cast<long long>(type.size)) return false;
+        }
     }
     return extent <= static_cast<long long>(type.size) - field.offset;
 }
@@ -1106,7 +1119,7 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
             const long long extent =
                     field.pointer ? static_cast<long long>(sizeof(void*)) : static_cast<long long>(field.size) * field.count;
             if (field.offset < 0 || field.size < 0 || field.count < 0 ||
-                extent > static_cast<long long>(str->size) - field.offset || !fixed_strings_fit(*str, field) ||
+                extent > static_cast<long long>(str->size) - field.offset || !string_data_fits(*str, field) ||
                 !atomic_data_fits(*str, field)) {
                 addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999,
                              "Received structured data is not valid!");
