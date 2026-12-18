@@ -39,7 +39,7 @@ UDA_PLUGIN_DEPRECATED("use udaMakeRequestData(&diag, ...) with diag = udaPluginD
 LIBRARY_API int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment);
 UDA_PLUGIN_DEPRECATED("use udaNameValuePairs(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip);
-UDA_PLUGIN_DEPRECATED("use udaExpandEnvironmentVariables(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
+UDA_PLUGIN_DEPRECATED("use udaExpandEnvironmentVariablesBounded(&diag, path, capacity) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void expand_environment_variables(char* path);
 #endif
 

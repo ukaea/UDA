@@ -54,7 +54,7 @@ records their errors on the interface and sends their traces to the server's log
 
 ```c
 UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
-udaExpandEnvironmentVariables(&diag, path);
+err = udaExpandEnvironmentVariablesBounded(&diag, path, sizeof(path)); // non-zero: does not fit, path unchanged
 err = udaMakeRequestData(&diag, &request, *plugin_interface->pluginList, plugin_interface->environment);
 udaPrintDataBlock(&diag, *plugin_interface->data_block);
 ```
