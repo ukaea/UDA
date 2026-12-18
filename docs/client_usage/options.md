@@ -52,10 +52,10 @@ All flags default to off. "Server" in the last column means the option changes w
 
 | Python (`pyuda.Properties.`) | C++ (`uda::`) | C (`udaSetProperty`) | Default | Effect | Applied by |
 |:--|:--|:--|:--|:--|:--|
-| `GET_DATA_DOUBLE` | `PROP_DATADBLE` | `get_datadble` | off | No effect in 2.10: the flag is sent but nothing acts on it. See the note below. | None |
+| `GET_DATA_DOUBLE` | `PROP_DATADBLE` | `get_datadble` | off | A request to the data plugin to return the data in double precision. The server core does not apply it and none of the plugins shipped with UDA act on it (the UDA forwarding plugin passes it to the remote server), so whether it has an effect depends on your site's data plugin. See the note below. | Plugin |
 | `GET_DIM_DOUBLE` | `PROP_DIMDBLE` | `get_dimdble` | off | Return dimension (coordinate) data as double precision. Only dimensions that the server holds in compressed form are converted. With `GET_TIME_DOUBLE` also set, only the time dimension is considered. | Server |
 | `GET_TIME_DOUBLE` | `PROP_TIMEDBLE` | `get_timedble` | off | Return the time dimension as double precision, if the server holds it in compressed form. | Server |
-| `GET_NO_DIM_DATA` | `PROP_NODIMDATA` | `get_nodimdata` | off | No effect in 2.10: dimension data is still returned. | None |
+| `GET_NO_DIM_DATA` | `PROP_NODIMDATA` | `get_nodimdata` | off | A request to the data plugin not to return coordinate (dimension) data. The server core does not apply it and none of the plugins shipped with UDA act on it (the UDA forwarding plugin passes it to the remote server), so whether it has an effect depends on your site's data plugin. | Plugin |
 | `NO_DIM_COMPRESSION` | `PROP_NO_DIM_COMPRESSION` | `noDimCompression` | off | Always send dimension data as full arrays. See [Dimension compression](#dimension-compression). | Server |
 | `GET_SCALAR` | `PROP_SCALAR` | `get_scalar` | off | Reduce rank-1 data to a scalar when its dimension values are all zero. | Server |
 | `GET_AS_IS` | `PROP_ASIS` | `get_asis` | off | Return data as stored in the archive, without the corrections described in the metadata catalogue. | Server |
@@ -85,10 +85,11 @@ Notes:
 
 ### Notes on specific options
 
-- `GET_DATA_DOUBLE` does nothing in 2.10, so a result keeps its stored type. Convert in your own code:
-  `getIdamDoubleData()` in C, `astype(float)` on a NumPy array in Python.
+- `GET_DATA_DOUBLE` is only a request to the data plugin, and the plugins shipped with UDA do not act on it, so the
+  result may keep its stored type. The portable route is to convert in your own code: `getIdamDoubleData()` in C,
+  `astype(float)` on a NumPy array in Python.
 - `ALT_RANK` (and `UDA_ALTRANK`) have no effect in 2.10: the value is reset before every request and never reaches the server.
-- `GET_NO_DIM_DATA` has no effect in 2.10.
+- `GET_NO_DIM_DATA` is likewise only a request to the data plugin, and the plugins shipped with UDA do not act on it, so dimension data may still be returned.
 
 ## Timeout
 
