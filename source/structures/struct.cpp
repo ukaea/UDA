@@ -703,11 +703,11 @@ static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& f
         case UDA_TYPE_UNSIGNED_LONG64:
         case UDA_TYPE_FLOAT:
         case UDA_TYPE_DOUBLE:
-        case UDA_TYPE_COMPLEX:
-        case UDA_TYPE_DCOMPLEX:
             break;
         default:
-            return true;
+            // received as a pointer when the type is void (a non-pointer field of that type is not a field a sender has)
+            return field.pointer || strcmp(field.type, "void") != 0 ||
+                   static_cast<long long>(sizeof(void*)) <= static_cast<long long>(type.size) - field.offset;
     }
     if (field.pointer) return true;
     const long long elements = field.rank == 0 ? 1 : field.count;

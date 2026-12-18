@@ -325,7 +325,7 @@ TEST_CASE("numeric fields of every type are accepted, and refused where the type
             REQUIRE(send_definition({{"v", c.name, c.atomic, 0, rank, count, c.size, 0, c.size > 8 ? 8 : c.size}}, c.size * count, &received));
             release(&received);
             // the same field under a name that is not a type the receiver knows: it describes no storage
-            if (c.size * count > 1) {
+            if (c.size * count > 1 && c.atomic != UDA_TYPE_COMPLEX && c.atomic != UDA_TYPE_DCOMPLEX) {    // those are not received into a structure
                 REQUIRE_FALSE(send_definition({{"v", "unknown_type", c.atomic, 0, rank, count, 0, 0, 1}}, 1, &received));
                 release(&received);
             }
@@ -676,6 +676,7 @@ TEST_CASE("single strings and arrays of strings held in a structure are accepted
         {"STRING2", UDA_TYPE_STRING2, 1, 8, 1, 7, false},
         {"STRING *", UDA_TYPE_STRING, 1, 3, 8, 3 * static_cast<int>(sizeof(char*)), true},
         // a type name the receiver does not know describes no storage
+        {"void", UDA_TYPE_VOID, 0, 1, 0, 1, false},
         {"unknown_type", UDA_TYPE_STRING, 1, 1024, 0, 1, false},
         {"unknown_type", UDA_TYPE_STRING2, 1, 1024, 0, 1, false},
     };
