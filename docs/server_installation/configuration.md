@@ -74,6 +74,12 @@ so a symbolic link swapped in during the request cannot redirect it. Only regula
 FIFOs and devices are rejected. Plugin authors should use `udaOpenDownloadableFile` from `plugins/utils.h` rather
 than checking a name with `udaCheckAllowedPath` (or the legacy `check_allowed_path`) and opening it afterwards.
 
+The path a client sends may start with, or contain, `$NAME`, which the server replaces with the value of the
+environment variable `NAME` in the server's own environment (for example `$MAST_DATA/30420/my_data.nc`, with
+`MAST_DATA` set in the server configuration). The name runs to the next `/`, and a name that is not set is left
+as written. The list is checked against the expanded path, and a refusal quotes the path as the client sent it. A
+path that does not fit in 1023 characters once expanded is refused.
+
 **Example**
 ```sh
 export UDA_DOWNLOADABLE_PATHS="/srv/uda/data:/common/uda-scratch"
