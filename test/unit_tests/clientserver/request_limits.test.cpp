@@ -89,3 +89,31 @@ TEST_CASE("the index before the largest is accepted and the largest is refused",
     Builder refused;
     CHECK(refused.build("signal[9223372036854775807]") != 0);
 }
+
+TEST_CASE("the text of a subset fills the field up to its terminator, and no further", "[request-limits]")
+{
+    // The text kept is the bracket and what is inside it, so the longest that fits is STRING_LENGTH - 1 characters
+    for (size_t length : {size_t{10}, size_t{STRING_LENGTH - 1}}) {
+        INFO("subset text of " << length);
+        Builder builder;
+        REQUIRE(builder.build("signal[" + std::string(length - 2, ' ') + "5]") == 0);
+        CHECK(std::strlen(builder.request->subset) == length);
+        CHECK(builder.request->datasubset.nbound == 1);
+        CHECK(builder.request->datasubset.lbindex[0].value == 5);
+        CHECK(builder.request->put == CANARY);
+    }
+}
+
+TEST_CASE("subset text that does not fit its field is refused and the fields after it are untouched", "[request-limits]")
+{
+    for (size_t length : {size_t{STRING_LENGTH}, size_t{STRING_LENGTH + 1}, size_t{1500}, size_t{6000}}) {
+        INFO("subset text of " << length);
+        Builder builder;
+        CHECK(builder.build("signal[" + std::string(length - 2, ' ') + "5]") != 0);
+        // the structure that follows the field, parsed before the text is copied, is as the parser left it
+        CHECK(builder.request->datasubset.nbound <= 1);
+        CHECK(builder.request->datasubset.lbindex[0].value != 0x20202020);
+        CHECK(builder.errors.nerrors > 0);
+        CHECK(builder.request->put == CANARY);
+    }
+}

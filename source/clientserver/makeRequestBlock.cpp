@@ -1376,6 +1376,10 @@ int extract_subset(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request)
     }
 
     std::string subset = boost::join(subsets, "");
+    if (subset.size() >= sizeof(request->subset)) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "The subset is too long");
+        return -1;
+    }
     strcpy(request->subset, subset.c_str());
     return 1;
 }
