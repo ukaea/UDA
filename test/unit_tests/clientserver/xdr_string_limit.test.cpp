@@ -10,6 +10,8 @@
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
 
+#include <arpa/inet.h>
+
 #include <cstring>
 #include <memory>
 #include <string>
@@ -220,4 +222,69 @@ TEST_CASE("strings in a fixed two dimensional array are held to the length of on
             CHECK_FALSE(rc);
         }
     }
+}
+
+TEST_CASE("a negative length for an allocated string is refused", "[xdr-string]")
+{
+    // A pointer to a string (rank 0): the wire carries the count of the allocation, then the string
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    std::strcpy(type.name, "PS");
+    COMPOUNDFIELD field;
+    initCompoundField(&field);
+    std::strcpy(field.name, "s");
+    std::strcpy(field.type, "STRING");
+    field.atomictype = UDA_TYPE_STRING;
+    field.pointer = 1;
+    field.count = 1;
+    field.size = sizeof(char*);
+    addCompoundField(&type, field);
+    type.size = sizeof(char*);
+
+    struct Holder { char* s; } in;
+    in.s = static_cast<char*>(malloc(6));
+    std::strcpy(in.s, "hello");
+    LOGMALLOCLIST mallocs;
+    LOGSTRUCTLIST structs;
+    USERDEFINEDTYPELIST types;
+    initLogMallocList(&mallocs);
+    initLogStructList(&structs);
+    initUserDefinedTypeList(&types);
+    addMalloc(&mallocs, in.s, 1, 6, "STRING");
+    NTREE* tree = nullptr;
+    Wire wire(XDR_ENCODE);
+    void* pointer = &in;
+    REQUIRE(xdrUserDefinedData(&wire.xdrs, &mallocs, &structs, &types, &type, &pointer, 0, 0, nullptr, 0, &tree, 7,
+                               UDA_MALLOC_SOURCE_NONE));
+    const auto end = static_cast<size_t>(xdr_getpos(&wire.xdrs));
+
+    // the count of 6 sits just before the string length of 5
+    auto word = [&](size_t at) { return static_cast<int>(ntohl(*reinterpret_cast<uint32_t*>(&wire.buf[at]))); };
+    size_t at = 0;
+    while (at + 8 <= end && !(word(at) == 6 && word(at + 4) == 5)) at += 4;
+    REQUIRE(at + 8 <= end);
+
+    for (const int count : {-1, -2, 6}) {
+        INFO("count " << count);
+        *reinterpret_cast<uint32_t*>(&wire.buf[at]) = htonl(static_cast<uint32_t>(count));
+        Holder out = {nullptr};
+        void* target = &out;
+        LOGMALLOCLIST received;
+        initLogMallocList(&received);
+        NTREE* out_tree = nullptr;
+        wire.rewind_for_decode();
+        const int rc = xdrUserDefinedData(&wire.xdrs, &received, &structs, &types, &type, &target, 0, 0, nullptr, 0,
+                                          &out_tree, 7, UDA_MALLOC_SOURCE_NONE);
+        if (count < 0) {
+            CHECK_FALSE(rc);
+        } else {
+            CHECK(rc);
+            REQUIRE(out.s != nullptr);
+            CHECK(std::string(out.s) == "hello");
+        }
+        freeMallocLogList(&received);
+        xdr_setpos(&wire.xdrs, 0);
+    }
+    free(in.s);
+    free(type.compoundfield);
 }

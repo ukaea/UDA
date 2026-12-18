@@ -1090,6 +1090,11 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                             for (istr = 0;
                                  istr < nstr; istr++) {            // Receive individual String lengths, then the string
                                 rc = rc && xdr_int(xdrs, &count);
+                                if (rc && count < 0) rc = 0;    // a length from the wire: refuse a negative one
+                                if (!rc) {
+                                    strarr[istr] = nullptr;
+                                    break;
+                                }
                                 strarr[istr] = (char*)malloc(count * sizeof(char) + 1);
                                 addMalloc(logmalloclist, (void*)strarr[istr], count, sizeof(char), "STRING");
                                 rc = rc && WrapXDRString(xdrs, strarr[istr], count);
