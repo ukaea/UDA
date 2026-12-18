@@ -182,3 +182,142 @@ TEST_CASE("the storage for received atomic data holds what is written, whatever 
     CHECK_FALSE(xdrAtomicData(&mallocs, &none.xdrs, "float", -1, 4, &data));
     freeMallocLogList(&mallocs);
 }
+
+//--------------------------------------------------------------------------------------------------------------------
+// Definitions of structure types: the receiver lays data out by them, so each field has to lie within the structure
+
+namespace {
+
+struct Field
+{
+    const char* name;
+    const char* type;
+    int atomictype;
+    int pointer;
+    int rank;
+    int count;
+    int size;
+    int offset;
+    int alignment;
+};
+
+// Sends the definition of a structure of `size` bytes with the given fields, as a sender holding it would, and receives it
+// in a fresh list. Returns whether the receiver accepted it; `received` is the type as received when it did
+bool send_definition(const std::vector<Field>& fields, int size, USERDEFINEDTYPE* received, int fieldcount_sent = -1)
+{
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    std::strcpy(type.name, "DEFINITION");
+    type.size = size;
+    for (const Field& f : fields) {
+        COMPOUNDFIELD field;
+        initCompoundField(&field);
+        std::strcpy(field.name, f.name);
+        std::strcpy(field.type, f.type);
+        field.atomictype = f.atomictype;
+        field.pointer = f.pointer;
+        field.rank = f.rank;
+        field.count = f.count;
+        field.size = f.size;
+        field.offset = f.offset;
+        field.alignment = f.alignment;
+        if (f.rank > 1) {
+            field.shape = static_cast<int*>(calloc(f.rank, sizeof(int)));
+        }
+        addCompoundField(&type, field);
+    }
+    if (fieldcount_sent >= 0) type.fieldcount = fieldcount_sent;
+
+    USERDEFINEDTYPELIST list;
+    initUserDefinedTypeList(&list);
+    Wire wire;
+    REQUIRE(xdr_userdefinedtype(&wire.xdrs, &list, &type));
+    wire.rewind_for_decode();
+    initUserDefinedType(received);
+    const bool ok = xdr_userdefinedtype(&wire.xdrs, &list, received) != 0;
+
+    for (int i = 0; i < type.fieldcount && fieldcount_sent < 0; ++i) free(type.compoundfield[i].shape);
+    free(type.compoundfield);
+    return ok;
+}
+
+void release(USERDEFINEDTYPE* received)
+{
+    for (int i = 0; i < received->fieldcount; ++i) free(received->compoundfield[i].shape);
+    free(received->compoundfield);
+    free(received->image);
+}
+
+constexpr int FLOAT_TYPE = UDA_TYPE_FLOAT;
+
+} // namespace
+
+TEST_CASE("a received structure definition whose fields lie within the structure is accepted", "[structured-data]")
+{
+    USERDEFINEDTYPE received;
+    // struct { int a; double b[4]; } on a 64 bit sender: 4 bytes, 4 of padding, 32 bytes
+    REQUIRE(send_definition({{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 0, 4}, {"b", "double", UDA_TYPE_DOUBLE, 0, 1, 4, 8, 8, 8}}, 40,
+                            &received));
+    CHECK(received.fieldcount == 2);
+    CHECK(received.size == 40);
+    release(&received);
+
+    // The last field fills the structure exactly, and a field with no elements takes no room
+    REQUIRE(send_definition({{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 0, 4}, {"z", "int", UDA_TYPE_INT, 0, 1, 0, 4, 4, 4}}, 4,
+                            &received));
+    release(&received);
+    REQUIRE(send_definition({}, 0, &received));
+    release(&received);
+}
+
+TEST_CASE("a definition from a sender with 4 byte pointers is adjusted to the receiver's layout and accepted", "[structured-data]")
+{
+    USERDEFINEDTYPE received;
+    // struct { int a; char* p; } on a 32 bit sender: 8 bytes, the pointer at offset 4
+    REQUIRE(send_definition({{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 0, 4}, {"p", "char", UDA_TYPE_CHAR, 1, 0, 1, 4, 4, 4}}, 8,
+                            &received));
+    CHECK(received.compoundfield[1].size == static_cast<int>(sizeof(void*)));
+    CHECK(received.compoundfield[1].offset + static_cast<int>(sizeof(void*)) <= received.size);
+    release(&received);
+}
+
+TEST_CASE("a received structure definition with a field outside the structure is refused", "[structured-data]")
+{
+    struct Bad
+    {
+        const char* what;
+        std::vector<Field> fields;
+        int size;
+    };
+    const Bad bad[] = {
+            {"past the end", {{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 0, 4}, {"b", "double", UDA_TYPE_DOUBLE, 0, 1, 5, 8, 8, 8}}, 40},
+            {"offset beyond", {{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 100, 4}}, 8},
+            {"negative offset", {{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, -4, 4}}, 8},
+            {"negative count", {{"a", "int", UDA_TYPE_INT, 0, 1, -1, 4, 0, 4}}, 8},
+            {"count that does not fit", {{"a", "int", UDA_TYPE_INT, 0, 1, 1 << 30, 4, 0, 4}, {"b", "int", UDA_TYPE_INT, 0, 0, 1, 4, 4, 4}}, 8},
+            {"negative size", {{"a", "int", UDA_TYPE_INT, 0, 0, 1, -4, 0, 4}}, 8},
+            {"too many dimensions", {{"a", "int", UDA_TYPE_INT, 0, 5000, 1, 4, 0, 4}}, 8},
+            {"negative rank", {{"a", "int", UDA_TYPE_INT, 0, -1, 1, 4, 0, 4}}, 8},
+            {"negative structure size", {{"a", "int", UDA_TYPE_INT, 0, 0, 1, 4, 0, 4}}, -8},
+    };
+    for (const Bad& b : bad) {
+        INFO(b.what);
+        USERDEFINEDTYPE received;
+        CHECK_FALSE(send_definition(b.fields, b.size, &received));
+        release(&received);
+    }
+}
+
+TEST_CASE("a received list of structure definitions with a negative count is refused", "[structured-data]")
+{
+    USERDEFINEDTYPELIST list;
+    initUserDefinedTypeList(&list);
+    list.listCount = -3;
+    Wire wire;
+    REQUIRE(xdr_userdefinedtypelist(&wire.xdrs, &list, true));
+    wire.rewind_for_decode();
+    USERDEFINEDTYPELIST received;
+    initUserDefinedTypeList(&received);
+    CHECK_FALSE(xdr_userdefinedtypelist(&wire.xdrs, &received, true));
+    CHECK(received.listCount == 0);
+}

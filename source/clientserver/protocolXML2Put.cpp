@@ -1503,11 +1503,22 @@ bool_t xdr_userdefinedtypelistPut(XDR* xdrs, USERDEFINEDTYPELIST* str)
     if (!rc || str->listCount == 0) return rc;
 
     if (xdrs->x_op == XDR_DECODE) {        // Receiving array so allocate Heap for it then initialise
-        str->userdefinedtype = (USERDEFINEDTYPE*)malloc(str->listCount * sizeof(USERDEFINEDTYPE));
+        if (str->listCount < 0) {
+            str->listCount = 0;
+            return 0;
+        }
+        str->userdefinedtype = (USERDEFINEDTYPE*)received_alloc(str->listCount, sizeof(USERDEFINEDTYPE), 0);
+        if (str->userdefinedtype == nullptr) {
+            str->listCount = 0;
+            return 0;
+        }
         for (int i = 0; i < str->listCount; i++) initUserDefinedType(&str->userdefinedtype[i]);
     }
 
-    for (int i = 0; i < str->listCount; i++) rc = rc && xdr_userdefinedtype(xdrs, str, &str->userdefinedtype[i]);
+    for (int i = 0; i < str->listCount; i++) {
+        rc = rc && xdr_userdefinedtype(xdrs, str, &str->userdefinedtype[i]);
+        if (!rc && xdrs->x_op == XDR_DECODE) break;
+    }
 
     return rc;
 }
