@@ -56,6 +56,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   systemd units need `SuccessExitStatus=0 151`; the installed `uda@.service` has it.
 - `UDA_SERVER_SESSION_ABORT=0` turns it off. A value that is not a boolean also turns it off, with a
   warning. An empty value counts as unset, so abort stays on.
+- A cancel that returns 1 always ends the get it was aimed at with `UDA_REQUEST_CANCELLED` (`CancelledException`
+  in pyuda). Before, a cancel arriving as a get began could return 1 and the get still complete.
 
 **TLS and authentication.**
 - Clients verify the server's hostname on mutual-TLS connections too. A client that connects by an alias
