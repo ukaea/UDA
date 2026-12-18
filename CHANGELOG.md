@@ -150,6 +150,17 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   silently truncated the name).
 - If a plugin fails after setting the rank of its result but before allocating the dimensions, the server
   reports the plugin's error to the client.
+- Server-side expansion of `$NAME` in a request path (the `BYTES` plugin's `path` argument, and file-format
+  requests such as `$MAST_DATA/30420/my_data.nc`) still takes the variable from the server's environment, and
+  gives the same path as before wherever it did before. A path that does not fit once expanded (1023
+  characters) is now refused with error 18001 (`SOURCE_ARG_TOO_LONG`), not truncated; so is a `BYTES` `path`
+  of 1024 characters or more. A variable that is empty or not set in the server's environment is left in the
+  path as written (2.9.3 dropped the `$`), so the file is not found. A variable now expands anywhere in the
+  path, and every variable in it expands (2.9.3 expanded the first, and kept the variable's name in the path
+  when its value was relative).
+- A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
+  (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
+  path. An external user is refused before the path is looked at.
 - When plugin output goes to a temporary file (`idamPLUGINXXXXXX` in `UDA_PLUGIN_REDIRECT_DIR`, default `/tmp`;
   not when `UDA_PLUGIN_REDIRECT_FILE` is set), the name is removed as soon as the file is open on Linux and
   macOS, so a session ended by a client cancel (status 151) leaves nothing behind. Files left by earlier
