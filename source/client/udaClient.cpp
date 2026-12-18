@@ -724,7 +724,14 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         // A cancel while idle (or after the last request completed) left the session
         // aborted: only this thread closes it and destroys the XDR streams. Do this
         // before reconnect(), so the aborted socket cannot be kept in the pool as open.
+        runGetStartHook(1);
         if (connectionCancelled()) {
+            if (cancelSentSinceGetStart()) {
+                // The cancel arrived after this get began, so it was meant for it: the get ends here. The aborted
+                // session stays marked until the error exit closes it, as for a cancel during the request.
+                err = UDA_REQUEST_CANCELLED;
+                break;
+            }
             closedown(ClosedownType::CLOSE_SOCKETS, nullptr, client_input, client_output, &reopen_logs);
         }
 
@@ -734,6 +741,8 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                 break;
             }
         }
+
+        runGetStartHook(2);
 
         //-------------------------------------------------------------------------
         // Server Age (secs) = Time since the Server was last called
@@ -854,6 +863,12 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
         //-------------------------------------------------------------------------
 
+        // Opening or replacing the session discards the record that it was aborted, so look again now that the session
+        // this get will use is settled: a cancel that returned 1 before this point must still end the get.
+        if (cancelSentSinceGetStart()) {
+            err = UDA_REQUEST_CANCELLED;
+            break;
+        }
 #else       // <========================== End of Client Server Code Only
         bool initServer = true;
 #endif      // <========================== End of FatClient Code Only
@@ -1455,7 +1470,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
     } while (false);
 
 #ifndef FATCLIENT
-    if (err != 0 && connectionCancelled()) {
+    if (err != 0 && (connectionCancelled() || cancelSentSinceGetStart())) {
         // Whatever socket or XDR failure followed the abort is a consequence of it:
         // report one distinct error, and always close the aborted session.
         initUdaErrorStack();
