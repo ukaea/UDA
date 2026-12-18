@@ -174,7 +174,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   characters as the array it is stored in (1024 for most) is now refused by the receiver, which used to accept
   it. A UDA client or server never sends one: a field holds at most one character fewer than its size, for the
   terminator. Character arrays inside structures sent as structured data are not affected: one that fills its
-  array with no terminator is transferred as before. A string longer than the array is refused.
+  array with no terminator is transferred as before. A longer string is refused or, for a two dimensional
+  array, cut to the row.
 - A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
   (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
   path. An external user is refused before the path is looked at.

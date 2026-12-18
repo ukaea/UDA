@@ -5,7 +5,6 @@
 // xdr_longlong is not available - use xdr_int64_t and xdr_uint64_t
 //
 
-#include <vector>
 #include "xdrlib.h"
 
 #include <cstdlib>
@@ -104,12 +103,16 @@ int WrapXDRCharRow(XDR* xdrs, char* field, int size, int maxlen)
     if (size <= 0 || maxlen < 0) {
         return 0;
     }
-    std::vector<char> scratch(static_cast<size_t>(maxlen) + 1, '\0');
-    if (!WrapXDRString(xdrs, scratch.data(), maxlen)) {
+    // Let xdr_string allocate, so the allocation follows the length on the wire, not the definition of the field
+    char* received = nullptr;
+    if (!xdr_string(xdrs, &received, static_cast<unsigned int>(maxlen))) {
         return 0;
     }
-    const size_t length = strnlen(scratch.data(), scratch.size());
-    memcpy(field, scratch.data(), length < static_cast<size_t>(size) ? length + 1 : static_cast<size_t>(size));
+    const size_t length = strlen(received);
+    memcpy(field, received, length < static_cast<size_t>(size) ? length + 1 : static_cast<size_t>(size));
+    xdrs->x_op = XDR_FREE;
+    xdr_string(xdrs, &received, static_cast<unsigned int>(maxlen));
+    xdrs->x_op = XDR_DECODE;
     return 1;
 }
 
