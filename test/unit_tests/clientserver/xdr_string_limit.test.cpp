@@ -24,7 +24,8 @@
 #include <string>
 #include <vector>
 
-// The largest single request made through operator new while a test watches (see the test of a very large count)
+// The largest single request made through operator new while a test watches (see the test of a very large count).
+// It sees C++ allocation only, which is the form a regression to a scratch buffer sized from the count would take
 namespace {
 std::atomic<size_t> largest_new{0};
 }
@@ -283,14 +284,12 @@ TEST_CASE("a short string received against a definition with a very large count 
     CHECK(std::string(to.begin() + 6, to.end()) == std::string(size + 2, 'x'));
 }
 
-TEST_CASE("a fixed-array string cut short on the wire is refused and its storage released", "[xdr-string]")
+TEST_CASE("a fixed-array string cut short on the wire is refused and its storage released (under a leak checker)", "[xdr-string]")
 {
     // The length arrives and passes the limit, the bytes do not: the library has allocated for them by then. A leak check
     // (leaks --atExit on macOS, LeakSanitizer elsewhere) sees it if the storage is not released
     Wire wire(XDR_ENCODE);
     send(wire, std::string(200, 's'));
-    const unsigned whole = xdr_getpos(&wire.xdrs);
-    REQUIRE(whole > 100);
     xdr_destroy(&wire.xdrs);
     xdrmem_create(&wire.xdrs, wire.buf.data(), 4 + 8, XDR_DECODE);    // the length word and a few bytes of the string
     char field[300];

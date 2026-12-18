@@ -4,6 +4,8 @@ connection, as under inetd).
   - $VAR/sub/file, with VAR set only in the server's environment, returns the file's bytes
   - a path that would not fit once expanded gets an error and the server process exits cleanly
   - a path outside the downloadable directories is refused, and the refusal does not contain the expanded path
+  - the same refusal for the path of a request for a file format (FORMAT::$VAR/..., a plugin registered as a file
+    format): that route expands the path in the request builder, not in a plugin
 
 Usage: server_integration.py <server> <client-library> <bytes-plugin-library>"""
 import ctypes
@@ -37,8 +39,8 @@ def client(library, port, scenario):
     uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
     uda.getIdamServerErrorStackRecordCode.argtypes = [ctypes.c_int]
 
-    def get(request):
-        return uda.idamGetAPIWithHost(request.encode(), b"", b"127.0.0.1", int(port))
+    def get(request, source=""):
+        return uda.idamGetAPIWithHost(request.encode(), source.encode(), b"127.0.0.1", int(port))
 
     def error_text():
         """Everything the client is told about the failure"""
@@ -74,6 +76,17 @@ def client(library, port, scenario):
         # the same server process still answers
         handle = get("BYTES::read(path=$UDA_TEST_DATA/sub/file.bin)")
         assert handle >= 0, error_text()
+    elif scenario == "fileformat":
+        # a file format request: the path follows the delimiter and is expanded by the server when the request is built
+        handle = get("signal", "UDAFILE::$UDA_TEST_LONG/x.dat")
+        assert handle < 0, "an over-long path was accepted"
+        messages, codes = error_text()
+        assert any("too long after expanding" in m for m in messages), messages
+        assert not any("vvvvvvvv" in m for m in messages), "the error carries the expanded path"
+        assert 18001 in codes, codes
+        # the same server process still answers
+        handle = get("BYTES::read(path=$UDA_TEST_DATA/sub/file.bin)")
+        assert handle >= 0, error_text()
     elif scenario == "refused":
         handle = get("BYTES::read(path=$UDA_TEST_OUTSIDE/secret.bin)")
         assert handle < 0, "a file outside the downloadable directories was served"
@@ -96,7 +109,10 @@ def integration(server, library, plugin):
         (allowed / "sub" / "file.bin").write_bytes(CONTENT)
         (outside / "secret.bin").write_bytes(SECRET)
         configuration = root / "plugins.conf"
-        configuration.write_text(f"BYTES,function,bytesPlugin,{Path(plugin).name},*,2,1,1,Bytes,BYTES::read()\n")
+        # UDAFILE is a file format: the request builder expands the path that follows the delimiter. The refusal comes
+        # before any plugin is called, so which plugin it names does not matter
+        configuration.write_text(f"BYTES,function,bytesPlugin,{Path(plugin).name},*,2,1,1,Bytes,BYTES::read()\n"
+                                 f"UDAFILE,file,bytesPlugin,{Path(plugin).name},.dat,2,1,1,Bytes,UDAFILE::file.dat\n")
 
         base = {key: value for key, value in os.environ.items()
                 if not key.startswith("UDA_") and key not in ("LD_PRELOAD", "EXTERNAL_USER")}
@@ -118,7 +134,7 @@ def integration(server, library, plugin):
         def logs():
             return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
 
-        for scenario in ("read", "toolong", "refused"):
+        for scenario in ("read", "toolong", "fileformat", "refused"):
             for path in root.glob("*.log"):
                 path.unlink()
             env = dict(server_env)

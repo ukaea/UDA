@@ -1131,14 +1131,15 @@ int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path
         return 0;
     }
 
+    // A path with no '$' in it is not looked at, as in 2.9.3, so it is never refused for its length
     const size_t length = strnlen(path, capacity);
-    if (length == capacity) {
-        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
-    }
-
     if (memchr(path, '$', length) == nullptr) {
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No embedded environment variables detected\n");
         return 0;
+    }
+
+    if (length == capacity) {
+        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
     }
 
     char ocwd[STRING_LENGTH];
@@ -1205,13 +1206,10 @@ int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path
     return 0;
 }
 
-// For callers that have no error return: the buffer is a STRING_LENGTH one. A path that would not fit is left as it was
+// For callers that have no error return: the buffer is a STRING_LENGTH one. A path that would not fit is left as it was,
+// and a path with no '$' in it is not looked at, so a caller that ignores errors never gets one for it
 void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
 {
-    // As before, a path with no '$' in it is not looked at, so a caller that ignores errors never gets one for it
-    if (path == nullptr || memchr(path, '$', strnlen(path, STRING_LENGTH)) == nullptr) {
-        return;
-    }
     udaExpandEnvironmentVariablesBounded(diag, path, STRING_LENGTH);
 }
 
