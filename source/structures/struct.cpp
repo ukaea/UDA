@@ -58,6 +58,7 @@
 #include <clientserver/udaErrors.h>
 
 #include "xdrUserDefinedData.h"
+#include "xdrReceiveChecks.h"
 #include "accessors.h"
 #include "detail/copyImage.h"
 
@@ -728,7 +729,49 @@ int xdrAtomicData(LOGMALLOCLIST* logmalloclist, XDR* xdrs, const char* type, int
     int type_id = gettypeof(type);
     char* d;
     if (xdrs->x_op == XDR_DECODE) {
-        d = (char*)malloc(count * size);
+        // The storage must hold what the decode below writes, whatever size the sender gave for an element
+        size_t written = 0;
+        switch (type_id) {
+            case UDA_TYPE_DCOMPLEX:
+                written = 2 * sizeof(double);
+                break;
+            case UDA_TYPE_COMPLEX:
+                written = 2 * sizeof(float);
+                break;
+            case UDA_TYPE_DOUBLE:
+                written = sizeof(double);
+                break;
+            case UDA_TYPE_FLOAT:
+                written = sizeof(float);
+                break;
+            case UDA_TYPE_LONG64:
+            case UDA_TYPE_UNSIGNED_LONG64:
+                written = sizeof(long long);
+                break;
+            case UDA_TYPE_INT:
+            case UDA_TYPE_UNSIGNED_INT:
+                written = sizeof(int);
+                break;
+            case UDA_TYPE_SHORT:
+            case UDA_TYPE_UNSIGNED_SHORT:
+                written = sizeof(short);
+                break;
+            case UDA_TYPE_CHAR:
+            case UDA_TYPE_UNSIGNED_CHAR:
+                written = sizeof(char);
+                break;
+            default:
+                break;
+        }
+        size_t stated = 0, needed = 0;
+        if (count < 0 || size < 0 || !received_bytes(count, static_cast<size_t>(size), 0, &stated) ||
+            !received_bytes(count, written, 0, &needed)) {
+            return 0;
+        }
+        d = static_cast<char*>(malloc(stated > needed ? stated : (needed ? needed : 1)));
+        if (d == nullptr) {
+            return 0;
+        }
         addMalloc(logmalloclist, (void*)d, count, size, type);
         *data = d;
     } else {

@@ -82,3 +82,9 @@ add_executable( test_xdr_string_limit xdr_string_limit.test.cpp )
 target_include_directories( test_xdr_string_limit PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_xdr_string_limit PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestXdrStringLimit COMMAND test_xdr_string_limit )
+
+# Structured data received from a peer is checked before it is used
+add_executable( test_structured_data_receive structured_data_receive.test.cpp )
+target_include_directories( test_structured_data_receive PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_structured_data_receive PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestStructuredDataReceive COMMAND test_structured_data_receive )
