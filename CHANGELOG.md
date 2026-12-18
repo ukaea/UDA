@@ -116,11 +116,14 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
   is kept.
 - Subsets: `[0:10:3]` returns four values with a four-point dimension (2.9.3 gave a three-point
-  dimension); rank-2 subsets along dimension 0 return correct values; value subsets are applied (every
-  one failed with "No Data" in 2.9.3), compared in double precision, with `!=` dropping exact matches and
-  `!~=` the nearest value; a zero stride or an out-of-range start is an error; an out-of-range end is
-  clamped; a malformed subset fails the request. Value subsets in signal-database XML now apply where they
-  used to fail.
+  dimension); rank-2 subsets along dimension 0 return correct values; a zero stride or an out-of-range start is an error;
+  an out-of-range end is clamped; a malformed subset fails the request. The subsetting code now handles value
+  subsets (compared in double precision, with `!=` dropping exact matches and `!~=` the nearest value), but no
+  request syntax reaches it yet: bracket subsets take indices only, and the server-side `SUBSET` function and
+  XML subset actions refuse a value operation with an error, so a value subset is still an error to a client.
+- When a signal has separate upper and lower errors, a subset returns the lower errors of the selected
+  elements. Before, they were returned unsubset, so a client got the lower errors of the first elements, not
+  of the ones it asked for (and the server could fail when only the dimension had lower errors).
 - `UDA_DOWNLOADABLE_PATHS` matches whole path components: `/data` no longer allows `/data2`.
 - A bound or stride beyond the `int` range in a slice is saturated, not truncated: `[0:10:4294967297]` selects
   one element, where 2.9.3 truncated the stride to 1 and returned the whole range. A stride at least as long
@@ -150,6 +153,9 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - A subset's bounds and stride are checked before it is applied (see the subset entries above).
 - An operation of the server-side `SUBSET` function, or of an XML subset action, that is not a supported form or is
   not a whole number that fits is refused with an error reply, and the connection goes on serving requests.
+- A bracket subset with more components than the maximum rank (`UDA_MAX_DATA_RANK`), or subset text, a function
+  name, or a device-substituted source too long for its request field, is refused with an error, not written
+  past the end of the field. Nothing is truncated.
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the
