@@ -20,6 +20,14 @@ LIBRARY_API int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* re
                                    const ENVIRONMENT* environment);
 LIBRARY_API int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVALUELIST* nameValueList,
                                   unsigned short strip);
+/**
+ * Replaces each $NAME in path, in place, with the value of that environment variable (NAME runs to the next '/').
+ * capacity is the size of the buffer path points to. Returns 0, or an error (also recorded on diag) if path is not
+ * terminated within capacity or the expanded path does not fit; path is then unchanged. A name that is empty or not
+ * set is left as written.
+ */
+LIBRARY_API int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path, size_t capacity);
+/// As above for a buffer of STRING_LENGTH characters, without a result: a path that does not fit is left unchanged
 LIBRARY_API void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path);
 LIBRARY_API void freeNameValueList(NAMEVALUELIST* nameValueList);
 

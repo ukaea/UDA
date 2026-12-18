@@ -2,6 +2,7 @@
 
 #include <clientserver/stringUtils.h>
 #include <clientserver/makeRequestBlock.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/initStructs.h>
 #include <exception>
 #include <plugins/utils.h>
@@ -12,6 +13,7 @@
 
 #include <boost/algorithm/string.hpp>
 #include <cerrno>
+#include <cstring>
 #include <string>
 #include <regex>
 #include <sys/stat.h>
@@ -187,6 +189,23 @@ int BytesPlugin::max_interface_version(IDAM_PLUGIN_INTERFACE* plugin_interface)
 //----------------------------------------------------------------------------------------
 // Add functionality here ....
 
+// Copies the client's path argument into tmp_path and expands environment variables in it. A path, before or after
+// expansion, that does not fit is refused: a truncated path could name a different file
+static int expand_path_argument(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* path, char (&tmp_path)[MAXPATH])
+{
+    if (strlen(path) >= sizeof(tmp_path)) {
+        UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, SOURCE_ARG_TOO_LONG, "The path is too long!");
+    }
+    strcpy(tmp_path, path);
+    const UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    const int rc = udaExpandEnvironmentVariablesBounded(&diag, tmp_path, sizeof(tmp_path));
+    if (rc != 0) {
+        return rc;
+    }
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    return 0;
+}
+
 int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
 {
     const ENVIRONMENT* environment = plugin_interface->environment;
@@ -234,16 +253,16 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
     bool opaque = findValue(&plugin_interface->request_data->nameValueList, "opaque");
 
     char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
-    udaExpandEnvironmentVariables(&diag, tmp_path);
-    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    int rc = expand_path_argument(plugin_interface, path, tmp_path);
+    if (rc != 0) {
+        return rc;
+    }
 
     if (checksum == nullptr) {
         checksum = "";
     }
 
-    int rc = check_path(plugin_interface, tmp_path);
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
@@ -282,12 +301,12 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, plugin_interface->request_data->nameValueList, path, String);
 
     char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
-    udaExpandEnvironmentVariables(&diag, tmp_path);
-    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    int rc = expand_path_argument(plugin_interface, path, tmp_path);
+    if (rc != 0) {
+        return rc;
+    }
 
-    int rc = check_path(plugin_interface, tmp_path);
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
