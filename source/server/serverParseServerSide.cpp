@@ -19,9 +19,25 @@
 
 #include <logging/logging.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/stringUtils.h>
 #include <boost/algorithm/string.hpp>
+
+namespace {
+
+// The text of the request is copied into fixed fields: text that does not fit is refused, not truncated
+bool fits(const std::string& text, size_t capacity)
+{
+    return text.size() < capacity;
+}
+
+} // namespace
+
+#define REFUSE_IF_TOO_LONG(text, capacity, what)                                                                      \
+    if (!fits((text), (capacity))) {                                                                                      \
+        UDA_THROW_ERROR(SIGNAL_ARG_TOO_LONG, "SUBSET: the " what " is too long!");                                      \
+    }
 
 //-------------------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------------------
@@ -102,6 +118,34 @@ int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serversi
     // remaining options, e.g., REFORM
 
     std::string options = remainder.substr(rbracket_pos + 1);
+
+    //-------------------------------------------------------------------------------------------------------------
+    // Everything copied from the text of the request below must fit its field: check before anything is written
+
+    REFUSE_IF_TOO_LONG(archive, sizeof(request_block->archive), "archive name")
+    REFUSE_IF_TOO_LONG(archive, sizeof(request_block->format), "format name")
+    REFUSE_IF_TOO_LONG(signal, sizeof(SUBSET::data_signal), "signal name")
+    REFUSE_IF_TOO_LONG(signal, sizeof(request_block->signal), "signal name")
+    if (is_function) {
+        std::string func = signal.substr(0, signal.find('('));
+        REFUSE_IF_TOO_LONG(func, sizeof(request_block->function), "function name")
+    }
+    {
+        size_t member_pos = options.find("member=");
+        if (member_pos != std::string::npos) {
+            REFUSE_IF_TOO_LONG(options.substr(member_pos + 7), sizeof(SUBSET::member), "member name")
+        }
+        size_t function_pos = options.find("function=");
+        if (function_pos != std::string::npos) {
+            REFUSE_IF_TOO_LONG(options.substr(function_pos + 9), sizeof(SUBSET::function), "function")
+        }
+        std::vector<std::string> operations;
+        boost::split(operations, operation, boost::is_any_of(","), boost::token_compress_off);
+        for (auto& item : operations) {
+            boost::trim(item);
+            REFUSE_IF_TOO_LONG(item, sizeof(SUBSET::operation[0]), "operation")
+        }
+    }
 
     //-------------------------------------------------------------------------------------------------------------
     // Overwrite the Request Block to enable the correct access to signal data before the subset operations are applied

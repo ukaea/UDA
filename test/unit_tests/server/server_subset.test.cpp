@@ -15,6 +15,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <limits>
 
 #include <clientserver/initStructs.h>
@@ -928,4 +930,94 @@ TEST_CASE("an array of lower errors on the signal is not read when the signal ha
     CHECK(db.errlo == nullptr);
     CHECK(values(db.errhi, 3) == V{101, 102, 103});
     CHECK(values(db.dims[0].errlo, 3) == V{401, 402, 403});
+}
+
+// The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is
+// refused with an error before anything is written, and the fields beside it are untouched.
+#include <server/serverParseServerSide.h>
+#include <clientserver/udaErrors.h>
+
+namespace {
+
+struct SubsetRequest {
+    std::unique_ptr<REQUEST_DATA> request{new REQUEST_DATA()};
+    ACTIONS actions;
+    PLUGINLIST plugins = {};
+    int rc = 0;
+
+    explicit SubsetRequest(const std::string& signal)
+    {
+        initRequestData(request.get());
+        std::strcpy(request->api_delim, "::");
+        std::strcpy(request->subset, "neighbour");
+        request->put = 0x5a5a5a5a;
+        std::strcpy(request->signal, signal.c_str());
+        initActions(&actions);
+        rc = serverParseServerSide(request.get(), &actions, &plugins);
+    }
+    ~SubsetRequest() { freeActions(&actions); }
+    bool neighbours_intact() const
+    {
+        return std::string(request->subset) == "neighbour" && request->put == 0x5a5a5a5a &&
+               std::string(request->api_delim) == "::" && request->datasubset.nbound == 0;
+    }
+};
+
+std::string ss(const std::string& name, const std::string& rest = "")
+{
+    return "SUBSET(\"" + name + "\", [1:3]" + rest + ")";
+}
+
+} // namespace
+
+TEST_CASE("the text of SS::SUBSET fills its fields up to the terminator", "[ss_fields]")
+{
+    const std::string longest(UDA_SXML_MAX_STRING - 1, 'a');
+    {
+        SubsetRequest r(ss(longest));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.request->signal) == longest);
+        CHECK(r.neighbours_intact());
+    }
+    {   // the text after member= is copied up to the end of the options, both quotes and the closing parenthesis included
+        SubsetRequest r(ss("s", ", member=\"" + std::string(UDA_SXML_MAX_STRING - 4, 'm') + "\""));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.actions.action[0].serverside.subsets[0].member) == std::string(UDA_SXML_MAX_STRING - 4, 'm'));
+        CHECK(r.neighbours_intact());
+    }
+    {
+        SubsetRequest r(ss("s", ", function=\"" + std::string(UDA_SXML_MAX_STRING - 4, 'f') + "\""));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.actions.action[0].serverside.subsets[0].function) == std::string(UDA_SXML_MAX_STRING - 4, 'f'));
+        CHECK(r.neighbours_intact());
+    }
+    {
+        SubsetRequest r("SUBSET(\"s\", [" + std::string(UDA_SXML_MAX_STRING - 2, '0') + "7])");
+        REQUIRE(r.rc == 0);
+        CHECK(r.actions.action[0].serverside.subsets[0].lbindex[0].value == 7);
+        CHECK(r.neighbours_intact());
+    }
+}
+
+TEST_CASE("text of SS::SUBSET that does not fit its field is refused", "[ss_fields]")
+{
+    const size_t over = UDA_SXML_MAX_STRING;
+    for (size_t extra : {size_t{0}, size_t{1}, size_t{4000}}) {
+        INFO("characters over the limit: " << extra);
+        const std::string text(over + extra, 'z');
+        std::vector<std::pair<std::string, std::string>> requests = {
+            {"signal name", ss(text)},
+            {"archive name", ss(text + "::s")},
+            {"member", ss("s", ", member=\"" + text.substr(0, over - 3 + extra) + "\"")},
+            {"function option", ss("s", ", function=\"" + text.substr(0, over - 3 + extra) + "\"")},
+            {"operation", "SUBSET(\"s\", [" + std::string(over + extra, '0') + "7])"},
+        };
+        for (const auto& item : requests) {
+            INFO(item.first);
+            SubsetRequest r(item.second);
+            CHECK(r.rc == SIGNAL_ARG_TOO_LONG);
+            CHECK(r.neighbours_intact());
+            CHECK(r.actions.nactions == 0);
+        }
+    }
 }
