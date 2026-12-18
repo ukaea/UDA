@@ -692,6 +692,11 @@ void getInitialUserDefinedTypeList(USERDEFINEDTYPELIST** anew)
 // the receiver derived from the name). What is written has to lie within the structure as the receiver lays it out
 static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
 {
+    // A non-pointer field of type void is received as a pointer, whatever its atomic type says (a sender has no such field)
+    if (!field.pointer && strcmp(field.type, "void") == 0 &&
+        static_cast<long long>(sizeof(void*)) > static_cast<long long>(type.size) - field.offset) {
+        return false;
+    }
     switch (field.atomictype) {
         case UDA_TYPE_CHAR:
         case UDA_TYPE_UNSIGNED_CHAR:
@@ -705,9 +710,7 @@ static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& f
         case UDA_TYPE_DOUBLE:
             break;
         default:
-            // received as a pointer when the type is void (a non-pointer field of that type is not a field a sender has)
-            return field.pointer || strcmp(field.type, "void") != 0 ||
-                   static_cast<long long>(sizeof(void*)) <= static_cast<long long>(type.size) - field.offset;
+            return true;
     }
     if (field.pointer) return true;
     const long long elements = field.rank == 0 ? 1 : field.count;
