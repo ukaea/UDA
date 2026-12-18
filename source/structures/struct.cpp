@@ -688,6 +688,33 @@ void getInitialUserDefinedTypeList(USERDEFINEDTYPELIST** anew)
 }
 
 
+// The numeric data of a field is received by its atomic type, whatever the name of the type says (and so whatever size
+// the receiver derived from the name). What is written has to lie within the structure as the receiver lays it out
+static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    switch (field.atomictype) {
+        case UDA_TYPE_CHAR:
+        case UDA_TYPE_UNSIGNED_CHAR:
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_UNSIGNED_SHORT:
+        case UDA_TYPE_INT:
+        case UDA_TYPE_UNSIGNED_INT:
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_LONG64:
+        case UDA_TYPE_FLOAT:
+        case UDA_TYPE_DOUBLE:
+        case UDA_TYPE_COMPLEX:
+        case UDA_TYPE_DCOMPLEX:
+            break;
+        default:
+            return true;
+    }
+    if (field.pointer) return true;
+    const long long elements = field.rank == 0 ? 1 : field.count;
+    const long long extent = elements * static_cast<long long>(getSizeOf(static_cast<UDA_TYPE>(field.atomictype)));
+    return extent <= static_cast<long long>(type.size) - field.offset;
+}
+
 // The rows of a fixed array of strings (rank 2 or more) are received one after the other, the whole shape long,
 // whatever the count of the field says. The shape has to lie within the structure as the receiver lays it out
 static bool fixed_strings_fit(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
@@ -1079,7 +1106,8 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
             const long long extent =
                     field.pointer ? static_cast<long long>(sizeof(void*)) : static_cast<long long>(field.size) * field.count;
             if (field.offset < 0 || field.size < 0 || field.count < 0 ||
-                extent > static_cast<long long>(str->size) - field.offset || !fixed_strings_fit(*str, field)) {
+                extent > static_cast<long long>(str->size) - field.offset || !fixed_strings_fit(*str, field) ||
+                !atomic_data_fits(*str, field)) {
                 addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999,
                              "Received structured data is not valid!");
                 return 0;

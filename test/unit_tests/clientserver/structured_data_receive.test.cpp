@@ -309,6 +309,30 @@ TEST_CASE("a definition from a sender with 4 byte pointers is adjusted to the re
     release(&received);
 }
 
+TEST_CASE("numeric fields of every type are accepted, and refused where the type name does not describe what is received", "[structured-data]")
+{
+    struct Case { const char* name; int atomic; int size; };
+    const Case cases[] = {{"char", UDA_TYPE_CHAR, 1}, {"short", UDA_TYPE_SHORT, 2}, {"int", UDA_TYPE_INT, 4},
+                          {"long long", UDA_TYPE_LONG64, 8}, {"unsigned char", UDA_TYPE_UNSIGNED_CHAR, 1},
+                          {"unsigned short", UDA_TYPE_UNSIGNED_SHORT, 2}, {"unsigned int", UDA_TYPE_UNSIGNED_INT, 4},
+                          {"float", UDA_TYPE_FLOAT, 4}, {"double", UDA_TYPE_DOUBLE, 8},
+                          {"COMPLEX", UDA_TYPE_COMPLEX, 8}, {"DCOMPLEX", UDA_TYPE_DCOMPLEX, 16}};
+    for (const Case& c : cases) {
+        for (const int rank : {0, 1}) {
+            INFO(c.name << " rank " << rank);
+            const int count = rank == 0 ? 1 : 3;
+            USERDEFINEDTYPE received;
+            REQUIRE(send_definition({{"v", c.name, c.atomic, 0, rank, count, c.size, 0, c.size > 8 ? 8 : c.size}}, c.size * count, &received));
+            release(&received);
+            // the same field under a name that is not a type the receiver knows: it describes no storage
+            if (c.size * count > 1) {
+                REQUIRE_FALSE(send_definition({{"v", "unknown_type", c.atomic, 0, rank, count, 0, 0, 1}}, 1, &received));
+                release(&received);
+            }
+        }
+    }
+}
+
 TEST_CASE("a received structure definition with a field outside the structure is refused", "[structured-data]")
 {
     struct Bad
