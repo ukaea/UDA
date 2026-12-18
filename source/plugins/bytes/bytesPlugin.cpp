@@ -206,18 +206,19 @@ static int expand_path_argument(IDAM_PLUGIN_INTERFACE* plugin_interface, const c
     return 0;
 }
 
-int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
+// Block Access to External Users: first, before the path is looked at or expanded
+static int block_external_users(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* requested_path)
 {
-    const ENVIRONMENT* environment = plugin_interface->environment;
-
-    //----------------------------------------------------------------------
-    // Block Access to External Users
-
-    if (environment->external_user) {
-        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", path.c_str());
+    if (plugin_interface->environment->external_user) {
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", requested_path);
         UDA_PLUGIN_RAISE_ERROR(plugin_interface, "This Service is Disabled");
     }
+    return 0;
+}
 
+// Tests the expanded path, before anything is opened
+int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
+{
     //----------------------------------------------------------------------
     // Test the filepath
 
@@ -252,8 +253,13 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     bool opaque = findValue(&plugin_interface->request_data->nameValueList, "opaque");
 
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
+
     char tmp_path[MAXPATH];
-    int rc = expand_path_argument(plugin_interface, path, tmp_path);
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
     if (rc != 0) {
         return rc;
     }
@@ -271,7 +277,7 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
     auto entry = file_map_.find(tmp_path);
     if (entry == file_map_.end()) {
         FILE* opened = nullptr;
-        rc = udaOpenDownloadableFile(plugin_interface, tmp_path, &opened);
+        rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
         if (rc != 0) {
             return rc;
         }
@@ -300,8 +306,13 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     const char* path = "";
     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, plugin_interface->request_data->nameValueList, path, String);
 
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
+
     char tmp_path[MAXPATH];
-    int rc = expand_path_argument(plugin_interface, path, tmp_path);
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
     if (rc != 0) {
         return rc;
     }
@@ -312,7 +323,7 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
 
     FILE* opened = nullptr;
-    rc = udaOpenDownloadableFile(plugin_interface, tmp_path, &opened);
+    rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
     if (rc != 0) {
         return rc;
     }

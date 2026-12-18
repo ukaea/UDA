@@ -182,3 +182,48 @@ TEST_CASE("udaOpenDownloadableFile checks the file it opened", "[downloadable-pa
         REQUIRE_FALSE(opens(tree("data/fifo"))); // and does not block waiting for a writer
     }
 }
+
+TEST_CASE("a refused path is reported as the client wrote it, not as expanded", "[downloadable-paths]")
+{
+    Tree tree;
+    EnvVar value{"UDA_DOWNLOADABLE_PATHS", tree("data")};
+    FILE* file = nullptr;
+    IDAM_PLUGIN_INTERFACE plugin_interface{};
+    plugin_interface.interfaceVersion = 1;
+
+    SECTION("a path outside the list")
+    {
+        const std::string requested = "$UDA_TEST_SECRET_DIR/file";
+        const std::string expanded = tree("data2/file");
+        REQUIRE(udaOpenDownloadableFileForRequest(&plugin_interface, expanded.c_str(), requested.c_str(), &file) != 0);
+        REQUIRE(file == nullptr);
+        REQUIRE(plugin_interface.error_stack.nerrors >= 1);
+        for (unsigned int i = 0; i < plugin_interface.error_stack.nerrors; ++i) {
+            const std::string message = plugin_interface.error_stack.idamerror[i].msg;
+            INFO(message);
+            CHECK(message.find(tree("data2")) == std::string::npos);
+        }
+        CHECK(std::string(plugin_interface.error_stack.idamerror[0].msg) == "Bad Path Provided " + requested);
+    }
+    SECTION("a path that does not exist")
+    {
+        const std::string expanded = tree("data/missing");
+        REQUIRE(udaOpenDownloadableFileForRequest(&plugin_interface, expanded.c_str(), "$VAR/missing", &file) != 0);
+        for (unsigned int i = 0; i < plugin_interface.error_stack.nerrors; ++i) {
+            CHECK(std::string(plugin_interface.error_stack.idamerror[i].msg).find(tree("")) == std::string::npos);
+        }
+    }
+    SECTION("a path in the list is opened by its expanded name")
+    {
+        const std::string expanded = tree("data/file");
+        REQUIRE(udaOpenDownloadableFileForRequest(&plugin_interface, expanded.c_str(), "$VAR/file", &file) == 0);
+        REQUIRE(file != nullptr);
+        std::fclose(file);
+    }
+    SECTION("the form with one path still names that path")
+    {
+        const std::string outside = tree("data2/file");
+        REQUIRE(udaOpenDownloadableFile(&plugin_interface, outside.c_str(), &file) != 0);
+        CHECK(std::string(plugin_interface.error_stack.idamerror[0].msg) == "Bad Path Provided " + outside);
+    }
+}

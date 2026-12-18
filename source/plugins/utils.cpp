@@ -83,13 +83,14 @@ std::string opened_path(int fd)
 }
 #endif
 
-int reject_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* expanded_path, const PathList& path_list)
+// What the client is told about a refused path is requested_path, as the client wrote it: never the expanded name
+int reject_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* requested_path, const PathList& path_list)
 {
     if (path_list.value.empty()) {
         UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_WARN,
                        "UDA_DOWNLOADABLE_PATHS (or legacy UDA_ALLOWED_PATHS) not set or empty, rejecting all paths\n");
     }
-    std::string error_msg("Bad Path Provided " + std::string(expanded_path));
+    std::string error_msg("Bad Path Provided " + std::string(requested_path));
     UDA_PLUGIN_RAISE_ERROR(plugin_interface, error_msg.c_str());
 }
 
@@ -103,7 +104,7 @@ bool path_in_list(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& ca
 // Resolves expanded_path (symlinks and "..") into full_path and checks it against the downloadable list.
 // This checks the name only; see udaOpenDownloadableFile for why that is weaker than checking an opened file.
 int resolve_downloadable_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* expanded_path,
-                              const PathList& path_list, std::string& full_path)
+                              const char* requested_path, const PathList& path_list, std::string& full_path)
 {
     try {
         full_path = filesystem::canonical(expanded_path).string();
@@ -113,7 +114,7 @@ int resolve_downloadable_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const cha
         UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Provided File Path Not Found!");
     }
     if (!path_in_list(plugin_interface, full_path, path_list)) {
-        return reject_path(plugin_interface, expanded_path, path_list);
+        return reject_path(plugin_interface, requested_path, path_list);
     }
     return 0;
 }
@@ -165,14 +166,20 @@ int udaCheckAllowedPath(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* exp
         UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Provided File Path Not Found!");
     }
     std::string full_path;
-    return resolve_downloadable_path(plugin_interface, expanded_path, downloadable_paths(plugin_interface),
-                                     full_path);
+    return resolve_downloadable_path(plugin_interface, expanded_path, expanded_path,
+                                     downloadable_paths(plugin_interface), full_path);
 }
 
 int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* expanded_path, FILE** file)
 {
+    return udaOpenDownloadableFileForRequest(plugin_interface, expanded_path, expanded_path, file);
+}
+
+int udaOpenDownloadableFileForRequest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* expanded_path,
+                                      const char* requested_path, FILE** file)
+{
     *file = nullptr;
-    if (expanded_path == nullptr) {
+    if (expanded_path == nullptr || requested_path == nullptr) {
         UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Provided File Path Not Found!");
     }
     const PathList path_list = downloadable_paths(plugin_interface);
@@ -180,7 +187,7 @@ int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface, const char*
     // Check the resolved name first, so the server never opens anything outside the list or anything but a
     // regular file: opening a device can have side effects (e.g. a tape rewind) even if it is rejected afterwards.
     std::string full_path;
-    const int rc = resolve_downloadable_path(plugin_interface, expanded_path, path_list, full_path);
+    const int rc = resolve_downloadable_path(plugin_interface, expanded_path, requested_path, path_list, full_path);
     if (rc != 0) {
         return rc;
     }
@@ -223,7 +230,7 @@ int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface, const char*
                            expanded_path);
         }
         close(fd);
-        return reject_path(plugin_interface, expanded_path, path_list);
+        return reject_path(plugin_interface, requested_path, path_list);
     }
 #  endif
 
