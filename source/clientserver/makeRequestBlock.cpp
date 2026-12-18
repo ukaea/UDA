@@ -1,6 +1,7 @@
 #include "makeRequestBlock.h"
 
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -1234,6 +1235,12 @@ int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string
     std::vector<std::string> tokens;
     boost::split(tokens, element, boost::is_any_of(":"), boost::token_compress_off);
 
+    // The arrays of the subset hold one entry per dimension: refuse a component that has no entry before writing any
+    if (subset.nbound < 0 || subset.nbound >= UDA_MAX_DATA_RANK) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "Too many elements in subset operation");
+        return 999;
+    }
+
     int index = subset.nbound;
     strcpy(subset.operation[index], ":");
     subset.dimid[index] = index;
@@ -1248,6 +1255,9 @@ int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string
             case 1:
                 // TODO: handle non-slice operations? i.e. [>=4], etc.
                 subset.lbindex[index] = parse_integer(tokens[0]);
+                if (subset.lbindex[index].value == LONG_MAX) {
+                    throw std::out_of_range("index has no successor");
+                }
                 subset.ubindex[index] = { .init = true, .value = (subset.lbindex[index].value + 1) };
                 subset.stride[index] = { .init = false, .value = 0 };
                 break;
