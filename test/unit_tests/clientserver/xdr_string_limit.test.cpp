@@ -16,11 +16,30 @@
 #include <arpa/inet.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <memory>
 #include <string>
 #include <vector>
+
+// The largest single request made through operator new while a test watches (see the test of a very large count).
+// It sees C++ allocation only, which is the form a regression to a scratch buffer sized from the count would take
+namespace {
+std::atomic<size_t> largest_new{0};
+}
+
+void* operator new(size_t size)
+{
+    size_t seen = largest_new.load();
+    while (size > seen && !largest_new.compare_exchange_weak(seen, size)) {}
+    if (void* memory = std::malloc(size ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -245,10 +264,10 @@ TEST_CASE("a string in a fixed array of a structure is stored within the array",
     }
 }
 
-TEST_CASE("a short string received against a definition with a very large count is stored whole", "[xdr-string]")
+TEST_CASE("a short string received against a definition with a very large count costs nothing like that count", "[xdr-string]")
 {
-    // The definition of the receiving structure comes from the sender. The storage taken follows the string on the wire,
-    // not the count (1 GiB here), and the string is stored whole
+    // The definition of the receiving structure comes from the sender. The storage taken follows the string on the wire:
+    // a count of 1 GiB would not be a thing to allocate here (nor to zero), and the string is stored whole
     EACH_CODEC();
     const int size = 16;
     StringStruct sender(size, 1), receiver(1 << 30, 1);
@@ -258,7 +277,9 @@ TEST_CASE("a short string received against a definition with a very large count 
     REQUIRE(send_structure(wire, sender, from.data()));
 
     std::vector<char> to(size + 8, 'x');    // the definition says 1 GiB, the buffer is not
+    largest_new = 0;
     CHECK(receive_structure(wire, receiver, to));
+    CHECK(largest_new.load() < (1u << 20));
     CHECK(std::string(to.data()) == "hello");
     CHECK(std::string(to.begin() + 6, to.end()) == std::string(size + 2, 'x'));
 }
