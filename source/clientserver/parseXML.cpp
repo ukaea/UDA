@@ -39,7 +39,7 @@ static void parse_documentation(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 static void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 static void parse_time_offset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 static void parse_error_model(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
-static void parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
+static int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions);
 
 // Simple Tags with Delimited List of Floating Point Values
 // Assume No Attributes
@@ -445,7 +445,8 @@ void parse_time_offset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 }
 
 
-void parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
+// Returns 0, or the error of a subset operation that cannot be parsed (the subsets read so far are kept, to be freed)
+int parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
 {
 
     xmlChar* att;    // General Input of tag attribute values
@@ -506,8 +507,10 @@ void parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
             parse_fixed_length_array(cur, "bound", (void*)str[n - 1].bound, UDA_TYPE_DOUBLE, &n0);
             parse_fixed_length_array(cur, "dimid", (void*)str[n - 1].dimid, UDA_TYPE_INT, &n1);
 
-            if (parseOperation(&str[n - 1]) != 0) {
-                return;
+            if (int rc = parseOperation(&str[n - 1])) {
+                comp->nsubsets = n;
+                comp->subsets = str;
+                return rc;
             }
 
             for (int i = 0; i < str[n - 1].nbound; i++) {
@@ -523,6 +526,8 @@ void parseCompositeSubset(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
     }
     comp->nsubsets = n;        // Number of Subsets
     comp->subsets = str;    // Array of Subset Actions
+
+    return 0;
 }
 
 
@@ -604,7 +609,7 @@ void parseDimComposite(xmlDocPtr doc, xmlNodePtr cur, COMPOSITE* comp)
     comp->dimensions = str;    // Array of Composite Signal Actions on Dimensions
 }
 
-void parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
+int parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
 
     xmlChar* att;    // General Input of tag attribute values
@@ -699,7 +704,11 @@ void parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             // Child Tags
 
             parseDimComposite(doc, cur, &str[n - 1].composite);
-            parseCompositeSubset(doc, cur, &str[n - 1].composite);
+            if (int rc = parseCompositeSubset(doc, cur, &str[n - 1].composite)) {
+                actions->nactions = n;
+                actions->action = str;
+                return rc;
+            }
 
             // Consolidate Composite Signal name with Subset Signal Name (the Composite record has precedence)
 
@@ -713,6 +722,7 @@ void parseComposite(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
+    return 0;
 }
 
 void parseDimErrorModel(xmlDocPtr doc, xmlNodePtr cur, ERRORMODEL* mod)
@@ -1077,7 +1087,7 @@ void parse_calibration(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 }
 
 
-void parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
+int parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 {
     xmlChar* att;    // General Input of tag attribute values
 
@@ -1149,8 +1159,10 @@ void parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
             parse_fixed_length_array(cur, "bound", (void*)sub->bound, UDA_TYPE_DOUBLE, &n0);
             parse_fixed_length_array(cur, "dimid", (void*)sub->dimid, UDA_TYPE_INT, &n1);
 
-            if (parseOperation(sub) != 0) {
-                return;
+            if (int rc = parseOperation(sub)) {
+                actions->nactions = n;
+                actions->action = str;
+                return rc;
             }
 
             for (int i = 0; i < sub->nbound; i++) {
@@ -1167,6 +1179,8 @@ void parse_subset(xmlDocPtr doc, xmlNodePtr cur, ACTIONS* actions)
 
     actions->nactions = n;    // Number of Tags Found
     actions->action = str;    // Array of Actions bounded by a Ranges
+
+    return 0;
 }
 
 int parseDoc(char* docname, ACTIONS* actions)
@@ -1208,13 +1222,23 @@ int parseDoc(char* docname, ACTIONS* actions)
 
         if ((!xmlStrcmp(cur->name, (const xmlChar*)"signal"))) {
 
-            parseComposite(doc, cur, actions);        // Composite can have SUBSET as a child
+            int rc_subset = parseComposite(doc, cur, actions);        // Composite can have SUBSET as a child
+            if (rc_subset != 0) {
+                xmlFreeDoc(doc);
+                xmlCleanupParser();
+                return rc_subset;
+            }
             parse_documentation(doc, cur, actions);
             parse_calibration(doc, cur, actions);
             parse_time_offset(doc, cur, actions);
             parse_error_model(doc, cur, actions);
 
-            parse_subset(doc, cur, actions);        // Single Subset
+            rc_subset = parse_subset(doc, cur, actions);        // Single Subset
+            if (rc_subset != 0) {
+                xmlFreeDoc(doc);
+                xmlCleanupParser();
+                return rc_subset;
+            }
         }
         cur = cur->next;
     }

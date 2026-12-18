@@ -148,6 +148,8 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 
 **Limits and robustness.**
 - A subset's bounds and stride are checked before it is applied (see the subset entries above).
+- An operation of the server-side `SUBSET` function, or of an XML subset action, that is not a supported form or is
+  not a whole number that fits is refused with an error reply, and the connection goes on serving requests.
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the

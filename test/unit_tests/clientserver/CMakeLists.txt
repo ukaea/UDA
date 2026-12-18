@@ -82,3 +82,9 @@ add_executable( test_xdr_string_limit xdr_string_limit.test.cpp )
 target_include_directories( test_xdr_string_limit PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_xdr_string_limit PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestXdrStringLimit COMMAND test_xdr_string_limit )
+
+# The operations of a server-side subset are converted without throwing: an unsupported or out of range one is an error
+add_executable( test_parse_operation parse_operation.test.cpp )
+target_include_directories( test_parse_operation PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_parse_operation PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestParseOperation COMMAND test_parse_operation )
