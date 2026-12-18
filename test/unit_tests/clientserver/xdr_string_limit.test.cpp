@@ -285,6 +285,6 @@ TEST_CASE("a negative length for an allocated string is refused", "[xdr-string]"
         freeMallocLogList(&received);
         xdr_setpos(&wire.xdrs, 0);
     }
-    free(in.s);
+    freeMallocLogList(&mallocs);    // frees in.s, which it holds
     free(type.compoundfield);
 }
