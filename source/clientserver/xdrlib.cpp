@@ -88,6 +88,13 @@ int wrap_string(XDR* xdrs, char* sp) { return xdr_string(xdrs, &sp, MAX_STRING_L
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen) { return xdr_string(xdrs, (char**)&sp, (unsigned int)maxlen); }
 
+// For a string stored in a fixed array of `size` bytes. xdr_string accepts up to its maximum length and then writes a
+// terminator after it, so decoding into the array must allow one character fewer than its size.
+int WrapXDRFixedString(XDR* xdrs, const char* field, int size)
+{
+    return WrapXDRString(xdrs, field, xdrs->x_op == XDR_DECODE && size > 0 ? size - 1 : size);
+}
+
 //-----------------------------------------------------------------------
 // Meta Data
 
@@ -236,7 +243,7 @@ bool_t xdr_securityBlock2(XDR* xdrs, SECURITY_BLOCK* str)
 bool_t xdr_client(XDR* xdrs, CLIENT_BLOCK* str, int protocolVersion)
 {
     int rc = xdr_int(xdrs, &str->version) && xdr_int(xdrs, &str->pid) && xdr_int(xdrs, &str->timeout) &&
-             WrapXDRString(xdrs, (char*)str->uid, STRING_LENGTH);
+             WrapXDRFixedString(xdrs, (char*)str->uid, STRING_LENGTH);
 
     if (str->version < protocolVersion) {
         protocolVersion = str->version;
@@ -276,11 +283,11 @@ bool_t xdr_client(XDR* xdrs, CLIENT_BLOCK* str, int protocolVersion)
     }
 
     if (protocolVersion >= 7) {
-        rc = rc && WrapXDRString(xdrs, (char*)str->OSName, STRING_LENGTH) &&
-             WrapXDRString(xdrs, (char*)str->DOI, STRING_LENGTH);
+        rc = rc && WrapXDRFixedString(xdrs, (char*)str->OSName, STRING_LENGTH) &&
+             WrapXDRFixedString(xdrs, (char*)str->DOI, STRING_LENGTH);
 
 #ifdef SECURITYENABLED
-        rc = rc && WrapXDRString(xdrs, (char*)str->uid2, STRING_LENGTH);
+        rc = rc && WrapXDRFixedString(xdrs, (char*)str->uid2, STRING_LENGTH);
 #endif
     }
 
@@ -346,7 +353,7 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
         return 0;
     }
 
-    rc = rc && WrapXDRString(xdrs, (char*)str->msg, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->msg, STRING_LENGTH);
 
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 rc[4] = %d, strlen = %zd\n", rc, strlen(str->msg));
     UDA_LOG(UDA_LOG_DEBUG, "str->msg = %p\n", str->msg);
@@ -355,8 +362,8 @@ bool_t xdr_server1(XDR* xdrs, SERVER_BLOCK* str, int protocolVersion, int* serve
     UDA_LOG(UDA_LOG_DEBUG, "Server #1 protocolVersion %d [rc = %d]\n", protocolVersion, rc);
 
     if ((xdrs->x_op == XDR_DECODE && protocolVersion >= 7) || (xdrs->x_op == XDR_ENCODE && protocolVersion >= 7)) {
-        rc = rc && WrapXDRString(xdrs, (char*)str->OSName, STRING_LENGTH) &&
-             WrapXDRString(xdrs, (char*)str->DOI, STRING_LENGTH);
+        rc = rc && WrapXDRFixedString(xdrs, (char*)str->OSName, STRING_LENGTH) &&
+             WrapXDRFixedString(xdrs, (char*)str->DOI, STRING_LENGTH);
 #ifdef SECURITYENABLED
         // rc = rc && xdr_securityBlock(xdrs, &str->securityBlock);
 #endif
@@ -377,8 +384,8 @@ bool_t xdr_server2(XDR* xdrs, SERVER_BLOCK* str)
     for (unsigned int i = 0; i < str->idamerrorstack.nerrors; i++) {
         rc = rc && xdr_int(xdrs, &str->idamerrorstack.idamerror[i].type) &&
              xdr_int(xdrs, &str->idamerrorstack.idamerror[i].code) &&
-             WrapXDRString(xdrs, (char*)str->idamerrorstack.idamerror[i].location, STRING_LENGTH) &&
-             WrapXDRString(xdrs, (char*)str->idamerrorstack.idamerror[i].msg, STRING_LENGTH);
+             WrapXDRFixedString(xdrs, (char*)str->idamerrorstack.idamerror[i].location, STRING_LENGTH) &&
+             WrapXDRFixedString(xdrs, (char*)str->idamerrorstack.idamerror[i].msg, STRING_LENGTH);
 
         UDA_LOG(UDA_LOG_DEBUG, "xdr_server2 [%d] %s\n", i, str->idamerrorstack.idamerror[i].msg);
     }
@@ -391,7 +398,7 @@ bool_t xdr_server2(XDR* xdrs, SERVER_BLOCK* str)
 bool_t xdr_server(XDR* xdrs, SERVER_BLOCK* str)
 {
     return xdr_int(xdrs, &str->version) && xdr_int(xdrs, &str->error) &&
-           WrapXDRString(xdrs, (char*)str->msg, STRING_LENGTH);
+           WrapXDRFixedString(xdrs, (char*)str->msg, STRING_LENGTH);
 }
 
 //-----------------------------------------------------------------------
@@ -404,19 +411,19 @@ bool_t xdr_request_data(XDR* xdrs, REQUEST_DATA* str, int protocolVersion)
     str->request = static_cast<REQUEST>(request);
     rc = rc && xdr_int(xdrs, &str->exp_number);
     rc = rc && xdr_int(xdrs, &str->pass);
-    rc = rc && WrapXDRString(xdrs, (char*)str->tpass, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->archive, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->device_name, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->server, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->path, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->file, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->format, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->tpass, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->archive, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->device_name, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->server, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->path, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->file, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->format, STRING_LENGTH);
 
-    rc = rc && WrapXDRString(xdrs, (char*)str->signal, MAXMETA);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->signal, MAXMETA);
 
     if ((xdrs->x_op == XDR_DECODE && protocolVersion >= 6) || (xdrs->x_op == XDR_ENCODE && protocolVersion >= 6)) {
-        rc = rc && WrapXDRString(xdrs, (char*)str->source, STRING_LENGTH) &&
-             WrapXDRString(xdrs, (char*)str->api_delim, MAXNAME);
+        rc = rc && WrapXDRFixedString(xdrs, (char*)str->source, STRING_LENGTH) &&
+             WrapXDRFixedString(xdrs, (char*)str->api_delim, MAXNAME);
     }
 
     if (protocolVersion >= 7) {
@@ -692,10 +699,10 @@ bool_t xdr_data_block1(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)
     rc = rc && xdr_int(xdrs, &str->errcode);
     rc = rc && xdr_int(xdrs, &str->source_status);
     rc = rc && xdr_int(xdrs, &str->signal_status);
-    rc = rc && WrapXDRString(xdrs, (char*)str->data_units, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->data_label, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->data_desc, STRING_LENGTH);
-    rc = rc && WrapXDRString(xdrs, (char*)str->error_msg, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->data_units, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->data_label, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->data_desc, STRING_LENGTH);
+    rc = rc && WrapXDRFixedString(xdrs, (char*)str->error_msg, STRING_LENGTH);
 
     // output (ENCODE) means written by the server
     // input (DECODE) means read by the client
@@ -874,8 +881,8 @@ bool_t xdr_data_dim1(XDR* xdrs, DATA_BLOCK* str)
              xdr_int(xdrs, &str->dims[i].compressed) && xdr_double(xdrs, &str->dims[i].dim0) &&
              xdr_double(xdrs, &str->dims[i].diff) && xdr_int(xdrs, &str->dims[i].method) &&
              xdr_u_int(xdrs, &str->dims[i].udoms) &&
-             WrapXDRString(xdrs, (char*)str->dims[i].dim_units, STRING_LENGTH) &&
-             WrapXDRString(xdrs, (char*)str->dims[i].dim_label, STRING_LENGTH);
+             WrapXDRFixedString(xdrs, (char*)str->dims[i].dim_units, STRING_LENGTH) &&
+             WrapXDRFixedString(xdrs, (char*)str->dims[i].dim_label, STRING_LENGTH);
     }
 
     return rc;
@@ -1502,11 +1509,11 @@ bool_t xdr_data_dim4(XDR* xdrs, DATA_BLOCK* str)
 bool_t xdr_data_system(XDR* xdrs, DATA_SYSTEM* str)
 {
     return xdr_int(xdrs, &str->system_id) && xdr_int(xdrs, &str->version) && xdr_int(xdrs, &str->meta_id) &&
-           xdr_char(xdrs, &str->type) && WrapXDRString(xdrs, (char*)str->device_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->system_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->system_desc, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->creation, DATE_LENGTH) && WrapXDRString(xdrs, (char*)str->xml, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
+           xdr_char(xdrs, &str->type) && WrapXDRFixedString(xdrs, (char*)str->device_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->system_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->system_desc, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->creation, DATE_LENGTH) && WrapXDRFixedString(xdrs, (char*)str->xml, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
 }
 
 //-----------------------------------------------------------------------
@@ -1515,10 +1522,10 @@ bool_t xdr_data_system(XDR* xdrs, DATA_SYSTEM* str)
 bool_t xdr_system_config(XDR* xdrs, SYSTEM_CONFIG* str)
 {
     return xdr_int(xdrs, &str->config_id) && xdr_int(xdrs, &str->system_id) && xdr_int(xdrs, &str->meta_id) &&
-           WrapXDRString(xdrs, (char*)str->config_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->config_desc, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->creation, DATE_LENGTH) && WrapXDRString(xdrs, (char*)str->xml, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
+           WrapXDRFixedString(xdrs, (char*)str->config_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->config_desc, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->creation, DATE_LENGTH) && WrapXDRFixedString(xdrs, (char*)str->xml, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
 }
 
 //-----------------------------------------------------------------------
@@ -1531,21 +1538,21 @@ bool_t xdr_data_source(XDR* xdrs, DATA_SOURCE* str)
            xdr_int(xdrs, &str->exp_number) && xdr_int(xdrs, &str->pass) && xdr_int(xdrs, &str->status) &&
            xdr_int(xdrs, &str->status_reason_code) && xdr_int(xdrs, &str->status_impact_code) &&
            xdr_char(xdrs, &str->access) && xdr_char(xdrs, &str->reprocess) && xdr_char(xdrs, &str->type) &&
-           WrapXDRString(xdrs, (char*)str->source_alias, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->pass_date, DATE_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->archive, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->device_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->format, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->path, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->filename, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->server, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->userid, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->reason_desc, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->status_desc, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->run_desc, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->creation, DATE_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRString(xdrs, (char*)str->xml, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
+           WrapXDRFixedString(xdrs, (char*)str->source_alias, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->pass_date, DATE_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->archive, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->device_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->format, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->path, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->filename, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->server, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->userid, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->reason_desc, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->status_desc, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->run_desc, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->creation, DATE_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRFixedString(xdrs, (char*)str->xml, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
 }
 
 //-----------------------------------------------------------------------
@@ -1557,10 +1564,10 @@ bool_t xdr_signal(XDR* xdrs, SIGNAL* str)
            xdr_int(xdrs, &str->status_desc_id) && xdr_int(xdrs, &str->status) &&
            xdr_int(xdrs, &str->status_reason_code) && xdr_int(xdrs, &str->status_impact_code) &&
            xdr_char(xdrs, &str->access) && xdr_char(xdrs, &str->reprocess) &&
-           WrapXDRString(xdrs, (char*)str->status_desc, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->creation, DATE_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRString(xdrs, (char*)str->xml, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
+           WrapXDRFixedString(xdrs, (char*)str->status_desc, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->creation, DATE_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRFixedString(xdrs, (char*)str->xml, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
 }
 
 //-----------------------------------------------------------------------
@@ -1570,14 +1577,14 @@ bool_t xdr_signal_desc(XDR* xdrs, SIGNAL_DESC* str)
 {
     return xdr_int(xdrs, &str->signal_desc_id) && xdr_int(xdrs, &str->meta_id) && xdr_int(xdrs, &str->rank) &&
            xdr_int(xdrs, &str->range_start) && xdr_int(xdrs, &str->range_stop) && xdr_char(xdrs, &str->type) &&
-           WrapXDRString(xdrs, (char*)str->source_alias, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->signal_alias, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->signal_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->generic_name, STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->description, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->signal_class, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->signal_owner, MAX_STRING_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->creation, DATE_LENGTH) &&
-           WrapXDRString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRString(xdrs, (char*)str->xml, MAXMETA) &&
-           WrapXDRString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
+           WrapXDRFixedString(xdrs, (char*)str->source_alias, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->signal_alias, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->signal_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->generic_name, STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->description, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->signal_class, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->signal_owner, MAX_STRING_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->creation, DATE_LENGTH) &&
+           WrapXDRFixedString(xdrs, (char*)str->modified, DATE_LENGTH) && WrapXDRFixedString(xdrs, (char*)str->xml, MAXMETA) &&
+           WrapXDRFixedString(xdrs, (char*)str->xml_creation, DATE_LENGTH);
 }

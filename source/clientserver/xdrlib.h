@@ -31,6 +31,7 @@ void legacyCapnpFallback(DATA_BLOCK_LIST* data_block_list, int protocolVersion);
 int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);
+int WrapXDRFixedString(XDR* xdrs, const char* field, int size);
 
 // Largest bearer token the authentication block carries, in bytes. Enforced on encode
 // and decode; the client checks it up front so an oversized token gets a clear error.

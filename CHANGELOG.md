@@ -158,6 +158,9 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   path as written (2.9.3 dropped the `$`), so the file is not found. A variable now expands anywhere in the
   path, and every variable in it expands (2.9.3 expanded the first, and kept the variable's name in the path
   when its value was relative).
+- A string field of a request or reply (a path, a signal name, an error message) that arrives with exactly as
+  many characters as the array it is stored in (1024 for most) is now refused by the receiver, which used to
+  accept it. A UDA client or server never sends one: a field holds at most 1023 characters and the terminator.
 - A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
   (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
   path. An external user is refused before the path is looked at.
