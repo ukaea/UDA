@@ -184,6 +184,33 @@ TEST_CASE("the storage for received atomic data holds what is written, whatever 
     freeMallocLogList(&mallocs);
 }
 
+TEST_CASE("the storage for received atomic data of every type holds one element of its type, whatever size the sender gives", "[structured-data]")
+{
+    struct Case { const char* type; size_t element; };
+    const Case cases[] = {{"char", 1}, {"short", sizeof(short)}, {"int", sizeof(int)}, {"long long", sizeof(long long)},
+                          {"unsigned char", 1}, {"unsigned short", sizeof(short)}, {"unsigned int", sizeof(int)},
+#ifndef __APPLE__    // not a type name there
+                          {"unsigned long long", sizeof(long long)},
+#endif
+                          {"float", sizeof(float)}, {"double", sizeof(double)},
+                          {"COMPLEX", 2 * sizeof(float)}, {"DCOMPLEX", 2 * sizeof(double)}};
+    for (const Case& c : cases) {
+        for (const int stated : {0, 1}) {
+            INFO(c.type << " stated " << stated);
+            Wire wire;
+            wire.rewind_for_decode();
+            LOGMALLOCLIST mallocs;
+            initLogMallocList(&mallocs);
+            char* data = nullptr;
+            // the wire is empty, so the decode itself fails; the storage is what is checked
+            xdrAtomicData(&mallocs, &wire.xdrs, c.type, 10, stated, &data);
+            REQUIRE(data != nullptr);
+            CHECK(usable_size(data) >= 10 * c.element);
+            freeMallocLogList(&mallocs);
+        }
+    }
+}
+
 //--------------------------------------------------------------------------------------------------------------------
 // Definitions of structure types: the receiver lays data out by them, so each field has to lie within the structure
 

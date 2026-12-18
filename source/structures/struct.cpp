@@ -746,39 +746,7 @@ int xdrAtomicData(LOGMALLOCLIST* logmalloclist, XDR* xdrs, const char* type, int
     char* d;
     if (xdrs->x_op == XDR_DECODE) {
         // The storage must hold what the decode below writes, whatever size the sender gave for an element
-        size_t written = 0;
-        switch (type_id) {
-            case UDA_TYPE_DCOMPLEX:
-                written = 2 * sizeof(double);
-                break;
-            case UDA_TYPE_COMPLEX:
-                written = 2 * sizeof(float);
-                break;
-            case UDA_TYPE_DOUBLE:
-                written = sizeof(double);
-                break;
-            case UDA_TYPE_FLOAT:
-                written = sizeof(float);
-                break;
-            case UDA_TYPE_LONG64:
-            case UDA_TYPE_UNSIGNED_LONG64:
-                written = sizeof(long long);
-                break;
-            case UDA_TYPE_INT:
-            case UDA_TYPE_UNSIGNED_INT:
-                written = sizeof(int);
-                break;
-            case UDA_TYPE_SHORT:
-            case UDA_TYPE_UNSIGNED_SHORT:
-                written = sizeof(short);
-                break;
-            case UDA_TYPE_CHAR:
-            case UDA_TYPE_UNSIGNED_CHAR:
-                written = sizeof(char);
-                break;
-            default:
-                break;
-        }
+        const size_t written = getSizeOf(static_cast<UDA_TYPE>(type_id));
         size_t stated = 0, needed = 0;
         if (count < 0 || size < 0 || !received_bytes(count, static_cast<size_t>(size), 0, &stated) ||
             !received_bytes(count, written, 0, &needed)) {
