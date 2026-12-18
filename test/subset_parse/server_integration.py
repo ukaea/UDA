@@ -72,6 +72,13 @@ def client(library, port, data_file, with_test_plugin="0"):
             assert doubles(uda.getIdamDataErrLo(handle), 3) == [202.0, 204.0, 206.0], signal
             normal_request()
 
+        # request text that does not fit the subset: more components than dimensions, text longer than its field
+        for subset in ("[" + ",".join(str(i) for i in range(9)) + "]", "[" + " " * 1500 + "5]", "[" + ",".join(["1"] * 200) + "]"):
+            assert get("TESTPLUGIN::array1dtest()" + subset) < 0, f"accepted subset of {len(subset)} characters"
+            normal_request()
+        handle = get("TESTPLUGIN::array1dtest()[" + ",".join(["0:1"] * 8) + "]")   # the most components: refused later, by rank
+        normal_request()
+
         # No request syntax selects elements by value yet (the executor has the branch): each form is an error reply
         for operation in (">=3", "<5", "!=3", ">3.5", "<=2", "~=4"):
             for signal in (f"TESTPLUGIN::asymerrtest()[{operation}]",
@@ -85,6 +92,12 @@ def client(library, port, data_file, with_test_plugin="0"):
         handle = get(subset_function % (data_file, operation))
         assert handle < 0, f"subset function accepted [{operation}]"
         assert errors(), f"no error stack for [{operation}]"
+        normal_request()
+
+    # more operations than a subset has dimensions, in a list
+    for operation in (",".join(["0:1"] * 9), ",".join(["0:1"] * 40)):
+        assert get(xml % (data_file, operation)) < 0, "XML subset with too many operations was accepted"
+        assert errors()
         normal_request()
 
     for operation in (">=1", "&lt;=0.5", "abc", "99999999999999999999"):
