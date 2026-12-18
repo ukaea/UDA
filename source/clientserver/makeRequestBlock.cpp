@@ -1468,23 +1468,23 @@ void parse_name_value(const UDA_DIAGNOSTICS* diag, const char* pair, NAMEVALUE* 
     // Regardless of whether or not the Value is not enclosed in quotes, strip out a possible closing parenthesis character (seen in placeholder value substitution)
     // This would not be a valid value unless at the end of a string enclosed in quotes!
     lstr = (int)strlen(nameValue->value);
-    if (nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
+    if (lstr > 0 && nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
         nameValue->value[lstr - 1] = '\0';
     }
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
 
     if (strip) {            // remove enclosing single or double quotes
         lstr = (int)strlen(nameValue->name);
-        if ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
-            (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
+                         (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"'))) {
             nameValue->name[0] = ' ';
             nameValue->name[lstr - 1] = ' ';
             LeftTrimString(nameValue->name);
             TrimString(nameValue->name);
         }
         lstr = (int)strlen(nameValue->value);
-        if ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
-            (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
+                         (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"'))) {
             nameValue->value[0] = ' ';
             nameValue->value[lstr - 1] = ' ';
             LeftTrimString(nameValue->value);
@@ -1540,20 +1540,20 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
                 if (lstr == 0) {            // delimiter name value pair coincident with start of list
                     delimiter = proposal;        // new delimiter
                     p3 = strchr(&p[9], delimiter);    // change delimiter to avert incorrect parse
-                    *p3 = '#';
+                    if (p3 != nullptr) *p3 = '#';
                 } else {
                     strncpy(buffer, copy, lstr);    // check 'delimiter' is not part of another name value pair
                     buffer[lstr] = '\0';
                     TrimString(buffer);
                     lstr = (int)strlen(buffer);
-                    if (buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
+                    if (lstr > 0 && buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
                         delimiter = proposal;            // new delimiter accepted
                         p3 = strchr(&p[9], delimiter);        // change delimiter temporarily to avert incorrect parse
-                        *p3 = '#';
+                        if (p3 != nullptr) *p3 = '#';
                     } else {
                         TrimString(buffer);            // Check for non alpha-numeric character
                         lstr = (int)strlen(buffer);
-                        if (!isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
+                        if (lstr > 0 && !isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
                             free(buffer);
                             free(copy);
                             return -1;                // Flag an Error
@@ -1622,10 +1622,11 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
 
     for (int i = 0; i < nameValueList->pairCount; i++) {
         if (STR_IEQUALS(nameValueList->nameValue[i].name, "delimiter")) {        // replace with correct delimiter value
+            // a declaration that was not accepted as the delimiter has no '#' to replace
             p = strchr(nameValueList->nameValue[i].value, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             p = strrchr(nameValueList->nameValue[i].pair, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             break;
         }
     }

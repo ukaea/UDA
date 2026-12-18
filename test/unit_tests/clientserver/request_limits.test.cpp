@@ -194,3 +194,50 @@ TEST_CASE("a source that does not fit once a registered device name is replaced 
         CHECK(std::strlen(builder.request->source) < STRING_LENGTH);
     }
 }
+
+namespace {
+
+struct Pairs {
+    int count;
+    std::vector<std::pair<std::string, std::string>> items;
+    explicit Pairs(const std::string& text, unsigned short strip = 1)
+    {
+        UDA_DIAGNOSTICS diag = {};
+        NAMEVALUELIST list = {};
+        // exact-size heap copy, so that a read before or after the text is seen by a sanitizer
+        std::unique_ptr<char[]> exact(new char[text.size() + 1]);
+        std::memcpy(exact.get(), text.c_str(), text.size() + 1);
+        count = udaNameValuePairs(&diag, exact.get(), &list, strip);
+        for (int i = 0; i < list.pairCount; ++i) {
+            items.emplace_back(list.nameValue[i].name ? list.nameValue[i].name : "",
+                               list.nameValue[i].value ? list.nameValue[i].value : "");
+        }
+        freeNameValueList(&list);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a name-value pair with an empty or one-character name or value is read without touching the bytes around it",
+          "[request-limits]")
+{
+    using Items = std::vector<std::pair<std::string, std::string>>;
+    CHECK(Pairs("a=,b=2").items == Items{{"a", ""}, {"b", "2"}});
+    CHECK(Pairs("a= ,b=2").items == Items{{"a", ""}, {"b", "2"}});
+    CHECK(Pairs("a=1,=2").items == Items{{"a", "1"}, {"", "2"}});
+    CHECK(Pairs("a=1,  =2").items == Items{{"a", "1"}, {"", "2"}});
+    CHECK(Pairs("a='',b=\"\"").items == Items{{"a", ""}, {"b", ""}});
+    CHECK(Pairs("a=x,b=y").items == Items{{"a", "x"}, {"b", "y"}});
+    CHECK(Pairs("a=),b=2").items == Items{{"a", ""}, {"b", "2"}});
+    CHECK(Pairs("a=1,b=(2)").items == Items{{"a", "1"}, {"b", "(2)"}});
+    CHECK(Pairs("a=1,/flag").items == Items{{"a", "1"}, {"flag", "true"}});
+    CHECK(Pairs("a=1,/").items == Items{{"a", "1"}, {"", "true"}});
+    CHECK(Pairs("a=1,,b=2").items.size() == 3);
+}
+
+TEST_CASE("a delimiter declaration preceded only by blanks does not read before the text", "[request-limits]")
+{
+    Pairs pairs(" delimiter=';' a=1;b=2");
+    CHECK(pairs.count != 0);
+    CHECK(Pairs("delimiter=3,a=1").items.size() == 2);     // a pair named delimiter that declares nothing
+}
