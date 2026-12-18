@@ -16,7 +16,7 @@ Every authentication-related environment variable with its default, and where it
 | --- | --- | --- |
 | `UDA_SERVER_TLS_MODE` | `off` | `off`, `server` or `mutual`, case-insensitive; any other value, including an empty one, is an error (710). [TLS setup]({{ '/authentication-tls' | relative_url }}#tls-mode-selection) |
 | `UDA_CLIENT_TLS_MODE` | `off` | Same values and the same rule. An `SSL://` host or an SSL-marked host entry means `mutual` when this is unset |
-| `UDA_SERVER_SSL_AUTHENTICATE` | unset | Legacy: `1` means `mutual`. Ignored when `UDA_SERVER_TLS_MODE` is set |
+| `UDA_SERVER_SSL_AUTHENTICATE` | unset | Legacy, read only when `UDA_SERVER_TLS_MODE` is not set. `1`, `true`, `yes`, `on` (any case) mean `mutual`; `0`, `false`, `no`, `off` or unset or empty mean off; any other value is an error (710) and the server refuses every connection |
 | `UDA_CLIENT_SSL_AUTHENTICATE` | unset | Legacy: `1` means `mutual`. Ignored when `UDA_CLIENT_TLS_MODE` is set |
 | `UDA_SERVER_TLS_CERT`, `UDA_SERVER_TLS_KEY` | unset | Required for `server` and `mutual`. Legacy `UDA_SERVER_SSL_CERT`, `UDA_SERVER_SSL_KEY` |
 | `UDA_SERVER_TLS_CA_CERT` | unset | Required for `mutual`. Legacy `UDA_SERVER_CA_SSL_CERT` |
