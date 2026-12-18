@@ -742,7 +742,9 @@ TEST_CASE("a structure held within a structure that was defined after it is refu
         void* holder = data.data();
         codec(&wire.xdrs, &mallocs, &structs, &sent, findUserDefinedType(&sent, "TOP", 0), &holder, 0, 0, nullptr, 0, &tree, 7,
               UDA_MALLOC_SOURCE_NONE);
+        freeMallocLogList(&mallocs);
     }
+    freeUserDefinedTypeList(&sent);
     wire.rewind_for_decode();
     USERDEFINEDTYPELIST received;
     initUserDefinedTypeList(&received);
