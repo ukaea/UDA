@@ -1268,6 +1268,13 @@ int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string
                 break;
             case 1:
                 // TODO: handle non-slice operations? i.e. [>=4], etc.
+                if (boost::trim_copy(tokens[0]) == "*") {
+                    // all items: the same as [:]
+                    subset.lbindex[index] = { .init = false, .value = 0 };
+                    subset.ubindex[index] = { .init = false, .value = 0 };
+                    subset.stride[index] = { .init = false, .value = 0 };
+                    break;
+                }
                 subset.lbindex[index] = parse_integer(tokens[0]);
                 if (subset.lbindex[index].value == LONG_MAX) {
                     throw std::out_of_range("index has no successor");

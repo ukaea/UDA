@@ -243,3 +243,49 @@ TEST_CASE("a delimiter declaration preceded only by blanks does not read before 
     CHECK(pairs.count != 0);
     CHECK(Pairs("delimiter=3,a=1").items.size() == 2);     // a pair named delimiter that declares nothing
 }
+
+namespace {
+
+// The bounds a bracket subset gives, as text, for comparing two spellings of the same subset
+std::string bounds_of(const std::string& subset)
+{
+    Builder builder;
+    REQUIRE(builder.build("signal" + subset) == 0);
+    const SUBSET& s = builder.request->datasubset;
+    std::string text = "n=" + std::to_string(s.nbound);
+    for (int i = 0; i < s.nbound; ++i) {
+        auto show = [](const OPTIONAL_LONG& v) { return v.init ? std::to_string(v.value) : std::string("-"); };
+        text += " [" + show(s.lbindex[i]) + ":" + show(s.ubindex[i]) + ":" + show(s.stride[i]) + "]";
+    }
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("a component * selects the whole dimension, as an empty range does", "[request-limits][star]")
+{
+    CHECK(bounds_of("[*]") == "n=1 [-:-:-]");
+    CHECK(bounds_of("[*]") == bounds_of("[:]"));
+    CHECK(bounds_of(" [ * ] ") == bounds_of("[:]"));
+    CHECK(bounds_of("[*,3]") == bounds_of("[:,3]"));
+    CHECK(bounds_of("[2:5,*]") == bounds_of("[2:5,:]"));
+    CHECK(bounds_of("[*,*]") == bounds_of("[:,:]"));
+    CHECK(bounds_of("[*][3]") == bounds_of("[:][3]"));
+    // inside a range, * is a bound that is not given
+    CHECK(bounds_of("[*:5]") == bounds_of("[:5]"));
+    CHECK(bounds_of("[2:*]") == bounds_of("[2:]"));
+    CHECK(bounds_of("[*:*:2]") == bounds_of("[::2]"));
+    CHECK(bounds_of("[2:*:3]") == bounds_of("[2::3]"));
+    // single indices are as they were
+    CHECK(bounds_of("[3]") == "n=1 [3:4:-]");
+    CHECK(bounds_of("[0:10:3]") == "n=1 [0:10:3]");
+}
+
+TEST_CASE("a component * that is not a whole item is refused", "[request-limits][star]")
+{
+    for (const char* subset : {"[**]", "[*3]", "[3*]", "[* *]", "[*:*:*:*]"}) {
+        INFO(subset);
+        Builder builder;
+        CHECK(builder.build(std::string("signal") + subset) != 0);
+    }
+}
