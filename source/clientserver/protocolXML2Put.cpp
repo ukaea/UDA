@@ -10,6 +10,8 @@
 #include "errorLog.h"
 #include "xdrlib.h"
 #include "stringUtils.h"
+#include <climits>
+#include <structures/xdrReceiveChecks.h>
 #include "protocol.h"
 
 #ifdef SERVERBUILD
@@ -81,7 +83,12 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
         UDA_LOG(UDA_LOG_DEBUG, "index: %d   datacount: %d\n", index, datacount);
 
         if (index == 0 && datacount > 0) {
-            *data = malloc(datacount * userdefinedtype->size);
+            *data = userdefinedtype->size >= 0 ? received_alloc(datacount, static_cast<size_t>(userdefinedtype->size), 0) : nullptr;
+            if (*data == nullptr) {
+                addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data could not be stored!");
+                recursiveDepthPut--;
+                return 0;
+            }
             if (structRank > 1 && structShape != nullptr) {
                 addMalloc2(logmalloclist, *data, datacount, userdefinedtype->size, userdefinedtype->name, structRank,
                            structShape);
@@ -92,6 +99,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
         }
 
         newNTree = (NTREE*)malloc(sizeof(NTREE));        // this is the parent node for the received structure
+        if (newNTree == nullptr) {
+            addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data could not be stored!");
+            recursiveDepthPut--;
+            return 0;
+        }
         // dgm 15Nov2011
         addMalloc(logmalloclist, (void*)newNTree, 1, sizeof(NTREE), "NTREE");
 
@@ -146,16 +158,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(float), 0, "float", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(float));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(float), "float", rank, shape);
                             *p = (VOIDTYPE)d;
                         } else { break; }
                         if (!rc)break;
@@ -238,16 +245,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(double), 0, "double", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(double));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(double), "double", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -322,16 +324,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(short), 0, "short", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(short));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(short), "short", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -403,17 +400,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(unsigned short), 0, "unsigned short", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(unsigned short));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(unsigned short), "unsigned short", rank,
-                                       shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -486,16 +477,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(int), 0, "int", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(int));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(int), "int", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -567,17 +553,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(unsigned int), 0, "unsigned int", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(unsigned int));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(unsigned int), "unsigned int", rank,
-                                       shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -646,16 +626,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(long long), 0, "long long", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(long long));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(long long), "long long", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -726,17 +701,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);       // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);    // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(unsigned long long), 0, "unsigned long long", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(unsigned long long));
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(unsigned long long), "unsigned long long",
-                                       rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -808,16 +777,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (!rc)break;
                         if (count > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            d = received_pointer_array(xdrs, logmalloclist, count, sizeof(char), 1, "char", &rank, &shape);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            d = (char*)malloc(count * sizeof(char) + 1);
-                            addMalloc2(logmalloclist, (void*)d, count, sizeof(char), "char", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
                     } else {
@@ -920,7 +884,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            d = (char*)malloc(count * sizeof(char) + 1);
+                            d = received_alloc(count, sizeof(char), 1);
+                            if (d == nullptr) {
+                                rc = 0;
+                                break;
+                            }
                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
@@ -1003,12 +971,24 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         if (STR_EQUALS(userdefinedtype->compoundfield[j].type, "STRING *")) {
                             rc = rc && xdr_int(xdrs, &nstr);        // Number of strings
                             if (nstr > 0) {
-                                char** str = (char**)malloc(nstr * sizeof(char*));
+                                auto str = (char**)received_alloc(nstr, sizeof(char*), 0, true);
+                                if (str == nullptr) {
+                                    rc = 0;
+                                    break;
+                                }
                                 addMalloc(logmalloclist, (void*)str, nstr, sizeof(char*), "STRING *");
                                 for (istr = 0; istr < nstr; istr++) {
                                     rc = rc && xdr_int(xdrs, &count);
+                                    if (!rc || count < 0) {    // a length from the wire: refuse a negative one
+                                        rc = 0;
+                                        break;
+                                    }
                                     if (count > 0) {
-                                        d = (char*)malloc(count * sizeof(char) + 1);
+                                        d = received_alloc(count, sizeof(char), 1);
+                                        if (d == nullptr) {
+                                            rc = 0;
+                                            break;
+                                        }
                                         addMalloc(logmalloclist, (void*)d, count, sizeof(char), "char");
                                         rc = rc && WrapXDRString(xdrs, d, count);
                                         str[istr] = d;
@@ -1022,17 +1002,12 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &nstr);            // nstr (count) is known from the client's malloc log and passed by the sender
                         if (nstr > 0) {
-                            rc = rc && xdr_int(xdrs,
-                                               &rank);            // Receive Shape of pointer arrays (not included in definition)
-                            if (rank > 1) {
-                                shape = (int*)malloc(rank * sizeof(int));    // freed via the malloc log registration
-                                rc = rc && xdr_vector(xdrs, (char*)shape, rank, sizeof(int), (xdrproc_t)xdr_int);
-                            } else {
-                                shape = nullptr;
+                            strarr = (char**)received_pointer_array(xdrs, logmalloclist, nstr, sizeof(char*), 0, "STRING", &rank, &shape,
+                                                           true);
+                            if (strarr == nullptr) {
+                                rc = 0;
+                                break;
                             }
-                            strarr = (char**)malloc(
-                                    nstr * sizeof(char*));    // nstr is the length of the array, not the strings
-                            addMalloc2(logmalloclist, (void*)strarr, nstr, sizeof(char*), "STRING", rank, shape);
                             *p = (VOIDTYPE)strarr;                // Save pointer: First String will be written here
                             for (istr = 0;
                                  istr < nstr; istr++) {            // Receive individual String lengths, then the string
@@ -1042,7 +1017,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                     strarr[istr] = nullptr;
                                     break;
                                 }
-                                strarr[istr] = (char*)malloc(count * sizeof(char) + 1);
+                                strarr[istr] = received_alloc(count, sizeof(char), 1);
+                                if (strarr[istr] == nullptr) {
+                                    rc = 0;
+                                    break;
+                                }
                                 addMalloc(logmalloclist, (void*)strarr[istr], count, sizeof(char), "STRING");
                                 rc = rc && WrapXDRString(xdrs, strarr[istr], count);
                                 if (rank == 0 && nstr == 1) *p = (VOIDTYPE)strarr[0];
@@ -1129,8 +1108,16 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                 for (istr = 0; istr < nstr; istr++) {
                                     if (xdrs->x_op == XDR_DECODE) {
                                         rc = rc && xdr_int(xdrs, &count);            // Arbitrary String length
+                                        if (!rc || count < 0) {    // a length from the wire: refuse a negative one
+                                            rc = 0;
+                                            break;
+                                        }
                                         if (count > 0) {
-                                            d = (char*)malloc(count * sizeof(char) + 1);
+                                            d = received_alloc(count, sizeof(char), 1);
+                                            if (d == nullptr) {
+                                                rc = 0;
+                                                break;
+                                            }
                                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                             rc = rc && WrapXDRString(xdrs, d, count);
                                             str[istr] = d;
@@ -1164,7 +1151,11 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             rc = rc && xdr_int(xdrs,
                                                &count);            // Count is known from the client's malloc log and passed by the sender
                             if (count > 0) {
-                                d = (char*)malloc(count * sizeof(char) + 1);
+                                d = received_alloc(count, sizeof(char), 1);
+                                if (d == nullptr) {
+                                    rc = 0;
+                                    break;
+                                }
                                 addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                 *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                             } else { break; }
@@ -1259,6 +1250,10 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                     rc = rc && xdr_int(xdrs, &count);    // Not passed with the Structure definition
 
                     if (count == 0) break;            // Nothing to Send or Receive
+                    if (count < 0) {                  // a count from the wire: refuse a negative one
+                        rc = 0;
+                        break;
+                    }
 
                     loopcount = count;            // Array Count
 
@@ -1274,9 +1269,22 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                     if (protocolVersion >= 7) {
                         rc = rc && xdr_int(xdrs, &structRank);    // Rank of the Structure Array
                         if (structRank > 1) {
-                            if (xdrs->x_op == XDR_DECODE) structShape = (int*)malloc(structRank * sizeof(int));
+                            if (xdrs->x_op == XDR_DECODE) {
+                                structShape = rc && structRank <= RECEIVED_RANK_MAX
+                                                      ? (int*)received_alloc(structRank, sizeof(int), 0)
+                                                      : nullptr;
+                                if (structShape == nullptr) {
+                                    rc = 0;
+                                    break;
+                                }
+                            }
                             rc = rc &&
                                  xdr_vector(xdrs, (char*)structShape, structRank, sizeof(int), (xdrproc_t)xdr_int);
+                            if (!rc && xdrs->x_op == XDR_DECODE) {
+                                free(structShape);
+                                structShape = nullptr;
+                                break;
+                            }
                         } else {
                             structShape = nullptr;
                         }
@@ -1327,7 +1335,17 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
                 if (utype != nullptr) {
 
+                    // A structure held within this one lies within it, whatever size it was given while the list was received
+                    if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
+                        static_cast<long long>(loopcount) * utype->size >
+                                static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data is not valid!");
+                        rc = 0;
+                        break;
+                    }
+
                     for (int i = 0; i < loopcount; i++) {
+                        if (!rc) break;
 
 // Has this structure already been sent/received (e.g. in a linked list)
 
@@ -1364,15 +1382,29 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                 strcpy(subNTree->name, userdefinedtype->compoundfield[j].name);
                                 if (i == 0 && loopcount > 0) {
                                     if (newNTree->children == nullptr && newNTree->branches == 0) {
-                                        newNTree->children = (NTREE**)malloc(
-                                                loopcount * sizeof(NTREE*));        // Allocate the node array
+                                        newNTree->children = (NTREE**)received_alloc(
+                                                loopcount, sizeof(NTREE*), 0);        // Allocate the node array
+                                        if (newNTree->children == nullptr) {
+                                            rc = 0;
+                                            break;
+                                        }
                                         addMalloc(logmalloclist, (void*)newNTree->children, loopcount, sizeof(NTREE*),
                                                   "NTREE *");
                                     } else {                                    // Multiple branches (user types) originating in the same node
                                         auto old = (VOIDTYPE)newNTree->children;
-                                        newNTree->children = (NTREE**)realloc((void*)old,
-                                                                              (newNTree->branches + loopcount) *
-                                                                              sizeof(NTREE*));    // Individual node addresses remain valid
+                                        size_t bytes = 0;
+                                        if (static_cast<long long>(newNTree->branches) + loopcount > INT_MAX ||
+                                            !received_bytes(static_cast<long long>(newNTree->branches) + loopcount,
+                                                            sizeof(NTREE*), 0, &bytes)) {
+                                            rc = 0;
+                                            break;
+                                        }
+                                        auto grown = (NTREE**)realloc((void*)old, bytes);    // Individual node addresses remain valid
+                                        if (grown == nullptr) {
+                                            rc = 0;
+                                            break;
+                                        }
+                                        newNTree->children = grown;
                                         changeMalloc(logmalloclist, old, (void*)newNTree->children,
                                                      newNTree->branches + loopcount, sizeof(NTREE*), "NTREE *");
                                     }
@@ -1483,11 +1515,22 @@ bool_t xdr_userdefinedtypelistPut(XDR* xdrs, USERDEFINEDTYPELIST* str)
     if (!rc || str->listCount == 0) return rc;
 
     if (xdrs->x_op == XDR_DECODE) {        // Receiving array so allocate Heap for it then initialise
-        str->userdefinedtype = (USERDEFINEDTYPE*)malloc(str->listCount * sizeof(USERDEFINEDTYPE));
+        if (str->listCount < 0) {
+            str->listCount = 0;
+            return 0;
+        }
+        str->userdefinedtype = (USERDEFINEDTYPE*)received_alloc(str->listCount, sizeof(USERDEFINEDTYPE), 0);
+        if (str->userdefinedtype == nullptr) {
+            str->listCount = 0;
+            return 0;
+        }
         for (int i = 0; i < str->listCount; i++) initUserDefinedType(&str->userdefinedtype[i]);
     }
 
-    for (int i = 0; i < str->listCount; i++) rc = rc && xdr_userdefinedtype(xdrs, str, &str->userdefinedtype[i]);
+    for (int i = 0; i < str->listCount; i++) {
+        rc = rc && xdr_userdefinedtype(xdrs, str, &str->userdefinedtype[i]);
+        if (!rc && xdrs->x_op == XDR_DECODE) break;
+    }
 
     return rc;
 }

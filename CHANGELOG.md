@@ -176,6 +176,9 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   terminator. Character arrays inside structures sent as structured data are not affected: one that fills its
   array with no terminator is transferred as before. A longer string is refused or, for a two dimensional
   array, cut to the row.
+- Received structured data is validated more strictly: counts, ranks and sizes are checked before they are used, the
+  definition of a received structure must be consistent (every field lies within the structure), and a message that
+  fails these checks is refused. A client or server that sends well-formed structured data is not affected.
 - A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
   (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
   path. An external user is refused before the path is looked at.
