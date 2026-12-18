@@ -1210,6 +1210,22 @@ TEST_CASE( "Run test16 - pass struct containing 2D array of ints passed as point
     REQUIRE( value.as<int>() == expected );
 }
 
+// GCC defines __SANITIZE_ADDRESS__; clang answers __has_feature (older GCC has no __has_feature to ask)
+static constexpr bool test_builds_with_address_sanitizer()
+{
+#if defined(__SANITIZE_ADDRESS__)
+    return true;
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+    return true;
+#  else
+    return false;
+#  endif
+#else
+    return false;
+#endif
+}
+
 TEST_CASE( "Run test18 - pass large number of structs containing single int", "[plugins][TESTPLUGIN]" )
 {
 #include "setup.inc"
@@ -1226,7 +1242,15 @@ TEST_CASE( "Run test18 - pass large number of structs containing single int", "[
 
     REQUIRE( tree.numChildren() == 100000 );
 
+    // Checking all 100000 children takes about 25 minutes in a build with the address sanitizer, so there every 100th
+    // (and the last) is checked. The count above, and the plain build, are not reduced
+    constexpr int step = test_builds_with_address_sanitizer() ? 100 : 1;
+
     for (int i = 0; i < 100000; ++i) {
+        if (i % step != 0 && i != 99999) {
+            continue;
+        }
+
         uda::TreeNode child = tree.child(i);
 
         REQUIRE( child.name() == "data" );
