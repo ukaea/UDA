@@ -972,7 +972,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
                 } else {
                     if (userdefinedtype->compoundfield[j].rank == 1) {        // Element is a Regular String
-                        rc = rc && WrapXDRFixedString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                        rc = rc && WrapXDRCharRow(xdrs, (char*)p, userdefinedtype->compoundfield[j].count,
+                                                      userdefinedtype->compoundfield[j].count);
                     }
                 }
                 break;
@@ -1118,7 +1119,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         if (userdefinedtype->compoundfield[j].rank == 1 &&
                             strcmp(userdefinedtype->compoundfield[j].type, "STRING *") !=
                             0) {    // Element is a Single String
-                            rc = rc && WrapXDRFixedString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                            rc = rc && WrapXDRCharRow(xdrs, (char*)p, userdefinedtype->compoundfield[j].count,
+                                                      userdefinedtype->compoundfield[j].count);
                         } else {                        // Element is a String Array: Treat as Rank 1 array
                             if (userdefinedtype->compoundfield[j].rank == 1 &&
                                 STR_EQUALS(userdefinedtype->compoundfield[j].type, "STRING *")) {
@@ -1152,7 +1154,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                 }
                                 for (istr = 0;
                                      istr < nstr; istr++) {                    // send/receive individual strings
-                                    rc = rc && WrapXDRFixedString(xdrs, &str[istr * stride], stride);
+                                    rc = rc && WrapXDRCharRow(xdrs, &str[istr * stride], stride,
+                                                      userdefinedtype->compoundfield[j].count);
                                 }
                             }
                         }

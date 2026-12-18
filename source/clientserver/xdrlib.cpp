@@ -5,6 +5,7 @@
 // xdr_longlong is not available - use xdr_int64_t and xdr_uint64_t
 //
 
+#include <vector>
 #include "xdrlib.h"
 
 #include <cstdlib>
@@ -93,6 +94,23 @@ int WrapXDRString(XDR* xdrs, const char* sp, int maxlen) { return xdr_string(xdr
 int WrapXDRFixedString(XDR* xdrs, const char* field, int size)
 {
     return WrapXDRString(xdrs, field, xdrs->x_op == XDR_DECODE && size > 0 ? size - 1 : size);
+}
+
+int WrapXDRCharRow(XDR* xdrs, char* field, int size, int maxlen)
+{
+    if (xdrs->x_op != XDR_DECODE) {
+        return WrapXDRString(xdrs, field, maxlen);
+    }
+    if (size <= 0 || maxlen < 0) {
+        return 0;
+    }
+    std::vector<char> scratch(static_cast<size_t>(maxlen) + 1, '\0');
+    if (!WrapXDRString(xdrs, scratch.data(), maxlen)) {
+        return 0;
+    }
+    const size_t length = strnlen(scratch.data(), scratch.size());
+    memcpy(field, scratch.data(), length < static_cast<size_t>(size) ? length + 1 : static_cast<size_t>(size));
+    return 1;
 }
 
 //-----------------------------------------------------------------------

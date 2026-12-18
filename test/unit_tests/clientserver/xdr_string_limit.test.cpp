@@ -12,6 +12,7 @@
 
 #include <arpa/inet.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -172,13 +173,13 @@ int receive_structure(Wire& wire, StringStruct& as, std::vector<char>& data)
 
 } // namespace
 
-TEST_CASE("a string in a fixed array of a structure fills it less the terminator, and no more", "[xdr-string]")
+TEST_CASE("a string in a fixed array of a structure is stored within the array", "[xdr-string]")
 {
-    // The longest string a 16 byte array holds is 15 characters. A sender with a larger array can send 16, which the
-    // receiver must refuse and not store past its array
+    // The array holds `size` bytes. A string that fills it with no terminator (as strncpy leaves it) is stored as it is, with
+    // nothing written after it. A longer one, which only a sender with a larger array can send, is refused
     const int size = 16;
     StringStruct small(size, 1), large(2 * size, 1);
-    for (const size_t length : {size_t{0}, size_t{size - 1}, size_t{size}}) {
+    for (const size_t length : {size_t{0}, size_t{size - 1}, size_t{size}, size_t{size + 1}}) {
         INFO("length " << length);
         std::vector<char> from(2 * size, 0);
         std::memset(from.data(), 'a', length);
@@ -188,20 +189,36 @@ TEST_CASE("a string in a fixed array of a structure fills it less the terminator
         std::vector<char> to(size + 8, 'x');    // the last 8 bytes are not part of the structure
         const int rc = receive_structure(wire, small, to);
         CHECK(std::string(to.begin() + size, to.end()) == std::string(8, 'x'));
-        if (length < size) {
+        if (length <= size) {
             CHECK(rc);
-            CHECK(std::string(to.data()) == std::string(length, 'a'));
+            CHECK(std::string(to.begin(), to.begin() + length) == std::string(length, 'a'));
         } else {
             CHECK_FALSE(rc);
         }
     }
 }
 
-TEST_CASE("strings in a fixed two dimensional array are held to the length of one row", "[xdr-string]")
+TEST_CASE("rows of a fixed two dimensional array filling their width round trip", "[xdr-string]")
+{
+    // char s[3][8] with no terminators: what a sender using strncpy leaves. The same definition sends and receives
+    const int stride = 8, rows = 3;
+    StringStruct same(stride, rows);
+    std::vector<char> from(stride * rows);
+    for (int row = 0; row < rows; ++row) std::memset(&from[row * stride], 'a' + row, stride);
+    Wire wire(XDR_ENCODE);
+    REQUIRE(send_structure(wire, same, from.data()));
+
+    std::vector<char> to(stride * rows + 8, 'x');
+    CHECK(receive_structure(wire, same, to));
+    CHECK(std::string(to.begin(), to.begin() + stride * rows) == std::string(from.begin(), from.end()));
+    CHECK(std::string(to.begin() + stride * rows, to.end()) == std::string(8, 'x'));
+}
+
+TEST_CASE("strings in a fixed two dimensional array are stored within their row", "[xdr-string]")
 {
     const int stride = 8, rows = 3;
     StringStruct small(stride, rows), large(4 * stride, rows);
-    for (const size_t length : {size_t{stride - 1}, size_t{stride}, size_t{3 * stride}}) {
+    for (const size_t length : {size_t{stride - 1}, size_t{stride}, size_t{stride * rows}}) {
         INFO("length " << length);
         std::vector<char> from(4 * stride * rows, 0);
         for (int row = 0; row < rows; ++row) {
@@ -211,15 +228,11 @@ TEST_CASE("strings in a fixed two dimensional array are held to the length of on
         REQUIRE(send_structure(wire, large, from.data()));
 
         std::vector<char> to(stride * rows + 8, 'x');
-        const int rc = receive_structure(wire, small, to);
+        CHECK(receive_structure(wire, small, to));
         CHECK(std::string(to.begin() + stride * rows, to.end()) == std::string(8, 'x'));
-        if (length < stride) {
-            CHECK(rc);
-            for (int row = 0; row < rows; ++row) {
-                CHECK(std::string(&to[row * stride]) == std::string(length, 'a' + row));
-            }
-        } else {
-            CHECK_FALSE(rc);
+        for (int row = 0; row < rows; ++row) {
+            const size_t kept = std::min<size_t>(length, stride);
+            CHECK(std::string(&to[row * stride], kept) == std::string(kept, 'a' + row));
         }
     }
 }
