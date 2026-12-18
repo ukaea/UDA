@@ -266,6 +266,18 @@ jobs:
             echo "the install_plugin test was skipped or did not run"; exit 1
           fi
 
+      # Server-side $NAME expansion in a BYTES path, through a real server (inetd style). The test is registered only on
+      # a leg that builds the server and the BYTES plugin; ctest exits 0 when none match or one is skipped, so this step
+      # fails itself unless exactly one test ran and passed.
+      - name: Test server-side path expansion
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^PathExpansion_server_integration$' --output-on-failure --no-tests=error | tee pathexpansion-ctest.log
+          if grep -Eq 'Skipped|Not Run' pathexpansion-ctest.log; then
+            echo "the path expansion test was skipped or did not run"; exit 1
+          fi
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error
