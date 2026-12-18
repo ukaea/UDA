@@ -816,7 +816,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             } else {
                                 shape = nullptr;
                             }
-                            d = (char*)malloc(count * sizeof(char));
+                            d = (char*)malloc(count * sizeof(char) + 1);
                             addMalloc2(logmalloclist, (void*)d, count, sizeof(char), "char", rank, shape);
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
@@ -920,7 +920,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         rc = rc && xdr_int(xdrs,
                                            &count);            // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            d = (char*)malloc(count * sizeof(char));
+                            d = (char*)malloc(count * sizeof(char) + 1);
                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                             *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                         } else { break; }
@@ -972,7 +972,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
                 } else {
                     if (userdefinedtype->compoundfield[j].rank == 1) {        // Element is a Regular String
-                        rc = rc && WrapXDRString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                        rc = rc && WrapXDRFixedString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
                     }
                 }
                 break;
@@ -1007,7 +1007,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                 for (istr = 0; istr < nstr; istr++) {
                                     rc = rc && xdr_int(xdrs, &count);
                                     if (count > 0) {
-                                        d = (char*)malloc(count * sizeof(char));
+                                        d = (char*)malloc(count * sizeof(char) + 1);
                                         addMalloc(logmalloclist, (void*)d, count, sizeof(char), "char");
                                         rc = rc && WrapXDRString(xdrs, d, count);
                                         str[istr] = d;
@@ -1036,7 +1036,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             for (istr = 0;
                                  istr < nstr; istr++) {            // Receive individual String lengths, then the string
                                 rc = rc && xdr_int(xdrs, &count);
-                                strarr[istr] = (char*)malloc(count * sizeof(char));
+                                strarr[istr] = (char*)malloc(count * sizeof(char) + 1);
                                 addMalloc(logmalloclist, (void*)strarr[istr], count, sizeof(char), "STRING");
                                 rc = rc && WrapXDRString(xdrs, strarr[istr], count);
                                 if (rank == 0 && nstr == 1) *p = (VOIDTYPE)strarr[0];
@@ -1113,7 +1113,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                         if (userdefinedtype->compoundfield[j].rank == 1 &&
                             strcmp(userdefinedtype->compoundfield[j].type, "STRING *") !=
                             0) {    // Element is a Single String
-                            rc = rc && WrapXDRString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                            rc = rc && WrapXDRFixedString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
                         } else {                        // Element is a String Array: Treat as Rank 1 array
                             if (userdefinedtype->compoundfield[j].rank == 1 &&
                                 STR_EQUALS(userdefinedtype->compoundfield[j].type, "STRING *")) {
@@ -1123,7 +1123,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                     if (xdrs->x_op == XDR_DECODE) {
                                         rc = rc && xdr_int(xdrs, &count);            // Arbitrary String length
                                         if (count > 0) {
-                                            d = (char*)malloc(count * sizeof(char));
+                                            d = (char*)malloc(count * sizeof(char) + 1);
                                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                             rc = rc && WrapXDRString(xdrs, d, count);
                                             str[istr] = d;
@@ -1147,8 +1147,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                                 }
                                 for (istr = 0;
                                      istr < nstr; istr++) {                    // send/receive individual strings
-                                    rc = rc && WrapXDRString(xdrs, &str[istr * stride],
-                                                             userdefinedtype->compoundfield[j].count);
+                                    rc = rc && WrapXDRFixedString(xdrs, &str[istr * stride], stride);
                                 }
                             }
                         }
@@ -1157,7 +1156,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             rc = rc && xdr_int(xdrs,
                                                &count);            // Count is known from the client's malloc log and passed by the sender
                             if (count > 0) {
-                                d = (char*)malloc(count * sizeof(char));
+                                d = (char*)malloc(count * sizeof(char) + 1);
                                 addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                 *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                             } else { break; }
