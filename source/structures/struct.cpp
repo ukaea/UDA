@@ -688,6 +688,21 @@ void getInitialUserDefinedTypeList(USERDEFINEDTYPELIST** anew)
 }
 
 
+// The rows of a fixed array of strings (rank 2 or more) are received one after the other, the whole shape long,
+// whatever the count of the field says. The shape has to lie within the structure as the receiver lays it out
+static bool fixed_strings_fit(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    if (field.pointer || field.atomictype != UDA_TYPE_STRING || field.rank < 2 || field.shape == nullptr) {
+        return true;
+    }
+    long long extent = 1;
+    for (int i = 0; i < field.rank; i++) {
+        extent *= field.shape[i];
+        if (extent > static_cast<long long>(type.size)) return false;
+    }
+    return extent <= static_cast<long long>(type.size) - field.offset;
+}
+
 /** Print an error message.
 *
 * @param fd The output file descriptor pointer.
@@ -1096,7 +1111,7 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
             const long long extent =
                     field.pointer ? static_cast<long long>(sizeof(void*)) : static_cast<long long>(field.size) * field.count;
             if (field.offset < 0 || field.size < 0 || field.count < 0 ||
-                extent > static_cast<long long>(str->size) - field.offset) {
+                extent > static_cast<long long>(str->size) - field.offset || !fixed_strings_fit(*str, field)) {
                 addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999,
                              "Received structured data is not valid!");
                 return 0;

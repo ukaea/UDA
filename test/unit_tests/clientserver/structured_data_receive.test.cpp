@@ -419,3 +419,194 @@ TEST_CASE("an array of strings round trips", "[structured-data]")
         freeMallocLogList(&mallocs);
     }
 }
+
+//--------------------------------------------------------------------------------------------------------------------
+// Fixed arrays of strings (char s[rows][len]) are received in full, so they have to lie within the structure
+
+namespace {
+
+enum class Style {
+    Plugin,   // size = count = rows * len, as the in-tree plugins describe such a field
+    Unit,     // size of one char, count = rows * len, as a generated definition with a total count describes it
+};
+
+struct Layout
+{
+    USERDEFINEDTYPE type;
+    std::vector<int> offsets;    // of the fields, in order
+    // `members` is the fields in order: 'S' a char[3][8], 'i' an int, 'c' a char. The structure is laid out as a C
+    // compiler on the receiver does
+    Layout(const char* members, Style style, int rows = 3, int len = 8)
+    {
+        initUserDefinedType(&type);
+        std::strcpy(type.name, "ROWS");
+        int end = 0, max_align = 1, n = 0;
+        for (const char* m = members; *m; ++m, ++n) {
+            COMPOUNDFIELD field;
+            initCompoundField(&field);
+            std::string name = "f" + std::to_string(n);
+            std::strcpy(field.name, name.c_str());
+            if (*m == 'S') {
+                std::strcpy(field.type, "STRING");
+                field.atomictype = UDA_TYPE_STRING;
+                field.rank = 2;
+                field.count = rows * len;
+                field.shape = static_cast<int*>(malloc(2 * sizeof(int)));
+                field.shape[0] = len;
+                field.shape[1] = rows;
+                field.size = style == Style::Plugin ? field.count : 1;
+            } else if (*m == 'i') {
+                std::strcpy(field.type, "int");
+                field.atomictype = UDA_TYPE_INT;
+                field.count = 1;
+                field.size = sizeof(int);
+            } else {
+                std::strcpy(field.type, "char");
+                field.atomictype = UDA_TYPE_CHAR;
+                field.count = 1;
+                field.size = 1;
+            }
+            field.alignment = getalignmentof(field.type);
+            field.offset = newoffset(end, field.type);
+            field.offpad = padding(end, field.type);
+            end = field.offset + (style == Style::Plugin ? field.size : field.size * field.count);
+            if (field.alignment > max_align) max_align = field.alignment;
+            offsets.push_back(field.offset);
+            addCompoundField(&type, field);
+        }
+        type.size = end + (max_align - end % max_align) % max_align;
+    }
+    ~Layout()
+    {
+        for (int i = 0; i < type.fieldcount; ++i) free(type.compoundfield[i].shape);
+        free(type.compoundfield);
+    }
+};
+
+// Sends the definition and receives it in a fresh list
+bool receive_definition(USERDEFINEDTYPE* sent, USERDEFINEDTYPE* received)
+{
+    USERDEFINEDTYPELIST list;
+    initUserDefinedTypeList(&list);
+    Wire wire;
+    REQUIRE(xdr_userdefinedtype(&wire.xdrs, &list, sent));
+    wire.rewind_for_decode();
+    initUserDefinedType(received);
+    return xdr_userdefinedtype(&wire.xdrs, &list, received) != 0;
+}
+
+constexpr size_t CANARY = 32;
+
+} // namespace
+
+TEST_CASE("fixed arrays of strings round trip as the last member, a middle member and before trailing padding", "[structured-data]")
+{
+    EACH_CODEC();
+    const Style style = GENERATE(Style::Plugin, Style::Unit);
+    // last: 24 bytes; middle: the int follows it; trailing padding: 24 + 1 char, padded to the alignment of the int
+    for (const char* members : {"S", "iS", "Si", "SiS", "ScSi", "iSc"}) {
+        INFO(members << (style == Style::Plugin ? " plugin style" : " unit style"));
+        Layout sent(members, style);
+        USERDEFINEDTYPE received;
+        REQUIRE(receive_definition(&sent.type, &received));
+        // the receiver arrives at the layout of the sender: same size and offsets
+        CHECK(received.size == sent.type.size);
+        for (int i = 0; i < received.fieldcount; ++i) CHECK(received.compoundfield[i].offset == sent.offsets[i]);
+
+        // data: every byte of the structure that a field covers has a known value
+        std::vector<char> from(sent.type.size + CANARY, 0), to(sent.type.size + CANARY, 0);
+        for (int i = 0; i < sent.type.fieldcount; ++i) {
+            const COMPOUNDFIELD& f = sent.type.compoundfield[i];
+            for (int b = 0; b < f.count; ++b) from[f.offset + b] = static_cast<char>('a' + (i * 7 + b) % 26);
+            if (f.rank == 2) {    // each row is a string: it ends within its 8 bytes
+                for (int row = 0; row < f.shape[1]; ++row) from[f.offset + row * f.shape[0] + f.shape[0] - 1] = 0;
+            }
+        }
+        std::memset(&to[sent.type.size], 0x5a, CANARY);
+
+        Wire wire;
+        LOGMALLOCLIST out_mallocs;
+        initLogMallocList(&out_mallocs);
+        REQUIRE(run(codec, &wire.xdrs, &out_mallocs, &sent.type, from.data()));
+        wire.rewind_for_decode();
+        LOGMALLOCLIST in_mallocs;
+        initLogMallocList(&in_mallocs);
+        REQUIRE(run(codec, &wire.xdrs, &in_mallocs, &received, to.data()));
+
+        for (int i = 0; i < sent.type.fieldcount; ++i) {
+            const COMPOUNDFIELD& f = sent.type.compoundfield[i];
+            CHECK(std::memcmp(&from[f.offset], &to[f.offset], f.count) == 0);
+        }
+        for (size_t b = 0; b < CANARY; ++b) CHECK(to[sent.type.size + b] == 0x5a);    // nothing was written past the end
+        freeMallocLogList(&in_mallocs);
+        freeMallocLogList(&out_mallocs);
+        release(&received);
+    }
+}
+
+TEST_CASE("a fixed array of strings from a sender with 4 byte pointers is received on the receiver's own layout", "[structured-data]")
+{
+    // struct { char* p; char s[3][8]; } on a 4 byte pointer sender: p at 0 (4 bytes), s at 4, 28 bytes. The receiver
+    // recomputes size, offsets and alignment from its own sizes, and the array has to fit that layout
+    USERDEFINEDTYPE received;
+    Layout sent("S", Style::Unit);
+    COMPOUNDFIELD p;
+    initCompoundField(&p);
+    std::strcpy(p.name, "p");
+    std::strcpy(p.type, "char");
+    p.atomictype = UDA_TYPE_CHAR;
+    p.pointer = 1;
+    p.count = 1;
+    p.size = 4;
+    p.alignment = 4;
+    p.offset = 0;
+    // rebuild the type with the pointer first
+    Layout rebuilt("", Style::Unit);
+    addCompoundField(&rebuilt.type, p);
+    COMPOUNDFIELD s = sent.type.compoundfield[0];
+    s.offset = 4;
+    s.offpad = 0;
+    s.alignment = 1;
+    s.shape = static_cast<int*>(malloc(2 * sizeof(int)));
+    s.shape[0] = 8;
+    s.shape[1] = 3;
+    addCompoundField(&rebuilt.type, s);
+    rebuilt.type.size = 28;
+
+    REQUIRE(receive_definition(&rebuilt.type, &received));
+    CHECK(received.compoundfield[0].size == static_cast<int>(sizeof(void*)));
+    CHECK(received.compoundfield[1].offset == static_cast<int>(sizeof(void*)));    // moved to the receiver's layout
+    CHECK(received.size == static_cast<int>(sizeof(void*)) + 24);
+    release(&received);
+}
+
+TEST_CASE("a received fixed array of strings that runs past the structure is refused", "[structured-data]")
+{
+    // The shape says 3 strings of 8, the structure ends before they do
+    for (int claimed : {23, 16, 8, 1, 0}) {
+        INFO(claimed);
+        Layout sent("S", Style::Unit);
+        sent.type.size = claimed;
+        sent.type.compoundfield[0].count = claimed;    // the field's own extent stays within the structure
+        USERDEFINEDTYPE received;
+        CHECK_FALSE(receive_definition(&sent.type, &received));
+    }
+    // A shape whose product does not fit an int
+    Layout sent("S", Style::Unit);
+    sent.type.compoundfield[0].shape[0] = 1 << 20;
+    sent.type.compoundfield[0].shape[1] = 1 << 20;
+    USERDEFINEDTYPE received;
+    CHECK_FALSE(receive_definition(&sent.type, &received));
+}
+
+TEST_CASE("a definition sized from a summed count cannot hold the array it describes and is refused", "[structured-data]")
+{
+    // parseIncludeFile gives an array the sum of its dimensions as its count (11 for [3][8]) and sizes the structure from
+    // it, so a structure it describes with such a field is smaller than the array: receiving 24 bytes into it would
+    // overwrite what follows
+    Layout sent("S", Style::Unit);
+    sent.type.compoundfield[0].count = 3 + 8;
+    sent.type.size = 11;
+    USERDEFINEDTYPE received;
+    CHECK_FALSE(receive_definition(&sent.type, &received));
+}
