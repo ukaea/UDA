@@ -111,6 +111,59 @@ TEST_CASE("getTlsMode: the mode variable wins, the legacy flag only enables mutu
     }
 }
 
+TEST_CASE("isValidLegacyTlsFlagEnv: unset, empty and the eight booleans are valid, any other text is not", "[tls_mode]")
+{
+    {
+        EnvVar l(LEGACY, nullptr);
+        CHECK(isValidLegacyTlsFlagEnv(LEGACY));
+    }
+    for (const char* v : {"", "1", "0", "true", "false", "TRUE", "False", "yes", "no", "Yes", "NO", "on", "off", "ON", "Off"}) {
+        EnvVar l(LEGACY, v);
+        INFO("[" << v << "]");
+        CHECK(isValidLegacyTlsFlagEnv(LEGACY));
+    }
+    for (const char* v : {"y", "n", "t", "enable", "enabled", "disable", "ture", "01", "00", "2", "-1", " 1", "1 ", "on ", "yes please",
+                          "mutual", "server", "tls", "maybe"}) {
+        EnvVar l(LEGACY, v);
+        INFO("[" << v << "]");
+        CHECK_FALSE(isValidLegacyTlsFlagEnv(LEGACY));
+    }
+}
+
+TEST_CASE("serverTlsConfigError refuses an unrecognised legacy flag, but only when the mode variable is not set", "[tls_mode]")
+{
+    SECTION("nothing set") {
+        EnvVar m("UDA_SERVER_TLS_MODE", nullptr), l("UDA_SERVER_SSL_AUTHENTICATE", nullptr);
+        CHECK(serverTlsConfigError().empty());
+    }
+    SECTION("a recognised legacy flag") {
+        EnvVar m("UDA_SERVER_TLS_MODE", nullptr);
+        for (const char* v : {"1", "true", "on", "yes", "0", "false", "off", "no", ""}) {
+            EnvVar l("UDA_SERVER_SSL_AUTHENTICATE", v);
+            INFO("[" << v << "]");
+            CHECK(serverTlsConfigError().empty());
+        }
+    }
+    SECTION("an unrecognised legacy flag is named, with its value") {
+        EnvVar m("UDA_SERVER_TLS_MODE", nullptr);
+        EnvVar l("UDA_SERVER_SSL_AUTHENTICATE", "enable");
+        const std::string message = serverTlsConfigError();
+        CHECK(message.find("UDA_SERVER_SSL_AUTHENTICATE") != std::string::npos);
+        CHECK(message.find("'enable'") != std::string::npos);
+    }
+    SECTION("the legacy flag is ignored when the mode variable is set") {
+        EnvVar l("UDA_SERVER_SSL_AUTHENTICATE", "enable");
+        {
+            EnvVar m("UDA_SERVER_TLS_MODE", "off");
+            CHECK(serverTlsConfigError().empty());
+        }
+        {
+            EnvVar m("UDA_SERVER_TLS_MODE", "sever");
+            CHECK(serverTlsConfigError().find("UDA_SERVER_TLS_MODE") != std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("clientTlsVerifyHostname stays on unless the value is a recognised false", "[tls_mode]")
 {
     {

@@ -1,7 +1,10 @@
 #include "makeRequestBlock.h"
 
 #include <cerrno>
+#include <cstring>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 #include <boost/algorithm/string.hpp>
 
@@ -260,7 +263,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                 }
 
                 // Resolve any Serverside environment variables
-                udaExpandEnvironmentVariables(diag, request->path);
+                if (int rc_expand = udaExpandEnvironmentVariablesBounded(diag, request->path, sizeof(request->path))) {
+                    return rc_expand;
+                }
 
                 UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format identified from name extension!\n");
                 break;
@@ -406,7 +411,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
 
             if (isFile) {                                    // Resolve any Serverside environment variables
                 UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format has been specified.\n");
-                udaExpandEnvironmentVariables(diag, request->path);
+                if (int rc_expand = udaExpandEnvironmentVariablesBounded(diag, request->path, sizeof(request->path))) {
+                    return rc_expand;
+                }
                 break;
             }
 
@@ -1100,94 +1107,112 @@ int extract_archive(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, int redu
 }
 
 //------------------------------------------------------------------------------
-// Does the Path contain with an Environment variable
+// Does the Path contain an Environment variable
 
-void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
+// Appends the value of an environment variable to the expanded path. At the start of the path a relative value is made
+// absolute. After other text an absolute value loses its leading slash, as in 2.9.3: "/mnt/$V/x" and "/mnt$V/x" with
+// V=/data give "/mnt/data/x" and "/mntdata/x"
+static void append_variable_value(std::string& expanded, const char* value)
 {
-    size_t lcwd = STRING_LENGTH - 1;
-    char work[STRING_LENGTH];
-    char cwd[STRING_LENGTH];
-    char ocwd[STRING_LENGTH];
+    std::string_view text{value};
+    if (expanded.empty()) {
+        if (text.empty() || text.front() != '/') {
+            expanded += '/';
+        }
+    } else if (!text.empty() && text.front() == '/') {
+        text.remove_prefix(1);
+    }
+    expanded.append(text);
+}
 
-    if (strchr(path, '$') == nullptr) {
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No embedded environment variables detected\n");
-        return;
+int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path, size_t capacity)
+{
+    if (path == nullptr || capacity == 0) {
+        return 0;
     }
 
-    if (getcwd(ocwd, lcwd) == nullptr) {    // Current Working Directory
+    const size_t length = strnlen(path, capacity);
+    if (length == capacity) {
+        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
+    }
+
+    if (memchr(path, '$', length) == nullptr) {
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No embedded environment variables detected\n");
+        return 0;
+    }
+
+    char ocwd[STRING_LENGTH];
+    if (getcwd(ocwd, STRING_LENGTH - 1) == nullptr) {    // Current Working Directory
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Unable to identify PWD!\n");
-        return;
+        return 0;
     }
 
     if (chdir(path) == 0) {            // Change to path directory
         // The Current Working Directory is now the resolved directory name
-        char* pcwd = getcwd(cwd, lcwd);
+        char cwd[STRING_LENGTH];
+        const bool resolved = getcwd(cwd, STRING_LENGTH - 1) != nullptr;
 
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Expanding embedded environment variable:\n");
         UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "from: %s\n", path);
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "to: %s\n", cwd);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "to: %s\n", resolved ? cwd : "");
 
-        if (pcwd != nullptr) {
-            strcpy(path, cwd);    // The expanded path
-        }
         if (chdir(ocwd) != 0) {
             // Return to the Original WD
             UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "failed to reset working directory\n");
         }
-    } else {
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "expandEnvironmentvariables: Direct substitution! \n");
-
-        char* fp = nullptr, * env, * fp1;
-        char work1[STRING_LENGTH];
-
-        if (path[0] == '$' ||
-            (fp = strchr(&path[1], '$')) != nullptr) {    // Search for a $ character
-
-            if (fp != nullptr) {
-                strncpy(work, path, fp - path);
-                work[fp - path] = '\0';
-
-                if ((fp1 = strchr(fp, '/')) != nullptr) {
-                    strncpy(work1, fp + 1, fp1 - fp - 1);
-                    work1[fp1 - fp - 1] = '\0';
-                } else { strcpy(work1, fp + 1); }
-
-                if ((env = getenv(work1)) != nullptr) {
-                    if (env[0] == '/') {
-                        strcpy(work1, env + 1);
-                    } else {
-                        strcat(work1, env);
-                    }
-                }
-
-                strcat(work, work1);
-                strcat(work, fp1);
-                strcpy(path, work);
+        if (resolved) {
+            if (strlen(cwd) >= capacity) {
+                UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
             }
-
-            if (path[0] == '$') {
-                work1[0] = '\0';
-                if ((fp = strchr(path, '/')) != nullptr) {
-                    strncpy(work, path + 1, fp - path - 1);
-                    work[fp - path - 1] = '\0';
-                    strcpy(work1, fp);
-                } else { strcpy(work, path + 1); }
-
-                if ((env = getenv(work)) != nullptr) {    // Check for Environment Variable
-                    if (env[0] == '/') {
-                        strcpy(work, env);
-                    } else {
-                        strcpy(work, "/");
-                        strcat(work, env);
-                    }
-                }
-                strcat(work, work1);
-                strcpy(path, work);
-            }
+            strcpy(path, cwd);    // The expanded path
         }
-
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Expanding to: %s\n", path);
+        return 0;
     }
+
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "expandEnvironmentvariables: Direct substitution! \n");
+
+    // Each '$' starts a variable name, which runs to the next '/' (or the end). A name that is empty or not set in the
+    // server's environment is left as it was written
+    std::string expanded;
+    for (size_t i = 0; i < length;) {
+        if (path[i] != '$') {
+            expanded += path[i++];
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < length && path[end] != '/') {
+            ++end;
+        }
+        const std::string name(path + i + 1, end - i - 1);
+        const char* value = name.empty() ? nullptr : getenv(name.c_str());
+        if (value != nullptr) {
+            append_variable_value(expanded, value);
+        } else {
+            expanded.append(path + i, end - i);
+        }
+        i = end;
+    }
+
+    // A result that does not fit is an error, never a truncated path: that could name a different file
+    if (expanded.size() >= capacity) {
+        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Path of %zu characters does not fit in %zu after expansion\n", expanded.size(),
+                     capacity - 1);
+        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long after expanding environment variables!");
+    }
+    memcpy(path, expanded.c_str(), expanded.size() + 1);
+
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Expanding to: %s\n", path);
+    return 0;
+}
+
+// For callers that have no error return: the buffer is a STRING_LENGTH one. A path that would not fit is left as it was
+void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
+{
+    // As before, a path with no '$' in it is not looked at, so a caller that ignores errors never gets one for it
+    if (path == nullptr || memchr(path, '$', strnlen(path, STRING_LENGTH)) == nullptr) {
+        return;
+    }
+    udaExpandEnvironmentVariablesBounded(diag, path, STRING_LENGTH);
 }
 
 // An empty or '*' value means the bound is not given. Otherwise throws std::invalid_argument or std::out_of_range

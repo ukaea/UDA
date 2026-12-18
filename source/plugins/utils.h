@@ -31,6 +31,14 @@ LIBRARY_API int udaOpenDownloadableFile(IDAM_PLUGIN_INTERFACE* plugin_interface,
                                         FILE** file);
 
 /**
+ * As udaOpenDownloadableFile() for a path that was expanded from the one the client sent (environment variables in it
+ * replaced): the file opened is expanded_path, but a refusal reports requested_path, as the client wrote it, so that
+ * the client is not told the server-side name. The server log may still show the expanded path.
+ */
+LIBRARY_API int udaOpenDownloadableFileForRequest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* expanded_path,
+                                                  const char* requested_path, FILE** file);
+
+/**
  * Legacy form of udaCheckAllowedPath(), kept for existing plugin binaries. It returns the same codes but its error
  * details and log messages are dropped (libuda_plugins has no error stack or logger of its own), so the client only
  * sees the server's generic "Request failed with error code N" message.

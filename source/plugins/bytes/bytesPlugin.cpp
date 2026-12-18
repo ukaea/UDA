@@ -2,6 +2,7 @@
 
 #include <clientserver/stringUtils.h>
 #include <clientserver/makeRequestBlock.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/initStructs.h>
 #include <exception>
 #include <plugins/utils.h>
@@ -12,6 +13,7 @@
 
 #include <boost/algorithm/string.hpp>
 #include <cerrno>
+#include <cstring>
 #include <string>
 #include <regex>
 #include <sys/stat.h>
@@ -187,18 +189,36 @@ int BytesPlugin::max_interface_version(IDAM_PLUGIN_INTERFACE* plugin_interface)
 //----------------------------------------------------------------------------------------
 // Add functionality here ....
 
-int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
+// Copies the client's path argument into tmp_path and expands environment variables in it. A path, before or after
+// expansion, that does not fit is refused: a truncated path could name a different file
+static int expand_path_argument(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* path, char (&tmp_path)[MAXPATH])
 {
-    const ENVIRONMENT* environment = plugin_interface->environment;
+    if (strlen(path) >= sizeof(tmp_path)) {
+        UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, SOURCE_ARG_TOO_LONG, "The path is too long!");
+    }
+    strcpy(tmp_path, path);
+    const UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    const int rc = udaExpandEnvironmentVariablesBounded(&diag, tmp_path, sizeof(tmp_path));
+    if (rc != 0) {
+        return rc;
+    }
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    return 0;
+}
 
-    //----------------------------------------------------------------------
-    // Block Access to External Users
-
-    if (environment->external_user) {
-        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", path.c_str());
+// Block Access to External Users: first, before the path is looked at or expanded
+static int block_external_users(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* requested_path)
+{
+    if (plugin_interface->environment->external_user) {
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", requested_path);
         UDA_PLUGIN_RAISE_ERROR(plugin_interface, "This Service is Disabled");
     }
+    return 0;
+}
 
+// Tests the expanded path, before anything is opened
+int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
+{
     //----------------------------------------------------------------------
     // Test the filepath
 
@@ -233,17 +253,22 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     bool opaque = findValue(&plugin_interface->request_data->nameValueList, "opaque");
 
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
+
     char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
-    udaExpandEnvironmentVariables(&diag, tmp_path);
-    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
+    if (rc != 0) {
+        return rc;
+    }
 
     if (checksum == nullptr) {
         checksum = "";
     }
 
-    int rc = check_path(plugin_interface, tmp_path);
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
@@ -252,7 +277,7 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
     auto entry = file_map_.find(tmp_path);
     if (entry == file_map_.end()) {
         FILE* opened = nullptr;
-        rc = udaOpenDownloadableFile(plugin_interface, tmp_path, &opened);
+        rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
         if (rc != 0) {
             return rc;
         }
@@ -281,19 +306,24 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     const char* path = "";
     UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, plugin_interface->request_data->nameValueList, path, String);
 
-    char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
-    udaExpandEnvironmentVariables(&diag, tmp_path);
-    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
 
-    int rc = check_path(plugin_interface, tmp_path);
+    char tmp_path[MAXPATH];
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
+    if (rc != 0) {
+        return rc;
+    }
+
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
 
     FILE* opened = nullptr;
-    rc = udaOpenDownloadableFile(plugin_interface, tmp_path, &opened);
+    rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
     if (rc != 0) {
         return rc;
     }

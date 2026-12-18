@@ -80,6 +80,9 @@ for the current rules.
   its own, and refuses plugins registered for a newer one. Under a version 1 host, `UDA_PLUGIN_LOG` does nothing.
 - **Downloadable files.** `check_allowed_path()` is deprecated and no longer reports why a path was refused;
   `udaCheckAllowedPath()` and the new `udaOpenDownloadableFile()` record the reason on the plugin interface.
+  A plugin that expands environment variables in the path first should call `udaOpenDownloadableFileForRequest()` with
+  both names, so that a refusal quotes the path as the client sent it; and `udaExpandEnvironmentVariablesBounded()`,
+  which takes the buffer size and fails, leaving the path as it was, if the expanded path does not fit.
 - **Argument lookup.** `findUnsignedLongValue()` treats a negative value as not supplied.
 - **Subsetting.** A malformed subset (for example a non-integer index or too many `:` elements) now fails the
   request with an error instead of being misread. Index ranges are checked: a zero stride or a start outside the

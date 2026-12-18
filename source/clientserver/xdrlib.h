@@ -32,6 +32,12 @@ int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);
 
+// For a string held in `size` bytes of a structure, with no terminator when it fills them (as a sender may leave it).
+// Sends as WrapXDRString does with `maxlen`. Receives up to `maxlen` characters into a scratch buffer and stores at most
+// `size` bytes of them, so nothing is written past the field.
+int WrapXDRCharRow(XDR* xdrs, char* field, int size, int maxlen);
+int WrapXDRFixedString(XDR* xdrs, const char* field, int size);
+
 // Largest bearer token the authentication block carries, in bytes. Enforced on encode
 // and decode; the client checks it up front so an oversized token gets a clear error.
 #define UDA_MAX_AUTH_PAYLOAD_LENGTH 16384u

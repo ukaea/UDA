@@ -872,7 +872,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                             } else {
                                 shape = nullptr;
                             }
-                            d = (char*)malloc(count * sizeof(char));
+                            d = (char*)malloc(count * sizeof(char) + 1);
                             addMalloc2(logmalloclist, (void*)d, count, sizeof(char), "char", rank, shape);
                             *p = (VOIDTYPE)d;                           // Save pointer: data will be written here
                         } else { break; }
@@ -974,7 +974,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                     if (xdrs->x_op == XDR_DECODE) {                     // Allocate Heap for Data
                         rc = rc && xdr_int(xdrs, &count);               // Count is known from the client's malloc log and passed by the sender
                         if (count > 0) {
-                            d = (char*)malloc(count * sizeof(char));
+                            d = (char*)malloc(count * sizeof(char) + 1);
                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                             *p = (VOIDTYPE)d;                           // Save pointer: data will be written here
                         } else { break; }
@@ -1024,7 +1024,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                     if (count > 0) rc = rc && WrapXDRString(xdrs, d, count);
                 } else {
                     if (userdefinedtype->compoundfield[j].rank == 1) {        // Element is a Regular String
-                        rc = rc && WrapXDRString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                        rc = rc && WrapXDRCharRow(xdrs, (char*)p, userdefinedtype->compoundfield[j].count,
+                                                      userdefinedtype->compoundfield[j].count);
                     } else {
                         // Element is an Array of Strings of fixed max size
                     }
@@ -1061,7 +1062,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                                 for (istr = 0; istr < nstr; istr++) {
                                     rc = rc && xdr_int(xdrs, &count);
                                     if (count > 0) {
-                                        d = (char*)malloc(count * sizeof(char));
+                                        d = (char*)malloc(count * sizeof(char) + 1);
                                         addMalloc(logmalloclist, (void*)d, count, sizeof(char), "char");
                                         rc = rc && WrapXDRString(xdrs, d, count);
                                         str[istr] = d;
@@ -1090,7 +1091,12 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                             for (istr = 0;
                                  istr < nstr; istr++) {            // Receive individual String lengths, then the string
                                 rc = rc && xdr_int(xdrs, &count);
-                                strarr[istr] = (char*)malloc(count * sizeof(char));
+                                if (rc && count < 0) rc = 0;    // a length from the wire: refuse a negative one
+                                if (!rc) {
+                                    strarr[istr] = nullptr;
+                                    break;
+                                }
+                                strarr[istr] = (char*)malloc(count * sizeof(char) + 1);
                                 addMalloc(logmalloclist, (void*)strarr[istr], count, sizeof(char), "STRING");
                                 rc = rc && WrapXDRString(xdrs, strarr[istr], count);
                                 if (rank == 0 && nstr == 1) {
@@ -1170,7 +1176,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                         if (userdefinedtype->compoundfield[j].rank == 1 &&
                             strcmp(userdefinedtype->compoundfield[j].type, "STRING *") !=
                             0) {    // Element is a Single String
-                            rc = rc && WrapXDRString(xdrs, (char*)p, userdefinedtype->compoundfield[j].count);
+                            rc = rc && WrapXDRCharRow(xdrs, (char*)p, userdefinedtype->compoundfield[j].count,
+                                                      userdefinedtype->compoundfield[j].count);
                         } else {                        // Element is a String Array: Treat as Rank 1 array
                             if (userdefinedtype->compoundfield[j].rank == 1 &&
                                 STR_EQUALS(userdefinedtype->compoundfield[j].type, "STRING *")) {
@@ -1180,7 +1187,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                                     if (xdrs->x_op == XDR_DECODE) {
                                         rc = rc && xdr_int(xdrs, &count);            // Arbitrary String length
                                         if (count > 0) {
-                                            d = (char*)malloc(count * sizeof(char));
+                                            d = (char*)malloc(count * sizeof(char) + 1);
                                             addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                             rc = rc && WrapXDRString(xdrs, d, count);
                                             str[istr] = d;
@@ -1204,8 +1211,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                                 }
                                 for (istr = 0;
                                      istr < nstr; istr++) {                    // send/receive individual strings
-                                    rc = rc && WrapXDRString(xdrs, &str[istr * stride],
-                                                             userdefinedtype->compoundfield[j].count);
+                                    rc = rc && WrapXDRCharRow(xdrs, &str[istr * stride], stride,
+                                                      userdefinedtype->compoundfield[j].count);
                                 }
                             }
                         }
@@ -1214,7 +1221,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                             rc = rc && xdr_int(xdrs,
                                                &count);            // Count is known from the client's malloc log and passed by the sender
                             if (count > 0) {
-                                d = (char*)malloc(count * sizeof(char));
+                                d = (char*)malloc(count * sizeof(char) + 1);
                                 addMalloc(logmalloclist, (void*)d, count, sizeof(char), "STRING");
                                 *p = (VOIDTYPE)d;                    // Save pointer: data will be written here
                             } else { break; }
