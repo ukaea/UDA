@@ -1026,7 +1026,7 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                         if (STR_EQUALS(userdefinedtype->compoundfield[j].type, "STRING *")) {
                             rc = rc && xdr_int(xdrs, &nstr);        // Number of strings
                             if (nstr > 0) {
-                                auto str = (char**)received_alloc(nstr, sizeof(char*), 0);
+                                auto str = (char**)received_alloc(nstr, sizeof(char*), 0, true);
                                 if (str == nullptr) {
                                     rc = 0;
                                     break;
@@ -1057,7 +1057,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                         rc = rc && xdr_int(xdrs,
                                            &nstr);            // nstr (count) is known from the client's malloc log and passed by the sender
                         if (nstr > 0) {
-                            strarr = (char**)received_pointer_array(xdrs, logmalloclist, nstr, sizeof(char*), 0, "STRING", &rank, &shape);
+                            strarr = (char**)received_pointer_array(xdrs, logmalloclist, nstr, sizeof(char*), 0, "STRING", &rank, &shape,
+                                                           true);
                             if (strarr == nullptr) {
                                 rc = 0;
                                 break;

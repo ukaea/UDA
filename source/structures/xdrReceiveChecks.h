@@ -28,20 +28,20 @@ inline bool received_bytes(long long count, size_t elem, size_t extra, size_t* b
     return true;
 }
 
-// Allocates `count` elements, or returns nullptr (with nothing left allocated) when the size is not representable or the
+// Allocates `count` elements (zeroed when asked, as an array of pointers is), or returns nullptr (with nothing left allocated) when the size is not representable or the
 // allocation fails
-inline char* received_alloc(long long count, size_t elem, size_t extra)
+inline char* received_alloc(long long count, size_t elem, size_t extra, bool zeroed = false)
 {
     size_t bytes = 0;
     if (!received_bytes(count, elem, extra, &bytes)) return nullptr;
-    return static_cast<char*>(malloc(bytes ? bytes : 1));
+    return static_cast<char*>(zeroed ? calloc(bytes ? bytes : 1, 1) : malloc(bytes ? bytes : 1));
 }
 
 // The rest of the header of a pointer array whose count has been read: the rank, the shape when the rank is above one,
 // then storage for the data, which is entered in the malloc log with its shape. Returns the data, or nullptr with
 // nothing allocated when the rank is too large, the stream ends, or an allocation fails.
 inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmalloclist, int count, size_t elem, size_t extra,
-                                    const char* type, int* rank, int** shape)
+                                    const char* type, int* rank, int** shape, bool zeroed = false)
 {
     *shape = nullptr;
     if (!xdr_int(xdrs, rank)) return nullptr;
@@ -55,7 +55,7 @@ inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmalloclist, int
         }
         *shape = s;
     }
-    char* d = received_alloc(count, elem, extra);
+    char* d = received_alloc(count, elem, extra, zeroed);
     if (d == nullptr) {
         free(*shape);
         *shape = nullptr;

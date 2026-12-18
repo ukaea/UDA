@@ -13,6 +13,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #ifdef __APPLE__
@@ -320,4 +321,101 @@ TEST_CASE("a received list of structure definitions with a negative count is ref
     initUserDefinedTypeList(&received);
     CHECK_FALSE(xdr_userdefinedtypelist(&wire.xdrs, &received, true));
     CHECK(received.listCount == 0);
+}
+
+//--------------------------------------------------------------------------------------------------------------------
+// Arrays of strings: entries not received are left empty
+
+namespace {
+
+struct StringPointer
+{
+    char** strings;
+};
+
+struct StringPointerType
+{
+    USERDEFINEDTYPE type;
+    explicit StringPointerType(const char* type_name)
+    {
+        initUserDefinedType(&type);
+        std::strcpy(type.name, "STRINGS");
+        COMPOUNDFIELD field;
+        initCompoundField(&field);
+        std::strcpy(field.name, "strings");
+        std::strcpy(field.type, type_name);
+        field.atomictype = UDA_TYPE_STRING;
+        field.pointer = 1;
+        field.count = 1;
+        field.size = sizeof(char**);
+        addCompoundField(&type, field);
+        type.size = sizeof(char**);
+    }
+    ~StringPointerType() { free(type.compoundfield); }
+};
+
+void put_string(Wire& wire, const char* text)
+{
+    wire.put(static_cast<int>(std::strlen(text)) + 1);
+    char* copy = const_cast<char*>(text);
+    REQUIRE(xdr_string(&wire.xdrs, &copy, 100));
+}
+
+} // namespace
+
+TEST_CASE("entries of an array of strings that were not received are null after a refused decode", "[structured-data]")
+{
+    EACH_CODEC();
+    // "STRING *" is a pointer to pointers (no shape on the wire), "STRING" an array whose shape follows its count
+    for (const char* type_name : {"STRING *", "STRING"}) {
+        INFO(type_name);
+        Wire wire;
+        wire.put(1);    // there is data
+        wire.put(3);    // three strings
+        if (std::strcmp(type_name, "STRING") == 0) wire.put(0);    // rank
+        put_string(wire, "hello");
+        wire.put(-1);    // the second has a negative length
+
+        // Storage of the size of the array of three pointers, as it was left by an earlier use
+        void* dirty = malloc(3 * sizeof(char*));
+        std::memset(dirty, 0xAA, 3 * sizeof(char*));
+        free(dirty);
+
+        StringPointerType receiver(type_name);
+        StringPointer out = {nullptr};
+        LOGMALLOCLIST mallocs;
+        initLogMallocList(&mallocs);
+        wire.rewind_for_decode();
+        CHECK_FALSE(run(codec, &wire.xdrs, &mallocs, &receiver.type, &out));
+        REQUIRE(out.strings != nullptr);
+        CHECK(out.strings[1] == nullptr);
+        CHECK(out.strings[2] == nullptr);
+        freeMallocLogList(&mallocs);
+    }
+}
+
+TEST_CASE("an array of strings round trips", "[structured-data]")
+{
+    EACH_CODEC();
+    for (const char* type_name : {"STRING *", "STRING"}) {
+        INFO(type_name);
+        Wire wire;
+        wire.put(1);
+        wire.put(3);
+        if (std::strcmp(type_name, "STRING") == 0) wire.put(0);
+        put_string(wire, "alpha");
+        put_string(wire, "");
+        put_string(wire, "gamma");
+
+        StringPointerType receiver(type_name);
+        StringPointer out = {nullptr};
+        LOGMALLOCLIST mallocs;
+        initLogMallocList(&mallocs);
+        wire.rewind_for_decode();
+        REQUIRE(run(codec, &wire.xdrs, &mallocs, &receiver.type, &out));
+        REQUIRE(out.strings != nullptr);
+        CHECK(std::string(out.strings[0]) == "alpha");
+        CHECK(std::string(out.strings[2]) == "gamma");
+        freeMallocLogList(&mallocs);
+    }
 }
