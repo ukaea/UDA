@@ -147,7 +147,7 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   `test_tcp_connection()` is a TCP-only check.
 
 **Limits and robustness.**
-- An invalid or out-of-range subset in a request is reported to the client as an error.
+- A subset's bounds and stride are checked before it is applied (see the subset entries above).
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the
