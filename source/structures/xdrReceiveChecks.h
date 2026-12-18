@@ -19,7 +19,7 @@
 constexpr int RECEIVED_RANK_MAX = 1024;
 
 // The bytes for `count` elements of `elem` bytes and `extra` more, or false when that is not representable
-inline bool received_bytes(long long count, size_t elem, size_t extra, size_t* bytes)
+static inline bool received_bytes(long long count, size_t elem, size_t extra, size_t* bytes)
 {
     if (count < 0) return false;
     const auto n = static_cast<unsigned long long>(count);
@@ -30,7 +30,7 @@ inline bool received_bytes(long long count, size_t elem, size_t extra, size_t* b
 
 // Allocates `count` elements (zeroed when asked, as an array of pointers is), or returns nullptr (with nothing left allocated) when the size is not representable or the
 // allocation fails
-inline char* received_alloc(long long count, size_t elem, size_t extra, bool zeroed = false)
+static inline char* received_alloc(long long count, size_t elem, size_t extra, bool zeroed = false)
 {
     size_t bytes = 0;
     if (!received_bytes(count, elem, extra, &bytes)) return nullptr;
@@ -40,7 +40,7 @@ inline char* received_alloc(long long count, size_t elem, size_t extra, bool zer
 // The rest of the header of a pointer array whose count has been read: the rank, the shape when the rank is above one,
 // then storage for the data, which is entered in the malloc log with its shape. Returns the data, or nullptr with
 // nothing allocated when the rank is too large, the stream ends, or an allocation fails.
-inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmalloclist, int count, size_t elem, size_t extra,
+static inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmalloclist, int count, size_t elem, size_t extra,
                                     const char* type, int* rank, int** shape, bool zeroed = false)
 {
     *shape = nullptr;

@@ -630,9 +630,7 @@ TEST_CASE("a received fixed array of strings that runs past the structure is ref
 
 TEST_CASE("a definition sized from a summed count cannot hold the array it describes and is refused", "[structured-data]")
 {
-    // parseIncludeFile gives an array the sum of its dimensions as its count (11 for [3][8]) and sizes the structure from
-    // it, so a structure it describes with such a field is smaller than the array: receiving 24 bytes into it would
-    // overwrite what follows
+    // A structure smaller than the array it holds is refused, however its count was arrived at
     Layout sent("S", Style::Unit);
     sent.type.compoundfield[0].count = 3 + 8;
     sent.type.size = 11;
