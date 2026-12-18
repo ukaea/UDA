@@ -28,6 +28,11 @@ int protocolVersionTypeTest(int protocolVersion, int type);
 // Relabel CAPNP blocks as UDA_TYPE_UNSIGNED_CHAR (same bytes) for peers older than protocol 9
 void legacyCapnpFallback(DATA_BLOCK_LIST* data_block_list, int protocolVersion);
 
+// Deprecated, to be removed at the next ABI break (3.0). Nothing in UDA calls it. It states no size for `sp`: a string
+// received into a caller's buffer is limited to MAX_STRING_LENGTH characters, and the terminator is written after them.
+// Use WrapXDRString (any string, with its limit) or WrapXDRFixedString (a string held in a fixed array) instead.
+// The warning is on only when UDA_PLUGIN_DEPRECATION_WARNINGS is defined, as for the deprecated plugin API.
+UDA_PLUGIN_DEPRECATED("use WrapXDRString(xdrs, sp, maxlen) or WrapXDRFixedString(xdrs, field, size)")
 int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);

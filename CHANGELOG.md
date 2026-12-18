@@ -186,6 +186,11 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - `refused_requests.log` and `auth.log` are opened close-on-exec, so processes the server starts do not
   inherit them.
 
+**Deprecations.**
+- `wrap_string()` in the installed header `clientserver/xdrlib.h` is deprecated and will be removed at the
+  next ABI break (3.0). It has no caller in UDA and no stated buffer size. Use `WrapXDRString()` or
+  `WrapXDRFixedString()`, which take the limit. The function itself is unchanged.
+
 **Logs.**
 - Timestamps are UTC with six-digit microseconds. Server log files are opened in append mode
   (`UDA_LOG_MODE=w` restores truncation). `refused_requests.log` is always created. Check log parsers and
