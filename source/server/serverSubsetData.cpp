@@ -616,7 +616,7 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
 
         char* new_errlo;
 
-        if (data_block->error_type != UDA_TYPE_UNKNOWN && dim->errlo != nullptr) {
+        if (data_block->error_type != UDA_TYPE_UNKNOWN && data_block->errlo != nullptr) {
             if ((ierr = apply_sub_setting(diag, data_block->dims, data_block->rank, dim_id, data_block->errlo,
                                             data_block->data_n, data_block->error_type, not_operation,
                                             start, end, start1, end1, stride, &n, (void**)&new_errlo)) != 0) {

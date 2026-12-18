@@ -2,7 +2,10 @@
 SUBSET function of the server-side plugin, and XML subset actions), and the same connection then serves a normal request.
 A supported operation still works. One server process (as under inetd) serves every request of the test.
 
-Usage: server_integration.py <server> <client-library> <bytes-plugin-library>"""
+The signal's upper and lower errors are subset with its data, on both routes that subset it, and returned for the selected
+positions.
+
+Usage: server_integration.py <server> <client-library> <bytes-plugin-library> [<test-plugin-library>]"""
 import ctypes
 import os
 from pathlib import Path
@@ -17,7 +20,7 @@ SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
 CONTENT = bytes(range(200))
 
 
-def client(library, port, data_file):
+def client(library, port, data_file, with_test_plugin="0"):
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamDataNum.argtypes = [ctypes.c_int]
@@ -28,6 +31,10 @@ def client(library, port, data_file):
     uda.getIdamServerErrorStackSize.restype = ctypes.c_int
     uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
     uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
+    for name in ("getIdamDataErrHi", "getIdamDataErrLo"):
+        getattr(uda, name).argtypes = [ctypes.c_int]
+        getattr(uda, name).restype = ctypes.c_void_p
+    uda.getIdamDataErrAsymmetry.argtypes = [ctypes.c_int]
 
     def get(signal, source=""):
         return uda.idamGetAPIWithHost(signal.encode(), source.encode(), b"127.0.0.1", int(port))
@@ -50,6 +57,29 @@ def client(library, port, data_file):
 
     normal_request()
 
+    def doubles(address, count):
+        return list(ctypes.cast(address, ctypes.POINTER(ctypes.c_double))[:count])
+
+    if with_test_plugin == "1":
+        # TESTPLUGIN::asymerrtest(): data i, upper errors 100 + i, lower errors 200 + i, i = 0..9
+        for signal in ("TESTPLUGIN::asymerrtest()[2:8:2]", 'SS::SUBSET("TESTPLUGIN::asymerrtest()", [2:8:2])'):
+            handle = get(signal)
+            assert handle >= 0, (signal, errors())
+            assert uda.getIdamDataNum(handle) == 3, signal
+            assert uda.getIdamDataErrAsymmetry(handle) == 1, signal
+            assert doubles(uda.getIdamData(handle), 3) == [2.0, 4.0, 6.0], signal
+            assert doubles(uda.getIdamDataErrHi(handle), 3) == [102.0, 104.0, 106.0], signal
+            assert doubles(uda.getIdamDataErrLo(handle), 3) == [202.0, 204.0, 206.0], signal
+            normal_request()
+
+        # No request syntax selects elements by value yet (the executor has the branch): each form is an error reply
+        for operation in (">=3", "<5", "!=3", ">3.5", "<=2", "~=4"):
+            for signal in (f"TESTPLUGIN::asymerrtest()[{operation}]",
+                           f'SS::SUBSET("TESTPLUGIN::asymerrtest()", [{operation}])',
+                           f'SS::SUBSET("TESTPLUGIN::asymerrtest()", [bound={operation}])'):
+                assert get(signal) < 0, f"a value subset was accepted: {signal}"
+            normal_request()
+
     # forms the parser has no branch for, an index that does not fit, and text that is not a number
     for operation in (">=1", "<=0.5", "!=3", "=2", "abc", "99999999999999999999", "1:abc"):
         handle = get(subset_function % (data_file, operation))
@@ -64,7 +94,7 @@ def client(library, port, data_file):
         normal_request()
 
 
-def integration(server, library, plugin):
+def integration(server, library, plugin, test_plugin=None):
     with tempfile.TemporaryDirectory(prefix="uda-subset-parse-") as temporary:
         root = Path(temporary).resolve()
         allowed = root / "allowed"
@@ -73,12 +103,20 @@ def integration(server, library, plugin):
         data_file.write_bytes(CONTENT)
         configuration = root / "plugins.conf"
         configuration.write_text(f"BYTES,function,bytesPlugin,{Path(plugin).name},*,2,1,1,Bytes,BYTES::read()\n")
+        plugin_dir = root / "plugins"      # the server loads every plugin library from one directory
+        plugin_dir.mkdir()
+        for library_file in (plugin, test_plugin):
+            if library_file:
+                (plugin_dir / Path(library_file).name).symlink_to(Path(library_file).resolve())
+        if test_plugin:
+            with configuration.open("a") as lines:
+                lines.write(f"TESTPLUGIN,function,testplugin,{Path(test_plugin).name},*,1,1,1,Test,testplugin::help()\n")
 
         base = {key: value for key, value in os.environ.items()
                 if not key.startswith("UDA_") and key not in ("LD_PRELOAD", "EXTERNAL_USER")}
         server_env = dict(base)
         server_env.update(UDA_LOG=temporary, UDA_LOG_LEVEL="DEBUG", UDA_LOG_MODE="a",
-                          UDA_PLUGIN_CONFIG=str(configuration), UDA_PLUGIN_DIR=str(Path(plugin).parent),
+                          UDA_PLUGIN_CONFIG=str(configuration), UDA_PLUGIN_DIR=str(plugin_dir),
                           UDA_SERVER_SSL_AUTHENTICATE="OFF", UDA_CLIENT_SSL_AUTHENTICATE="OFF", UDA_LANDLOCK="false",
                           UDA_DOWNLOADABLE_PATHS=str(allowed))
         client_env = dict(base)
@@ -97,7 +135,7 @@ def integration(server, library, plugin):
             listener.listen(1)
             listener.settimeout(15 * SCALE)
             request = subprocess.Popen([sys.executable, __file__, "--client", library, str(listener.getsockname()[1]),
-                                        str(data_file)], env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                        str(data_file), "1" if test_plugin else "0"], env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             process = None
             try:
                 try:
@@ -125,4 +163,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4])
+        integration(*sys.argv[1:5])

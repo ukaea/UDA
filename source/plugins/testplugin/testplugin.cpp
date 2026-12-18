@@ -157,6 +157,8 @@ static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+
+static int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
 static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank);
 
@@ -368,6 +370,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_workerstart(plugin_interface);
     } else if (STR_IEQUALS(request->function, "array1dtest")) {
         err = do_array1dtest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "asymerrtest")) {
+        err = do_asymerrtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "baddimtest")) {
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
     } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
@@ -4147,6 +4151,43 @@ int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     initDimBlock(data_block->dims);
     data_block->dims[0].dim_n = 100;
+    data_block->dims[0].data_type = UDA_TYPE_INT;
+    data_block->dims[0].compressed = 1;
+    data_block->dims[0].dim0 = 0;
+    data_block->dims[0].diff = 1;
+
+    return 0;
+}
+
+// Ten values with different upper and lower errors, each identifying its position: data i, upper errors 100 + i and
+// lower errors 200 + i. The dimension has no errors of its own.
+int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+
+    initDataBlock(data_block);
+
+    constexpr int N = 10;
+    auto data = (double*)malloc(N * sizeof(double));
+    auto errhi = (double*)malloc(N * sizeof(double));
+    auto errlo = (double*)malloc(N * sizeof(double));
+    for (int i = 0; i < N; ++i) {
+        data[i] = i;
+        errhi[i] = 100 + i;
+        errlo[i] = 200 + i;
+    }
+    data_block->data = (char*)data;
+    data_block->data_n = N;
+    data_block->data_type = UDA_TYPE_DOUBLE;
+    data_block->error_type = UDA_TYPE_DOUBLE;
+    data_block->errasymmetry = 1;
+    data_block->errhi = (char*)errhi;
+    data_block->errlo = (char*)errlo;
+    data_block->rank = 1;
+    data_block->dims = (DIMS*)malloc(sizeof(DIMS));
+
+    initDimBlock(data_block->dims);
+    data_block->dims[0].dim_n = N;
     data_block->dims[0].data_type = UDA_TYPE_INT;
     data_block->dims[0].compressed = 1;
     data_block->dims[0].dim0 = 0;

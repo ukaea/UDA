@@ -75,7 +75,7 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_pl
     enable_testing()
     add_test( NAME SubsetParse_server_integration
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/subset_parse/server_integration.py
-      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> )
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> $<TARGET_FILE:testplugin_plugin> )
     set_tests_properties( SubsetParse_server_integration PROPERTIES TIMEOUT 180 )
   endif()
 endif()

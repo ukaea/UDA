@@ -843,3 +843,89 @@ TEST_CASE("rank-2 large strides along either dimension", "[stride_large]")
         CHECK(data_values(db) == c.data);
     }
 }
+
+// The errors of the signal are subset with its data: the upper and the lower errors of the selected elements are
+// returned, each from its own array, whether or not the dimension has errors of its own.
+namespace {
+
+// Data i*10, upper errors 100+i, lower errors 200+i, so that every array tells which positions it holds
+void make_asymmetric_errors(DATA_BLOCK& db, int n, bool dimension_errors)
+{
+    make_rank1(db, n, false);
+    db.error_type = UDA_TYPE_DOUBLE;
+    db.errasymmetry = 1;
+    auto* hi = (double*)std::malloc(n * sizeof(double));
+    auto* lo = (double*)std::malloc(n * sizeof(double));
+    for (int i = 0; i < n; ++i) {
+        hi[i] = 100 + i;
+        lo[i] = 200 + i;
+    }
+    db.errhi = (char*)hi;
+    db.errlo = (char*)lo;
+    if (dimension_errors) {
+        db.dims[0].error_type = UDA_TYPE_DOUBLE;
+        db.dims[0].errhi = (char*)make_array<double>(n, 1.0);
+        db.dims[0].errlo = (char*)make_array<double>(n, 1.0);
+        for (int i = 0; i < n; ++i) {
+            ((double*)db.dims[0].errhi)[i] = 300 + i;
+            ((double*)db.dims[0].errlo)[i] = 400 + i;
+        }
+    }
+}
+
+V values(const char* array, int n)
+{
+    return V((const double*)array, (const double*)array + n);
+}
+
+} // namespace
+
+TEST_CASE("the lower errors are subset with the upper errors", "[lower_errors]")
+{
+    for (bool dimension_errors : {false, true}) {
+        INFO("dimension errors " << dimension_errors);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_asymmetric_errors(db, 10, dimension_errors);
+        auto a = make_action(make_subset(0, 2, 8, 2));      // positions 2, 4, 6
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        REQUIRE(db.data_n == 3);
+        CHECK(values(db.data, 3) == V{20, 40, 60});
+        CHECK(values(db.errhi, 3) == V{102, 104, 106});
+        CHECK(values(db.errlo, 3) == V{202, 204, 206});
+        if (dimension_errors) {
+            REQUIRE(db.dims[0].dim_n == 3);
+            CHECK(values(db.dims[0].errhi, 3) == V{302, 304, 306});
+            CHECK(values(db.dims[0].errlo, 3) == V{402, 404, 406});
+        }
+    }
+}
+
+TEST_CASE("the lower errors are subset when the upper errors are absent", "[lower_errors]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_asymmetric_errors(db, 10, true);
+    std::free(db.errhi);
+    db.errhi = nullptr;
+    auto a = make_action(make_subset(0, 5, 10, 1));
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    REQUIRE(db.data_n == 5);
+    CHECK(db.errhi == nullptr);
+    CHECK(values(db.errlo, 5) == V{205, 206, 207, 208, 209});
+}
+
+TEST_CASE("an array of lower errors on the signal is not read when the signal has none", "[lower_errors]")
+{
+    // dimension errors present, signal lower errors absent: nothing for the signal's lower errors to subset
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_asymmetric_errors(db, 10, true);
+    std::free(db.errlo);
+    db.errlo = nullptr;
+    auto a = make_action(make_subset(0, 1, 4, 1));
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.errlo == nullptr);
+    CHECK(values(db.errhi, 3) == V{101, 102, 103});
+    CHECK(values(db.dims[0].errlo, 3) == V{401, 402, 403});
+}
