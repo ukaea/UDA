@@ -1196,8 +1196,8 @@ int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path
 
     // A result that does not fit is an error, never a truncated path: that could name a different file
     if (expanded.size() >= capacity) {
-        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Path of %zu characters does not fit in %zu after expansion\n", expanded.size(),
-                     capacity - 1);
+        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Path of %lu characters does not fit in %lu after expansion\n",
+                     static_cast<unsigned long>(expanded.size()), static_cast<unsigned long>(capacity - 1));
         UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long after expanding environment variables!");
     }
     memcpy(path, expanded.c_str(), expanded.size() + 1);
