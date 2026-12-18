@@ -590,6 +590,7 @@ TEST_CASE("a received fixed array of strings that runs past the structure is ref
         sent.type.compoundfield[0].count = claimed;    // the field's own extent stays within the structure
         USERDEFINEDTYPE received;
         CHECK_FALSE(receive_definition(&sent.type, &received));
+        release(&received);
     }
     // A shape whose product does not fit an int
     Layout sent("S", Style::Unit);
@@ -597,6 +598,7 @@ TEST_CASE("a received fixed array of strings that runs past the structure is ref
     sent.type.compoundfield[0].shape[1] = 1 << 20;
     USERDEFINEDTYPE received;
     CHECK_FALSE(receive_definition(&sent.type, &received));
+    release(&received);
 }
 
 TEST_CASE("a definition sized from a summed count cannot hold the array it describes and is refused", "[structured-data]")
@@ -609,4 +611,5 @@ TEST_CASE("a definition sized from a summed count cannot hold the array it descr
     sent.type.size = 11;
     USERDEFINEDTYPE received;
     CHECK_FALSE(receive_definition(&sent.type, &received));
+    release(&received);
 }
