@@ -22,7 +22,7 @@ Cancellation (including Ctrl-C) is off by default.
 
 | Function | Description |
 |:---------|:------------|
-| `int udaCancelAPI(void)` | Abort the current server session. Returns 1 if an abort was initiated, 0 if no get was in progress (idle, put, still connecting) or an abort is already pending, -1 if unsupported (fat client). Thread- and async-signal-safe. |
+| `int udaCancelAPI(void)` | Abort the current server session. Returns 1 if an abort was initiated (a get whose reply was already read still returns its data), 0 if no get was in progress (idle, put, still connecting) or an abort is already pending, -1 if unsupported (fat client). Thread- and async-signal-safe. |
 | `int udaSetInterruptCancel(int enable)` | Let Ctrl-C (SIGINT) abort a request in progress, process-wide; off by default. Returns the previous setting, or -1 if unsupported. |
 | `int udaGetInterruptCancel(void)` | The process-wide setting. |
 | `int udaSetThreadInterruptCancel(int setting)` | Override the process-wide setting for requests made on the calling thread: 1 on, 0 off, negative to follow the process-wide setting. |
@@ -71,8 +71,8 @@ request can only be read on the thread that made it.
   attacker who can inject a TCP segment with URG set can end a session without breaking TLS
   (comparable to injecting a TCP reset). Puts are protected as above; gets are simply restarted
   by the client's next request. It cannot read or alter data.
-- **Timing.** A cancel issued just as a get completes can leave the abort pending for the next
-  get on that session, which may then be cancelled instead.
+- **Timing.** A cancel issued just as a get completes can return 1 while that get returns its
+  data: check the get's own result. The session stays aborted, so the next get opens a new connection.
 - **Nested sessions.** When a server forwards a request to another server (the `uda`
   plugin), cancelling the original session stops the first server only; the downstream
   server's session is not cancelled and runs to completion.
