@@ -39,6 +39,7 @@
 
 #include "struct.h"
 
+#include <climits>
 #include <cstdlib>
 #include <stddef.h>
 
@@ -58,6 +59,7 @@
 #include <clientserver/udaErrors.h>
 
 #include "xdrUserDefinedData.h"
+#include "xdrReceiveChecks.h"
 #include "accessors.h"
 #include "detail/copyImage.h"
 
@@ -686,6 +688,64 @@ void getInitialUserDefinedTypeList(USERDEFINEDTYPELIST** anew)
 }
 
 
+// The numeric data of a field is received by its atomic type, whatever the name of the type says (and so whatever size
+// the receiver derived from the name). What is written has to lie within the structure as the receiver lays it out
+static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    // A non-pointer field of type void is received as a pointer, whatever its atomic type says (a sender has no such field)
+    if (!field.pointer && strcmp(field.type, "void") == 0 &&
+        static_cast<long long>(sizeof(void*)) > static_cast<long long>(type.size) - field.offset) {
+        return false;
+    }
+    switch (field.atomictype) {
+        case UDA_TYPE_CHAR:
+        case UDA_TYPE_UNSIGNED_CHAR:
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_UNSIGNED_SHORT:
+        case UDA_TYPE_INT:
+        case UDA_TYPE_UNSIGNED_INT:
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_LONG64:
+        case UDA_TYPE_FLOAT:
+        case UDA_TYPE_DOUBLE:
+            break;
+        default:
+            return true;
+    }
+    if (field.pointer) return true;
+    const long long elements = field.rank == 0 ? 1 : field.count;
+    const long long extent = elements * static_cast<long long>(getSizeOf(static_cast<UDA_TYPE>(field.atomictype)));
+    return extent <= static_cast<long long>(type.size) - field.offset;
+}
+
+// Strings held within a structure (not by a pointer) are received where the field lies, as many bytes as the codec
+// writes for the field's type and rank: one row after the other for a rank of 2 or more (whatever the count says), the
+// count for one string, a pointer for each of the count of an array of strings. They have to lie within the structure as
+// the receiver lays it out
+static bool string_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    if (field.pointer || (field.atomictype != UDA_TYPE_STRING && field.atomictype != UDA_TYPE_STRING2) || field.rank < 0) {
+        return true;
+    }
+    long long extent = 0;
+    if (field.atomictype == UDA_TYPE_STRING2) {
+        if (field.rank != 1) return true;
+        extent = field.count;
+    } else if (field.rank == 0) {
+        extent = sizeof(char*);
+    } else if (field.rank == 1) {
+        extent = strcmp(field.type, "STRING *") == 0 ? static_cast<long long>(field.count) * sizeof(char*) : field.count;
+    } else {
+        if (field.shape == nullptr) return true;
+        extent = 1;
+        for (int i = 0; i < field.rank; i++) {
+            extent *= field.shape[i];
+            if (extent > static_cast<long long>(type.size)) return false;
+        }
+    }
+    return extent <= static_cast<long long>(type.size) - field.offset;
+}
+
 /** Print an error message.
 *
 * @param fd The output file descriptor pointer.
@@ -728,7 +788,17 @@ int xdrAtomicData(LOGMALLOCLIST* logmalloclist, XDR* xdrs, const char* type, int
     int type_id = gettypeof(type);
     char* d;
     if (xdrs->x_op == XDR_DECODE) {
-        d = (char*)malloc(count * size);
+        // The storage must hold what the decode below writes, whatever size the sender gave for an element
+        const size_t written = getSizeOf(static_cast<UDA_TYPE>(type_id));
+        size_t stated = 0, needed = 0;
+        if (count < 0 || size < 0 || !received_bytes(count, static_cast<size_t>(size), 0, &stated) ||
+            !received_bytes(count, written, 0, &needed)) {
+            return 0;
+        }
+        d = static_cast<char*>(malloc(stated > needed ? stated : (needed ? needed : 1)));
+        if (d == nullptr) {
+            return 0;
+        }
         addMalloc(logmalloclist, (void*)d, count, size, type);
         *data = d;
     } else {
@@ -880,16 +950,30 @@ bool_t xdr_compoundfield(XDR* xdrs, COMPOUNDFIELD* str)
     rc = rc && WrapXDRString(xdrs, (char*)str->name, MAXELEMENTNAME - 1);
     rc = rc && WrapXDRString(xdrs, (char*)str->desc, MAXELEMENTNAME - 1);
     if (!rc) return 0;
+    if (xdrs->x_op == XDR_DECODE) {
+        // The sizes, counts and rank of a field are not negative, and its shape has no more dimensions than a format allows
+        if (str->size < 0 || str->offset < 0 || str->count < 0 || str->rank < 0 || str->rank > RECEIVED_RANK_MAX) {
+            str->rank = 0;
+            str->shape = nullptr;
+            return 0;
+        }
+    }
     if (str->rank > 1) {
         // Only necessary to pass shape if the rank > 1
         if (rc && xdrs->x_op == XDR_DECODE) {
             // Receiving an array so allocate Heap for it then initialise
-            str->shape = (int*)malloc(str->rank * sizeof(int));
-            for (int i = 0; i < str->rank; i++) {
-                str->shape[i] = 0;
+            str->shape = (int*)calloc(str->rank, sizeof(int));
+            if (str->shape == nullptr) {
+                str->rank = 0;
+                return 0;
             }
         }
         rc = rc && xdr_vector(xdrs, (char*)str->shape, (u_int)str->rank, sizeof(int), (xdrproc_t)xdr_int);
+        if (rc && xdrs->x_op == XDR_DECODE) {
+            for (int i = 0; i < str->rank; i++) {
+                if (str->shape[i] < 0) return 0;    // the extent of a dimension is not negative
+            }
+        }
     } else if (xdrs->x_op == XDR_DECODE) {
         str->shape = nullptr;
     }
@@ -914,18 +998,31 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
     printUserDefinedType(*str);
 
     if (xdrs->x_op == XDR_DECODE) {  // Receiving an array so allocate Heap for it then initialise
+        str->image = nullptr;
+        str->compoundfield = nullptr;
+        if (!rc || str->imagecount < 0 || str->fieldcount < 0 || str->size < 0) {
+            // The counts and the size of a structure are not negative
+            str->imagecount = 0;
+            str->fieldcount = 0;
+            return 0;
+        }
         if (str->imagecount > 0) {
-            str->image = (char*)malloc(str->imagecount * sizeof(char));
-        } else {
-            str->image = nullptr;
+            str->image = received_alloc(str->imagecount, sizeof(char), 0);
+            if (str->image == nullptr) {
+                str->imagecount = 0;
+                str->fieldcount = 0;
+                return 0;
+            }
         }
         if (str->fieldcount > 0) {
-            str->compoundfield = (COMPOUNDFIELD*)malloc(str->fieldcount * sizeof(COMPOUNDFIELD));
+            str->compoundfield = (COMPOUNDFIELD*)received_alloc(str->fieldcount, sizeof(COMPOUNDFIELD), 0);
+            if (str->compoundfield == nullptr) {
+                str->fieldcount = 0;
+                return 0;
+            }
             for (int i = 0; i < str->fieldcount; i++) {
                 initCompoundField(&str->compoundfield[i]);
             }
-        } else {
-            str->compoundfield = nullptr;
         }
     }
 
@@ -935,6 +1032,7 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
 
     for (int i = 0; i < str->fieldcount; i++) {
         rc = rc && xdr_compoundfield(xdrs, &str->compoundfield[i]);
+        if (!rc && xdrs->x_op == XDR_DECODE) return 0;
 
         // Check for necessary adjustment to offset, offpad, alignment and size when receiving structure
         // definition elements - because of architecture changes and alignment differences
@@ -970,7 +1068,9 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
                 alignment = getalignmentof(str->compoundfield[i].type);
             }
 
-            space = size * str->compoundfield[i].count;
+            const long long wide_space = static_cast<long long>(size) * str->compoundfield[i].count;
+            if (wide_space > INT_MAX / 2) return 0;    // the extent of a field is more than a structure holds
+            space = static_cast<int>(wide_space);
 
             if (i != 0) {
                 if (str->compoundfield[i].pointer) {
@@ -987,6 +1087,8 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
                 byteCount = 0;
             }
 
+            if (static_cast<long long>(offset) + space > INT_MAX / 2) return 0;    // nor the structure itself
+
             str->compoundfield[i].size = size;
             str->compoundfield[i].offset = offset;
             str->compoundfield[i].offpad = offpad;
@@ -1002,13 +1104,31 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
 
         // Add any additional structure packing to align the structure
 
-        byteCount = byteCount + ((maxAlign - (byteCount % maxAlign)) % maxAlign);
+        if (maxAlign > 0) {
+            byteCount = byteCount + ((maxAlign - (byteCount % maxAlign)) % maxAlign);
+        }
 
         // Update the structure size
 
         str->size = byteCount;
 
         printUserDefinedType(*str);
+    }
+
+    // The data of a received structure is laid out by its definition: every field has to lie within the structure
+    if (xdrs->x_op == XDR_DECODE && rc) {
+        for (int i = 0; i < str->fieldcount; i++) {
+            const COMPOUNDFIELD& field = str->compoundfield[i];
+            const long long extent =
+                    field.pointer ? static_cast<long long>(sizeof(void*)) : static_cast<long long>(field.size) * field.count;
+            if (field.offset < 0 || field.size < 0 || field.count < 0 ||
+                extent > static_cast<long long>(str->size) - field.offset || !string_data_fits(*str, field) ||
+                !atomic_data_fits(*str, field)) {
+                addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999,
+                             "Received structured data is not valid!");
+                return 0;
+            }
+        }
     }
 
     return rc;
@@ -1035,7 +1155,15 @@ bool_t xdr_userdefinedtypelist(XDR* xdrs, USERDEFINEDTYPELIST* str, bool xdr_std
     if (!rc || str->listCount == 0) return rc;
 
     if (xdrs->x_op == XDR_DECODE) {  // Receiving array so allocate Heap for it then initialise
-        str->userdefinedtype = (USERDEFINEDTYPE*)malloc(str->listCount * sizeof(USERDEFINEDTYPE));
+        if (str->listCount < 0) {
+            str->listCount = 0;
+            return 0;
+        }
+        str->userdefinedtype = (USERDEFINEDTYPE*)received_alloc(str->listCount, sizeof(USERDEFINEDTYPE), 0);
+        if (str->userdefinedtype == nullptr) {
+            str->listCount = 0;
+            return 0;
+        }
         for (int i = 0; i < str->listCount; i++) {
             initUserDefinedType(&str->userdefinedtype[i]);
         }
@@ -1043,6 +1171,7 @@ bool_t xdr_userdefinedtypelist(XDR* xdrs, USERDEFINEDTYPELIST* str, bool xdr_std
 
     for (int i = 0; i < str->listCount; i++) {
         rc = rc && xdr_userdefinedtype(xdrs, str, &str->userdefinedtype[i]);
+        if (!rc && xdrs->x_op == XDR_DECODE) break;
     }
 
     if (!xdr_stdio_flag) {

@@ -56,6 +56,10 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   systemd units need `SuccessExitStatus=0 151`; the installed `uda@.service` has it.
 - `UDA_SERVER_SESSION_ABORT=0` turns it off. A value that is not a boolean also turns it off, with a
   warning. An empty value counts as unset, so abort stays on.
+- A cancel that returns 1 while a get is waiting for its reply now always ends that get with
+  `UDA_REQUEST_CANCELLED` (`CancelledException` in pyuda). Before, a cancel arriving as a get began could return 1
+  and the get still complete. A cancel that lands after the reply has been read, as the get returns, can still
+  return 1 while the get returns its data; the next get opens a new connection.
 
 **TLS and authentication.**
 - Clients verify the server's hostname on mutual-TLS connections too. A client that connects by an alias
@@ -65,6 +69,12 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   with `-DENABLE_TLS=ON`.
 - A misspelt `UDA_SERVER_TLS_MODE` or `UDA_CLIENT_TLS_MODE`, or `UDA_SERVER_AUTHENTICATION` on a server
   built without OIDC, refuses every connection.
+- A server whose `UDA_SERVER_SSL_AUTHENTICATE` (the older switch, read only when `UDA_SERVER_TLS_MODE` is not
+  set) holds text that is not a boolean now refuses every connection, as a misspelt `UDA_SERVER_TLS_MODE`
+  does, with a message in the server log. 2.9.3 and the earlier 2.10 builds read it as off and served in the
+  clear. `1`, `true`, `yes`, `on` (any case) still mean TLS on, `0`, `false`, `no`, `off` still mean off, and
+  unset or empty is still off. What changes: `y`, `n`, `t`, `enable`, `disable`, `01`, `2` and a value with a
+  space round it. The client's `UDA_CLIENT_SSL_AUTHENTICATE` is unchanged.
 - The client sends its token once per connection, in the handshake. The server never keeps a token or
   passes it to plugins.
 - A refused client is told a fixed sentence ending `[reason=<REASON_CODE>]`. The detail is only in the
@@ -110,11 +120,18 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 - `get_scalar` reduces a rank-1 result only when its axis is all zero. An axis that varies (0, 1, 2, …)
   is kept.
 - Subsets: `[0:10:3]` returns four values with a four-point dimension (2.9.3 gave a three-point
-  dimension); rank-2 subsets along dimension 0 return correct values; value subsets are applied (every
-  one failed with "No Data" in 2.9.3), compared in double precision, with `!=` dropping exact matches and
-  `!~=` the nearest value; a zero stride or an out-of-range start is an error; an out-of-range end is
-  clamped; a malformed subset fails the request. Value subsets in signal-database XML now apply where they
-  used to fail.
+  dimension); rank-2 subsets along dimension 0 return correct values; a zero stride or an out-of-range start is an error;
+  an out-of-range end is clamped; a malformed subset fails the request. The subsetting code now handles value
+  subsets (compared in double precision, with `!=` dropping exact matches and `!~=` the nearest value), but no
+  request syntax reaches it yet: bracket subsets take indices only, and the server-side `SUBSET` function and
+  XML subset actions refuse a value operation with an error, so a value subset is still an error to a client.
+- A bracket subset component `*` selects the whole of its dimension, as `[:]` does: `[*]`, `[*,3]` and `[2:5,*]`.
+  In earlier 2.10 release candidates `[*]` returned only the first element (no error); 2.9.3 failed the request.
+  A 2.9.3 server still fails it, so a new client talking to a 2.9.3 server gets that failure; a 2.9.3 client
+  talking to a 2.10 server gets the whole dimension.
+- When a signal has separate upper and lower errors, a subset returns the lower errors of the selected
+  elements. Before, they were returned unsubset, so a client got the lower errors of the first elements, not
+  of the ones it asked for (and the server could fail when only the dimension had lower errors).
 - `UDA_DOWNLOADABLE_PATHS` matches whole path components: `/data` no longer allows `/data2`.
 - A bound or stride beyond the `int` range in a slice is saturated, not truncated: `[0:10:4294967297]` selects
   one element, where 2.9.3 truncated the stride to 1 and returned the whole range. A stride at least as long
@@ -141,21 +158,61 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   `test_tcp_connection()` is a TCP-only check.
 
 **Limits and robustness.**
-- A request such as `[5:10:2147483647]` no longer crashes the server process handling that connection.
+- A subset's bounds and stride are checked before it is applied (see the subset entries above).
+- An operation of the server-side `SUBSET` function, or of an XML subset action, that is not a supported form or is
+  not a whole number that fits is refused with an error reply, and the connection goes on serving requests.
+- Request text that does not fit the fixed field it is copied to is refused with an error, not written past the end of
+  the field, and nothing is truncated. This covers a bracket subset with more components than the maximum rank
+  (`UDA_MAX_DATA_RANK`) or with text longer than its field; an XML subset action with more operations than that; the
+  function name, the substituted source, and on the server-side `SUBSET` function and in XML subset, composite,
+  documentation and calibration actions every name, signal, member, function, file, format, label, unit and
+  description value (1023 characters is the longest that fits). An over-long function name or SUBSET/XML value is
+  error 18000 (`SIGNAL_ARG_TOO_LONG`) and an over-long substituted source 18001 (`SOURCE_ARG_TOO_LONG`).
 - The client refuses a server reply whose error stack holds more than 30 records (`UDA_MAX_ERRORS`): the
   decode fails. A conforming server never sends more.
 - `idamClientAPI()` and `idamClientFileAPI()` refuse a source argument that does not fit the request (for the
   latter, `format::` plus the file name) before connecting. They return `-18001` (`SOURCE_ARG_TOO_LONG`)
-  with an error recorded, where 2.9.3 overflowed a buffer (or, for `idamClientFileAPI()` with a format,
-  silently truncated the name).
+  with an error recorded. (2.9.3 truncated the file name silently when `idamClientFileAPI()` was given a
+  format.)
 - If a plugin fails after setting the rank of its result but before allocating the dimensions, the server
   reports the plugin's error to the client.
+- Server-side expansion of `$NAME` in a request path (the `BYTES` plugin's `path` argument, and file-format
+  requests such as `$MAST_DATA/30420/my_data.nc`) still takes the variable from the server's environment, and
+  gives the same path as before for every path that gave a usable one before, including `$NAME/x` and
+  `/mnt/$NAME/x` with an absolute value, and `/mnt$NAME/x`. A path that does not fit in 1023 characters once
+  expanded is refused with error 18001 (`SOURCE_ARG_TOO_LONG`). Where the result differs from 2.9.3,
+  2.9.3 gave a different path:
+  - a variable that is not set, and a `$` with no name (`$`, `$/x`), are left in the path as written (2.9.3
+    dropped the `$`); a variable that is set but empty is expanded (`/mnt/$EMPTY/x` gives `/mnt//x`);
+  - every variable in the path expands, and a variable may stand at the end of a path (2.9.3 did not expand
+    these);
+  - after other text, a relative or empty value is joined as written (`/mnt/$REL/x` gives `/mnt/relative/dir/x`;
+    2.9.3 kept the variable's name in the path).
+- A `BYTES` `path` argument of 1024 characters or more is refused with error 18001 (2.9.3 cut it to 1023
+  characters, so the file was reported as not found). The stock client can send a path of that length.
+- A string field of a request or reply (a path, a signal name, an error message) that arrives with as many
+  characters as the array it is stored in (1024 for most) is now refused by the receiver, which used to accept
+  it. A UDA client or server never sends one: a field holds at most one character fewer than its size, for the
+  terminator. Character arrays inside structures sent as structured data are not affected: one that fills its
+  array with no terminator is transferred as before. A longer string is refused or, for a two dimensional
+  array, cut to the row.
+- Received structured data is validated more strictly: counts, ranks and sizes are checked before they are used, the
+  definition of a received structure must be consistent (every field lies within the structure), and a message that
+  fails these checks is refused. A client or server that sends well-formed structured data is not affected.
+- A path refused by `BYTES` (outside `UDA_DOWNLOADABLE_PATHS`) is reported to the client as the client wrote it
+  (`Bad Path Provided $MAST_DATA/…`), not as expanded on the server; the server log still has the expanded
+  path. An external user is refused before the path is looked at.
 - When plugin output goes to a temporary file (`idamPLUGINXXXXXX` in `UDA_PLUGIN_REDIRECT_DIR`, default `/tmp`;
   not when `UDA_PLUGIN_REDIRECT_FILE` is set), the name is removed as soon as the file is open on Linux and
   macOS, so a session ended by a client cancel (status 151) leaves nothing behind. Files left by earlier
   versions can be deleted when no older server is running.
 - `refused_requests.log` and `auth.log` are opened close-on-exec, so processes the server starts do not
   inherit them.
+
+**Deprecations.**
+- `wrap_string()` in the installed header `clientserver/xdrlib.h` is deprecated and will be removed at the
+  next ABI break (3.0). It has no caller in UDA and no stated buffer size. Use `WrapXDRString()` or
+  `WrapXDRFixedString()`, which take the limit. The function itself is unchanged.
 
 **Logs.**
 - Timestamps are UTC with six-digit microseconds. Server log files are opened in append mode

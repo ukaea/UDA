@@ -24,6 +24,20 @@ if( TARGET testplugin_plugin )
   # Needs the per-connection server set up by test/cancel/run_cancel_tests.sh: only SessionCancel_* runs it.
   set_tests_properties( plugin_test_cancel PROPERTIES DISABLED TRUE )
 
+  # The tests that force a cancel into a get's start-up use client-internal hooks, which the shared libraries do not
+  # export: this build of the same source links the static client library. Run by run_cancel_tests.sh with plugin_test_cancel.
+  add_executable( plugin_test_cancel_hook ${EXE_FLAG} ${HELPER_FILES} cancel_testplugin.cpp )
+  target_compile_definitions( plugin_test_cancel_hook PRIVATE UDA_CANCEL_HOOK_TESTS )
+  target_link_libraries( plugin_test_cancel_hook PRIVATE
+    ${Boost_LIBRARIES}
+    ${PROJECT_NAME}_cpp-static
+    ${OPENSSL_LIBRARIES}
+    ${LIBXML2_LIBRARIES}
+    ${CACHE_LIBRARIES}
+    ${LIBRARIES}
+    ${LINK_STD}
+  )
+
   BUILD_TEST( plugin_test_token token_testplugin.cpp )
   # Needs the TLS server and UDA_AUTH_TOKEN set up by test/auth/run_token_discard_test.sh: only AuthTokenNotKept runs it.
   set_tests_properties( plugin_test_token PROPERTIES DISABLED TRUE )

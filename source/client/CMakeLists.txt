@@ -66,6 +66,7 @@ set( SRC_FILES
 
 set( HEADER_FILES
   accAPI.h
+  cancelInternal.h
   clientAPI.h
   clientMDS.h
   clientXDRStream.h
@@ -199,7 +200,7 @@ if( BUILD_SHARED_LIBS )
 endif()
 
 # The installed (public) headers, listed explicitly so that an internal header is never
-# installed by accident. Not installed: interruptCancel.h (the C API is in udaGetAPI.h).
+# installed by accident. Not installed: cancelInternal.h, interruptCancel.h (the C API is in udaGetAPI.h).
 set( INSTALL_HEADER_FILES
   accAPI.h
   clientAPI.h

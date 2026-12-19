@@ -70,3 +70,33 @@ add_executable( test_server_block_errors server_block_errors.test.cpp )
 target_include_directories( test_server_block_errors PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_server_block_errors PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestServerBlockErrors COMMAND test_server_block_errors )
+
+# Server-side expansion of environment variables in a request path (makeRequestBlock.cpp)
+add_executable( test_expand_environment expand_environment.test.cpp )
+target_include_directories( test_expand_environment PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_expand_environment PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestExpandEnvironment COMMAND test_expand_environment )
+
+# A string as long as the array it is decoded into is refused, not stored one byte past the end
+add_executable( test_xdr_string_limit xdr_string_limit.test.cpp )
+target_include_directories( test_xdr_string_limit PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_xdr_string_limit PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestXdrStringLimit COMMAND test_xdr_string_limit )
+
+# Structured data received from a peer is checked before it is used
+add_executable( test_structured_data_receive structured_data_receive.test.cpp )
+target_include_directories( test_structured_data_receive PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_structured_data_receive PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestStructuredDataReceive COMMAND test_structured_data_receive )
+
+# The operations of a server-side subset are converted without throwing: an unsupported or out of range one is an error
+add_executable( test_parse_operation parse_operation.test.cpp )
+target_include_directories( test_parse_operation PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_parse_operation PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestParseOperation COMMAND test_parse_operation )
+
+# Text of a request that does not fit the fixed fields it is copied to is refused (makeRequestBlock.cpp)
+add_executable( test_request_limits request_limits.test.cpp )
+target_include_directories( test_request_limits PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_request_limits PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestRequestLimits COMMAND test_request_limits )

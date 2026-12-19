@@ -503,8 +503,8 @@ int startUdaServerSSL()
     }
 
     try {
-        if (!isValidTlsModeEnv("UDA_SERVER_TLS_MODE")) {
-            throw AuthError(AuthErrorCode::TlsConfigInvalid, tlsModeErrorMessage("UDA_SERVER_TLS_MODE"));
+        if (const std::string msg = serverTlsConfigError(); !msg.empty()) {
+            throw AuthError(AuthErrorCode::TlsConfigInvalid, msg);
         }
 
         const TlsMode mode = getServerTlsMode();

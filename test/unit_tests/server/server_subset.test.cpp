@@ -15,6 +15,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <limits>
 
 #include <clientserver/initStructs.h>
@@ -841,5 +843,181 @@ TEST_CASE("rank-2 large strides along either dimension", "[stride_large]")
         REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
         CHECK(dim_values(db, c.dim) == c.dims);
         CHECK(data_values(db) == c.data);
+    }
+}
+
+// The errors of the signal are subset with its data: the upper and the lower errors of the selected elements are
+// returned, each from its own array, whether or not the dimension has errors of its own.
+namespace {
+
+// Data i*10, upper errors 100+i, lower errors 200+i, so that every array tells which positions it holds
+void make_asymmetric_errors(DATA_BLOCK& db, int n, bool dimension_errors)
+{
+    make_rank1(db, n, false);
+    db.error_type = UDA_TYPE_DOUBLE;
+    db.errasymmetry = 1;
+    auto* hi = (double*)std::malloc(n * sizeof(double));
+    auto* lo = (double*)std::malloc(n * sizeof(double));
+    for (int i = 0; i < n; ++i) {
+        hi[i] = 100 + i;
+        lo[i] = 200 + i;
+    }
+    db.errhi = (char*)hi;
+    db.errlo = (char*)lo;
+    if (dimension_errors) {
+        db.dims[0].error_type = UDA_TYPE_DOUBLE;
+        db.dims[0].errhi = (char*)make_array<double>(n, 1.0);
+        db.dims[0].errlo = (char*)make_array<double>(n, 1.0);
+        for (int i = 0; i < n; ++i) {
+            ((double*)db.dims[0].errhi)[i] = 300 + i;
+            ((double*)db.dims[0].errlo)[i] = 400 + i;
+        }
+    }
+}
+
+V values(const char* array, int n)
+{
+    return V((const double*)array, (const double*)array + n);
+}
+
+} // namespace
+
+TEST_CASE("the lower errors are subset with the upper errors", "[lower_errors]")
+{
+    for (bool dimension_errors : {false, true}) {
+        INFO("dimension errors " << dimension_errors);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_asymmetric_errors(db, 10, dimension_errors);
+        auto a = make_action(make_subset(0, 2, 8, 2));      // positions 2, 4, 6
+        REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+        REQUIRE(db.data_n == 3);
+        CHECK(values(db.data, 3) == V{20, 40, 60});
+        CHECK(values(db.errhi, 3) == V{102, 104, 106});
+        CHECK(values(db.errlo, 3) == V{202, 204, 206});
+        if (dimension_errors) {
+            REQUIRE(db.dims[0].dim_n == 3);
+            CHECK(values(db.dims[0].errhi, 3) == V{302, 304, 306});
+            CHECK(values(db.dims[0].errlo, 3) == V{402, 404, 406});
+        }
+    }
+}
+
+TEST_CASE("the lower errors are subset when the upper errors are absent", "[lower_errors]")
+{
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_asymmetric_errors(db, 10, true);
+    std::free(db.errhi);
+    db.errhi = nullptr;
+    auto a = make_action(make_subset(0, 5, 10, 1));
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    REQUIRE(db.data_n == 5);
+    CHECK(db.errhi == nullptr);
+    CHECK(values(db.errlo, 5) == V{205, 206, 207, 208, 209});
+}
+
+TEST_CASE("an array of lower errors on the signal is not read when the signal has none", "[lower_errors]")
+{
+    // dimension errors present, signal lower errors absent: nothing for the signal's lower errors to subset
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_asymmetric_errors(db, 10, true);
+    std::free(db.errlo);
+    db.errlo = nullptr;
+    auto a = make_action(make_subset(0, 1, 4, 1));
+    REQUIRE(serverSubsetData(&db, a, nullptr) == 0);
+    CHECK(db.errlo == nullptr);
+    CHECK(values(db.errhi, 3) == V{101, 102, 103});
+    CHECK(values(db.dims[0].errlo, 3) == V{401, 402, 403});
+}
+
+// The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is
+// refused with an error before anything is written, and the fields beside it are untouched.
+#include <server/serverParseServerSide.h>
+#include <clientserver/udaErrors.h>
+
+namespace {
+
+struct SubsetRequest {
+    std::unique_ptr<REQUEST_DATA> request{new REQUEST_DATA()};
+    ACTIONS actions;
+    PLUGINLIST plugins = {};
+    int rc = 0;
+
+    explicit SubsetRequest(const std::string& signal)
+    {
+        initRequestData(request.get());
+        std::strcpy(request->api_delim, "::");
+        std::strcpy(request->subset, "neighbour");
+        request->put = 0x5a5a5a5a;
+        std::strcpy(request->signal, signal.c_str());
+        initActions(&actions);
+        rc = serverParseServerSide(request.get(), &actions, &plugins);
+    }
+    ~SubsetRequest() { freeActions(&actions); }
+    bool neighbours_intact() const
+    {
+        return std::string(request->subset) == "neighbour" && request->put == 0x5a5a5a5a &&
+               std::string(request->api_delim) == "::" && request->datasubset.nbound == 0;
+    }
+};
+
+std::string ss(const std::string& name, const std::string& rest = "")
+{
+    return "SUBSET(\"" + name + "\", [1:3]" + rest + ")";
+}
+
+} // namespace
+
+TEST_CASE("the text of SS::SUBSET fills its fields up to the terminator", "[ss_fields]")
+{
+    const std::string longest(UDA_SXML_MAX_STRING - 1, 'a');
+    {
+        SubsetRequest r(ss(longest));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.request->signal) == longest);
+        CHECK(r.neighbours_intact());
+    }
+    {   // the text after member= is copied up to the end of the options, both quotes and the closing parenthesis included
+        SubsetRequest r(ss("s", ", member=\"" + std::string(UDA_SXML_MAX_STRING - 4, 'm') + "\""));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.actions.action[0].serverside.subsets[0].member) == std::string(UDA_SXML_MAX_STRING - 4, 'm'));
+        CHECK(r.neighbours_intact());
+    }
+    {
+        SubsetRequest r(ss("s", ", function=\"" + std::string(UDA_SXML_MAX_STRING - 4, 'f') + "\""));
+        REQUIRE(r.rc == 0);
+        CHECK(std::string(r.actions.action[0].serverside.subsets[0].function) == std::string(UDA_SXML_MAX_STRING - 4, 'f'));
+        CHECK(r.neighbours_intact());
+    }
+    {
+        SubsetRequest r("SUBSET(\"s\", [" + std::string(UDA_SXML_MAX_STRING - 2, '0') + "7])");
+        REQUIRE(r.rc == 0);
+        CHECK(r.actions.action[0].serverside.subsets[0].lbindex[0].value == 7);
+        CHECK(r.neighbours_intact());
+    }
+}
+
+TEST_CASE("text of SS::SUBSET that does not fit its field is refused", "[ss_fields]")
+{
+    const size_t over = UDA_SXML_MAX_STRING;
+    for (size_t extra : {size_t{0}, size_t{1}, size_t{4000}}) {
+        INFO("characters over the limit: " << extra);
+        const std::string text(over + extra, 'z');
+        std::vector<std::pair<std::string, std::string>> requests = {
+            {"signal name", ss(text)},
+            {"archive name", ss(text + "::s")},
+            {"member", ss("s", ", member=\"" + text.substr(0, over - 3 + extra) + "\"")},
+            {"function option", ss("s", ", function=\"" + text.substr(0, over - 3 + extra) + "\"")},
+            {"operation", "SUBSET(\"s\", [" + std::string(over + extra, '0') + "7])"},
+        };
+        for (const auto& item : requests) {
+            INFO(item.first);
+            SubsetRequest r(item.second);
+            CHECK(r.rc == SIGNAL_ARG_TOO_LONG);
+            CHECK(r.neighbours_intact());
+            CHECK(r.actions.nactions == 0);
+        }
     }
 }

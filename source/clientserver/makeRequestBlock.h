@@ -20,6 +20,14 @@ LIBRARY_API int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* re
                                    const ENVIRONMENT* environment);
 LIBRARY_API int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVALUELIST* nameValueList,
                                   unsigned short strip);
+/**
+ * Replaces each $NAME in path, in place, with the value of that environment variable (NAME runs to the next '/').
+ * capacity is the size of the buffer path points to. Returns 0, or an error (also recorded on diag) if path has a '$'
+ * and is not terminated within capacity, or the expanded path does not fit; path is then unchanged. A path with no '$'
+ * is not looked at. A name that is empty or not set is left as written.
+ */
+LIBRARY_API int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path, size_t capacity);
+/// As above for a buffer of STRING_LENGTH characters, without a result: a path that does not fit is left unchanged
 LIBRARY_API void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path);
 LIBRARY_API void freeNameValueList(NAMEVALUELIST* nameValueList);
 
@@ -31,7 +39,7 @@ UDA_PLUGIN_DEPRECATED("use udaMakeRequestData(&diag, ...) with diag = udaPluginD
 LIBRARY_API int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment);
 UDA_PLUGIN_DEPRECATED("use udaNameValuePairs(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip);
-UDA_PLUGIN_DEPRECATED("use udaExpandEnvironmentVariables(&diag, ...) with diag = udaPluginDiagnostics(plugin_interface)")
+UDA_PLUGIN_DEPRECATED("use udaExpandEnvironmentVariablesBounded(&diag, path, capacity) with diag = udaPluginDiagnostics(plugin_interface)")
 LIBRARY_API void expand_environment_variables(char* path);
 #endif
 

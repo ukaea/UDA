@@ -28,9 +28,20 @@ int protocolVersionTypeTest(int protocolVersion, int type);
 // Relabel CAPNP blocks as UDA_TYPE_UNSIGNED_CHAR (same bytes) for peers older than protocol 9
 void legacyCapnpFallback(DATA_BLOCK_LIST* data_block_list, int protocolVersion);
 
+// Deprecated, to be removed at the next ABI break (3.0). Nothing in UDA calls it. It states no size for `sp`: a string
+// received into a caller's buffer is limited to MAX_STRING_LENGTH characters, and the terminator is written after them.
+// Use WrapXDRString (any string, with its limit) or WrapXDRFixedString (a string held in a fixed array) instead.
+// The warning is on only when UDA_PLUGIN_DEPRECATION_WARNINGS is defined, as for the deprecated plugin API.
+UDA_PLUGIN_DEPRECATED("use WrapXDRString(xdrs, sp, maxlen) or WrapXDRFixedString(xdrs, field, size)")
 int wrap_string(XDR* xdrs, char* sp);
 
 int WrapXDRString(XDR* xdrs, const char* sp, int maxlen);
+
+// For a string held in `size` bytes of a structure, with no terminator when it fills them (as a sender may leave it).
+// Sends as WrapXDRString does with `maxlen`. Receives up to `maxlen` characters into a scratch buffer and stores at most
+// `size` bytes of them, so nothing is written past the field.
+int WrapXDRCharRow(XDR* xdrs, char* field, int size, int maxlen);
+int WrapXDRFixedString(XDR* xdrs, const char* field, int size);
 
 // Largest bearer token the authentication block carries, in bytes. Enforced on encode
 // and decode; the client checks it up front so an oversized token gets a clear error.

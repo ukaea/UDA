@@ -3,6 +3,7 @@
 // No server is needed: the call fails to connect, and must say so rather than crash.
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
 #include <string>
 
 #include <clientserver/udaErrors.h>
@@ -12,9 +13,16 @@
 
 namespace {
 
-// Nothing listens on port 1 of the loopback interface
+// Nothing listens on port 1 of the loopback interface. A refused connection is retried after a random delay of up to
+// UDA_MAX_SOCKET_DELAY seconds (default 10, which the client reads when it first connects): every failed call would take
+// about 20 seconds, so the tests ask for no delay. The retries themselves still happen.
 void point_at_refused_port()
 {
+#ifdef _WIN32
+    _putenv_s("UDA_MAX_SOCKET_DELAY", "0");
+#else
+    setenv("UDA_MAX_SOCKET_DELAY", "0", 1);
+#endif
     putIdamServerHost("localhost");
     putIdamServerPort(1);
 }

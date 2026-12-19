@@ -303,6 +303,8 @@ class Client(with_metaclass(ClientMeta, object)):
         is stopped promptly when it runs per connection (xinetd or systemd), but
         not through SSH tunnels or proxies that drop TCP urgent data.
 
+        A request whose reply had already been read when the cancel arrived returns its data.
+
         :return: True if an abort was initiated, False if there was nothing to abort
         """
         return cpyuda.cancel() == 1

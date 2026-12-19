@@ -55,6 +55,31 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared )
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_plugin )
+  # $NAME in the path of a BYTES request is expanded from the server's environment; an expansion that does not fit is
+  # an error, and a refusal does not name the expanded path.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME PathExpansion_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/path_expansion/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> )
+    set_tests_properties( PathExpansion_server_integration PROPERTIES TIMEOUT 180 )
+  endif()
+endif()
+
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_plugin )
+  # An operation of a server-side subset that cannot be converted is an error reply, not the end of the server process
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME SubsetParse_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/subset_parse/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( SubsetParse_server_integration PROPERTIES TIMEOUT 180 )
+  endif()
+endif()
+
 if( NOT WIN32 AND ENABLE_OIDC_AUTH AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
   # The token crosses the network once per connection, and a reconnect after the server dies attaches it again.
   find_package( Python3 COMPONENTS Interpreter QUIET )

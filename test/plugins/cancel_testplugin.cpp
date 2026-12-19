@@ -27,6 +27,9 @@
 #include <c++/UDA.hpp>
 #include <client/accAPI.h>
 #include <client/connection.h>
+#ifdef UDA_CANCEL_HOOK_TESTS
+#  include <client/cancelInternal.h>
+#endif
 #include <client/udaClient.h>
 #include <client/udaGetAPI.h>
 #include <client/udaPutAPI.h>
@@ -262,6 +265,84 @@ TEST_CASE( "After a cancel, every thread can get when the next socket has a diff
 }
 
 #endif // !_WIN32
+
+#ifdef UDA_CANCEL_HOOK_TESTS
+
+// These need setGetStartHook(), which is internal to the client library: they are built into a second test executable that
+// links the static client library (plugin_test_cancel_hook), and run by test/cancel/run_cancel_tests.sh.
+// A cancel that lands just as a get begins, while the session idle from earlier gets is still the one the client holds:
+// it returned 1, so that get must end cancelled. The request thread cancels itself at a point of the get (the cancel is
+// async-signal-safe and takes no lock), so the ordering that otherwise needs luck is forced.
+namespace {
+
+std::atomic<int> hook_stage{0};
+std::atomic<int> hook_result{-99};
+
+void cancel_at_stage(int stage)
+{
+    if (stage == hook_stage.load() && hook_result.load() == -99) {
+        hook_result = udaCancelAPI();
+    }
+}
+
+struct CancelAtStage
+{
+    explicit CancelAtStage(int stage)
+    {
+        hook_result = -99;
+        hook_stage = stage;
+        setGetStartHook(cancel_at_stage);
+    }
+    ~CancelAtStage() { setGetStartHook(nullptr); }
+};
+
+} // namespace
+
+TEST_CASE( "A cancel that lands as a get begins ends that get", "[plugins][TESTPLUGIN][cancel][begin][hook]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 ); // an idle session
+    for (int stage : { 1, 2 }) {
+        SECTION( stage == 1 ? "before the get uses the idle session" : "after the get has settled the session it uses" ) {
+            // Stage 2 is reached with the session replaced: a timeout of 2 s or less makes the client replace its session
+            const int saved_timeout = udaGetProperty("timeout");
+            if (stage == 2) {
+                udaSetProperty("timeout=2");
+            }
+            {
+                CancelAtStage cancel(stage);
+                REQUIRE( idamGetAPI("TESTPLUGIN::scalartest()", "") == UDA_REQUEST_CANCELLED );
+                REQUIRE( hook_result == 1 );
+            }
+            if (stage == 2) {
+                std::string restore = "timeout=" + std::to_string(saved_timeout);
+                udaSetProperty(restore.c_str());
+            }
+            // The cancel is spent: the next get is not cancelled
+            REQUIRE( get_scalar() == 10 );
+            REQUIRE( get_scalar() == 10 );
+        }
+    }
+}
+
+TEST_CASE( "A cancel that lands as a batch begins ends the batch", "[plugins][TESTPLUGIN][cancel][begin][batch][hook]" )
+{
+#include "setup.inc"
+
+    REQUIRE( get_scalar() == 10 );
+    const char* signals[] = { "TESTPLUGIN::scalartest()", "TESTPLUGIN::scalartest()" };
+    const char* sources[] = { "", "" };
+    int handles[2] = { -1, -1 };
+    {
+        CancelAtStage cancel(1);
+        REQUIRE( idamGetBatchAPI(signals, sources, 2, handles) == UDA_REQUEST_CANCELLED );
+        REQUIRE( hook_result == 1 );
+    }
+    REQUIRE( get_scalar() == 10 );
+}
+
+#endif // UDA_CANCEL_HOOK_TESTS
 
 TEST_CASE( "Cancel a batch request", "[plugins][TESTPLUGIN][cancel]" )
 {

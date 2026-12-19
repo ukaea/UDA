@@ -61,7 +61,7 @@ Compile with `-DUDA_NO_LEGACY_PLUGIN_API` to prove none is left: the old names a
 | `concatUdaError(&plugin_interface->error_stack)` | not needed: record on the interface directly |
 | `UDA_THROW_ERROR(code, msg)` | `UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, code, msg)` |
 | `UDA_LOG(level, fmt, ...)` | `UDA_PLUGIN_LOG(plugin_interface, level, fmt, ...)` |
-| `makeRequestData(...)`, `printDataBlock(...)`, `expand_environment_variables(...)`, ... | `udaMakeRequestData(&diag, ...)`, `udaPrintDataBlock(&diag, ...)`, `udaExpandEnvironmentVariables(&diag, ...)` with `diag = udaPluginDiagnostics(plugin_interface)` |
+| `makeRequestData(...)`, `printDataBlock(...)`, `expand_environment_variables(...)`, ... | `udaMakeRequestData(&diag, ...)`, `udaPrintDataBlock(&diag, ...)`, `udaExpandEnvironmentVariablesBounded(&diag, path, capacity)` with `diag = udaPluginDiagnostics(plugin_interface)` |
 | `check_allowed_path(path)` | `udaCheckAllowedPath(plugin_interface, path)` |
 
 The `UDA_PLUGIN_RAISE_ERROR*` macros return from the function that uses them, as the old macros did.

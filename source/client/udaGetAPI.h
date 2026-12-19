@@ -35,7 +35,8 @@ extern "C" {
  * while the session is idle, during a put, or while a connection is still being
  * established has no effect and returns 0.
  *
- * @return 1 if the abort was initiated (server termination is not confirmed),
+ * @return 1 if the abort was initiated (server termination is not confirmed; a get whose reply
+ *         had already been read when the cancel arrived returns its data, so check the get's own result),
  *         0 if no get was in progress, or an abort is already pending,
  *        -1 if this build does not support cancellation (FATCLIENT).
  */
