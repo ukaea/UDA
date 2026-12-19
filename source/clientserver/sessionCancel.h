@@ -64,7 +64,8 @@ public:
     // Request thread: a new request is about to become cancellable. Forgets the cancels of earlier requests.
     void begin_request() { sent_.store(false); }
 
-    // True if a cancel() has returned Sent since begin_request(). Unlike cancelled(), it is not cleared when the
+    // Set by a cancel() that returns Sent, cleared when the next get begins, and read only while a get scope is
+    // active (which keeps a put from seeing an earlier get's record). Unlike cancelled(), it is not cleared when the
     // session the cancel aborted is closed or replaced, so the request thread can tell that the request it is
     // running was cancelled even if it has since moved to another session.
     bool sent() const { return sent_.load(); }

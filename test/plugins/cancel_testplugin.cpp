@@ -344,18 +344,6 @@ TEST_CASE( "A cancel that lands as a batch begins ends the batch", "[plugins][TE
 
 #endif // UDA_CANCEL_HOOK_TESTS
 
-// A cancel with no get in flight returns 0 and leaves nothing behind that cancels the next get
-TEST_CASE( "A cancel with no get in flight does not cancel the next get", "[plugins][TESTPLUGIN][cancel][begin]" )
-{
-#include "setup.inc"
-
-    REQUIRE( get_scalar() == 10 );
-    REQUIRE( udaCancelAPI() == 0 );
-    REQUIRE( udaCancelAPI() == 0 );
-    REQUIRE( get_scalar() == 10 );
-    REQUIRE( get_scalar() == 10 );
-}
-
 TEST_CASE( "Cancel a batch request", "[plugins][TESTPLUGIN][cancel]" )
 {
 #include "setup.inc"

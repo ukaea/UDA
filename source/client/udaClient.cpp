@@ -722,9 +722,9 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         //
         // Instance a new server on the same Host/Port or on a different Host/port
 
-        // A cancel while idle (or after the last request completed) left the session
-        // aborted: only this thread closes it and destroys the XDR streams. Do this
-        // before reconnect(), so the aborted socket cannot be kept in the pool as open.
+        // A cancel at the tail of the previous get (after its reply was read) leaves the session aborted: only this
+        // thread closes it and destroys the XDR streams. Do this before reconnect(), so the aborted socket cannot be
+        // kept in the pool as open. A cancel while idle does nothing, as no get scope is active.
         runGetStartHook(1);
         if (connectionCancelled()) {
             if (cancelSentSinceGetStart()) {
