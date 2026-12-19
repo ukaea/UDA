@@ -1,6 +1,7 @@
 #include "makeRequestBlock.h"
 
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -38,7 +39,7 @@
 #define MAXMAPDEPTH     10  // Maximum number of chained signal name mappings (Recursive depth)
 #define MAXREQDEPTH     4   // Maximum number of Device Name to Server Protocol and Host substitution
 
-static void extract_function_name(const char* str, REQUEST_DATA* request);
+static int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request);
 
 static int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
                                    const ENVIRONMENT* environment);
@@ -282,7 +283,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                     TrimString(work2);
 
                     request->request = REQUEST_READ_SERVERSIDE;
-                    extract_function_name(work, request);
+                    if (int rc_name = extract_function_name(diag, work, request)) {
+                        return rc_name;
+                    }
 
                     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "**** Server Side Function ??? ****\n");
 
@@ -332,7 +335,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                             strcpy(request->file, "");                // Clean the filename
                             if (pluginList.plugin[i].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
                                 isFunction = true;
-                                extract_function_name(work, request);
+                                if (int rc_name = extract_function_name(diag, work, request)) {
+                                    return rc_name;
+                                }
                             }
                         } else {
 #ifndef __GNUC__
@@ -380,6 +385,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                             }
                             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#4: %s\n", work);
 
+                            if (strlen(work) >= sizeof(request->source)) {
+                                UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The source is too long after substituting the device name!");
+                            }
                             strcpy(request->source, work);
                             if (depth++ > MAXREQDEPTH) {
                                 UDA_DIAG_THROW_ERROR(diag, 999, "Too many chained Device Name to Server Protocol Host subtitutions!");
@@ -546,7 +554,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
             if (udaNameValuePairs(diag, work, &request->nameValueList, strip) == -1) {
                 UDA_DIAG_THROW_ERROR(diag, 999, "Name Value pair syntax is incorrect!");
             }
-            extract_function_name(request->signal, request);
+            if (int rc_name = extract_function_name(diag, request->signal, request)) {
+                return rc_name;
+            }
         }
     }
 
@@ -736,32 +746,37 @@ int udaMakeRequestBlock(const UDA_DIAGNOSTICS* diag, REQUEST_BLOCK* request_bloc
     return rc;
 }
 
-void extract_function_name(const char* str, REQUEST_DATA* request)
+// The name is copied to the fixed function field of the request: one that does not fit is an error, not truncated
+int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request)
 {
     int lstr;
     char* p;
     if (str[0] == '\0') {
-        return;
+        return 0;
     }
-    char* work = (char*)malloc((strlen(str) + 1) * sizeof(char));
-    strcpy(work, str);
-    if ((p = strchr(work, '(')) == nullptr) {
-        return;
+    std::string work(str);
+    if ((p = strchr(work.data(), '(')) == nullptr) {
+        return 0;
     }
     p[0] = '\0';
-    p = strstr(work, request->api_delim);
+    p = strstr(work.data(), request->api_delim);
     if (p != nullptr) {
         do {
-            lstr = (int)(p - work) + (int)strlen(request->api_delim);
+            lstr = (int)(p - work.data()) + (int)strlen(request->api_delim);
             for (int i = 0; i < lstr; i++) {
                 work[i] = ' ';
             }
-            TrimString(work);
-            LeftTrimString(work);
-        } while ((p = strstr(work, request->api_delim)) != nullptr);
+            TrimString(work.data());
+            LeftTrimString(work.data());
+        } while ((p = strstr(work.data(), request->api_delim)) != nullptr);
     }
-    strcpy(request->function, work);
-    free(work);
+    // strlen, not work.size(): the text was trimmed in place, which leaves the string's size unchanged
+    if (strlen(work.c_str()) >= sizeof(request->function)) {
+        UDA_DIAG_ADD_ERROR(diag, SIGNAL_ARG_TOO_LONG, "The Signal/Data Object Argument, the function name, is too long!");
+        return SIGNAL_ARG_TOO_LONG;
+    }
+    strcpy(request->function, work.c_str());
+    return 0;
 }
 
 #ifndef _WIN32
@@ -1234,6 +1249,12 @@ int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string
     std::vector<std::string> tokens;
     boost::split(tokens, element, boost::is_any_of(":"), boost::token_compress_off);
 
+    // The arrays of the subset hold one entry per dimension: refuse a component that has no entry before writing any
+    if (subset.nbound < 0 || subset.nbound >= UDA_MAX_DATA_RANK) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "Too many elements in subset operation");
+        return 999;
+    }
+
     int index = subset.nbound;
     strcpy(subset.operation[index], ":");
     subset.dimid[index] = index;
@@ -1247,7 +1268,17 @@ int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string
                 break;
             case 1:
                 // TODO: handle non-slice operations? i.e. [>=4], etc.
+                if (boost::trim_copy(tokens[0]) == "*") {
+                    // all items: the same as [:]
+                    subset.lbindex[index] = { .init = false, .value = 0 };
+                    subset.ubindex[index] = { .init = false, .value = 0 };
+                    subset.stride[index] = { .init = false, .value = 0 };
+                    break;
+                }
                 subset.lbindex[index] = parse_integer(tokens[0]);
+                if (subset.lbindex[index].value == LONG_MAX) {
+                    throw std::out_of_range("index has no successor");
+                }
                 subset.ubindex[index] = { .init = true, .value = (subset.lbindex[index].value + 1) };
                 subset.stride[index] = { .init = false, .value = 0 };
                 break;
@@ -1366,6 +1397,10 @@ int extract_subset(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request)
     }
 
     std::string subset = boost::join(subsets, "");
+    if (subset.size() >= sizeof(request->subset)) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "The subset is too long");
+        return -1;
+    }
     strcpy(request->subset, subset.c_str());
     return 1;
 }
@@ -1441,23 +1476,23 @@ void parse_name_value(const UDA_DIAGNOSTICS* diag, const char* pair, NAMEVALUE* 
     // Regardless of whether or not the Value is not enclosed in quotes, strip out a possible closing parenthesis character (seen in placeholder value substitution)
     // This would not be a valid value unless at the end of a string enclosed in quotes!
     lstr = (int)strlen(nameValue->value);
-    if (nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
+    if (lstr > 0 && nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
         nameValue->value[lstr - 1] = '\0';
     }
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
 
     if (strip) {            // remove enclosing single or double quotes
         lstr = (int)strlen(nameValue->name);
-        if ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
-            (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
+                         (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"'))) {
             nameValue->name[0] = ' ';
             nameValue->name[lstr - 1] = ' ';
             LeftTrimString(nameValue->name);
             TrimString(nameValue->name);
         }
         lstr = (int)strlen(nameValue->value);
-        if ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
-            (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
+                         (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"'))) {
             nameValue->value[0] = ' ';
             nameValue->value[lstr - 1] = ' ';
             LeftTrimString(nameValue->value);
@@ -1513,20 +1548,20 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
                 if (lstr == 0) {            // delimiter name value pair coincident with start of list
                     delimiter = proposal;        // new delimiter
                     p3 = strchr(&p[9], delimiter);    // change delimiter to avert incorrect parse
-                    *p3 = '#';
+                    if (p3 != nullptr) *p3 = '#';
                 } else {
                     strncpy(buffer, copy, lstr);    // check 'delimiter' is not part of another name value pair
                     buffer[lstr] = '\0';
                     TrimString(buffer);
                     lstr = (int)strlen(buffer);
-                    if (buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
+                    if (lstr > 0 && buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
                         delimiter = proposal;            // new delimiter accepted
                         p3 = strchr(&p[9], delimiter);        // change delimiter temporarily to avert incorrect parse
-                        *p3 = '#';
+                        if (p3 != nullptr) *p3 = '#';
                     } else {
                         TrimString(buffer);            // Check for non alpha-numeric character
                         lstr = (int)strlen(buffer);
-                        if (!isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
+                        if (lstr > 0 && !isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
                             free(buffer);
                             free(copy);
                             return -1;                // Flag an Error
@@ -1595,10 +1630,11 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
 
     for (int i = 0; i < nameValueList->pairCount; i++) {
         if (STR_IEQUALS(nameValueList->nameValue[i].name, "delimiter")) {        // replace with correct delimiter value
+            // a declaration that was not accepted as the delimiter has no '#' to replace
             p = strchr(nameValueList->nameValue[i].value, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             p = strrchr(nameValueList->nameValue[i].pair, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             break;
         }
     }

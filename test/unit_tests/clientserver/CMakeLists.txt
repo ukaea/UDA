@@ -88,3 +88,15 @@ add_executable( test_structured_data_receive structured_data_receive.test.cpp )
 target_include_directories( test_structured_data_receive PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_structured_data_receive PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestStructuredDataReceive COMMAND test_structured_data_receive )
+
+# The operations of a server-side subset are converted without throwing: an unsupported or out of range one is an error
+add_executable( test_parse_operation parse_operation.test.cpp )
+target_include_directories( test_parse_operation PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_parse_operation PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestParseOperation COMMAND test_parse_operation )
+
+# Text of a request that does not fit the fixed fields it is copied to is refused (makeRequestBlock.cpp)
+add_executable( test_request_limits request_limits.test.cpp )
+target_include_directories( test_request_limits PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_request_limits PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestRequestLimits COMMAND test_request_limits )

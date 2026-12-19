@@ -1,0 +1,226 @@
+"""A server-side subset operation that cannot be converted gets an error reply on both routes that reach its parser (the
+SUBSET function of the server-side plugin, and XML subset actions), and the same connection then serves a normal request.
+A supported operation still works. One server process (as under inetd) serves every request of the test.
+
+The signal's upper and lower errors are subset with its data, on both routes that subset it, and returned for the selected
+positions.
+
+Usage: server_integration.py <server> <client-library> <bytes-plugin-library> [<test-plugin-library>]"""
+import ctypes
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+# Slow environments (sanitizers, emulation) multiply every wait by UDA_TEST_TIMEOUT_SCALE
+SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
+
+CONTENT = bytes(range(200))
+
+
+def client(library, port, data_file, with_test_plugin="0"):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamDataNum.argtypes = [ctypes.c_int]
+    uda.getIdamData.argtypes = [ctypes.c_int]
+    uda.getIdamData.restype = ctypes.c_void_p
+    uda.getIdamErrorMsg.argtypes = [ctypes.c_int]
+    uda.getIdamErrorMsg.restype = ctypes.c_char_p
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackSize.restype = ctypes.c_int
+    uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
+    for name in ("getIdamDataErrHi", "getIdamDataErrLo"):
+        getattr(uda, name).argtypes = [ctypes.c_int]
+        getattr(uda, name).restype = ctypes.c_void_p
+    uda.getIdamDataErrAsymmetry.argtypes = [ctypes.c_int]
+    uda.getIdamDimNum.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamRank.argtypes = [ctypes.c_int]
+
+    def get(signal, source=""):
+        return uda.idamGetAPIWithHost(signal.encode(), source.encode(), b"127.0.0.1", int(port))
+
+    def errors():
+        records = [uda.getIdamServerErrorStackRecordMsg(i) for i in range(uda.getIdamServerErrorStackSize())]
+        return [r.decode(errors="replace") for r in records if r]
+
+    def data(handle):
+        return ctypes.string_at(uda.getIdamData(handle), uda.getIdamDataNum(handle))
+
+    def normal_request():
+        handle = get(f"BYTES::read(path={data_file})")
+        assert handle >= 0, errors()
+        assert data(handle) == CONTENT
+
+    subset_function = 'SS::SUBSET("BYTES::read(path=%s)", [%s])'
+    xml = ('<?xml version="1.0"?><action><signal><subset data="BYTES::read(path=%s)" operation="%s" bound="0" '
+           'dimid="0"/></signal></action>')
+
+    normal_request()
+
+    def doubles(address, count):
+        return list(ctypes.cast(address, ctypes.POINTER(ctypes.c_double))[:count])
+
+    if with_test_plugin == "1":
+        # TESTPLUGIN::asymerrtest(): data i, upper errors 100 + i, lower errors 200 + i, i = 0..9
+        for signal in ("TESTPLUGIN::asymerrtest()[2:8:2]", 'SS::SUBSET("TESTPLUGIN::asymerrtest()", [2:8:2])'):
+            handle = get(signal)
+            assert handle >= 0, (signal, errors())
+            assert uda.getIdamDataNum(handle) == 3, signal
+            assert uda.getIdamDataErrAsymmetry(handle) == 1, signal
+            assert doubles(uda.getIdamData(handle), 3) == [2.0, 4.0, 6.0], signal
+            assert doubles(uda.getIdamDataErrHi(handle), 3) == [102.0, 104.0, 106.0], signal
+            assert doubles(uda.getIdamDataErrLo(handle), 3) == [202.0, 204.0, 206.0], signal
+            normal_request()
+
+        # request text that does not fit the subset: more components than dimensions, text longer than its field
+        for subset in ("[" + ",".join(str(i) for i in range(9)) + "]", "[" + " " * 1500 + "5]", "[" + ",".join(["1"] * 200) + "]"):
+            assert get("TESTPLUGIN::array1dtest()" + subset) < 0, f"accepted subset of {len(subset)} characters"
+            normal_request()
+        # [*] as a component selects the whole of its dimension, as [:] does: data, errors and dimensions whole
+        def result(signal):
+            handle = get(signal)
+            assert handle >= 0, (signal, errors())
+            n = uda.getIdamDataNum(handle)
+            return (n, uda.getIdamRank(handle), [uda.getIdamDimNum(handle, d) for d in range(uda.getIdamRank(handle))],
+                    doubles(uda.getIdamData(handle), n), doubles(uda.getIdamDataErrHi(handle), n),
+                    doubles(uda.getIdamDataErrLo(handle), n))
+
+        whole = result("TESTPLUGIN::asymerrtest()")
+        assert whole[0] == 10 and whole[5] == [200.0 + i for i in range(10)]
+        for subset in ("[*]", "[:]", "[*:*]", "[0:*]", "[*:*:1]"):
+            assert result("TESTPLUGIN::asymerrtest()" + subset) == whole, subset
+            assert result('SS::SUBSET("TESTPLUGIN::asymerrtest()", [%s])' % subset.strip("[]")) == whole, subset
+        whole2 = result("TESTPLUGIN::asymerr2dtest()")
+        assert whole2[0] == 12 and whole2[2] == [4, 3]
+        for subset in ("[*]", "[*,*]", "[:,*]", "[*,:]"):
+            assert result("TESTPLUGIN::asymerr2dtest()" + subset) == whole2, subset
+        for star, colon in (("[*,1]", "[:,1]"), ("[1:3,*]", "[1:3,:]"), ("[*,1:3]", "[:,1:3]"), ("[2,*]", "[2,:]")):
+            starred = result("TESTPLUGIN::asymerr2dtest()" + star)
+            assert starred == result("TESTPLUGIN::asymerr2dtest()" + colon), star
+            assert starred != whole2, star      # the other component did select
+        normal_request()
+
+        # a function name longer than its field: the client sees the argument-too-long code (18000) and its text
+        handle = get("TESTPLUGIN::" + "f" * 2000 + "()")
+        assert uda.getIdamErrorCode(handle) == 18000, uda.getIdamErrorCode(handle)
+        assert b"too long" in uda.getIdamErrorMsg(handle), uda.getIdamErrorMsg(handle)
+        normal_request()
+        handle = get("TESTPLUGIN::array1dtest()[" + ",".join(["0:1"] * 8) + "]")   # the most components: refused later, by rank
+        normal_request()
+
+        # No request syntax selects elements by value yet (the executor has the branch): each form is an error reply
+        for operation in (">=3", "<5", "!=3", ">3.5", "<=2", "~=4"):
+            for signal in (f"TESTPLUGIN::asymerrtest()[{operation}]",
+                           f'SS::SUBSET("TESTPLUGIN::asymerrtest()", [{operation}])',
+                           f'SS::SUBSET("TESTPLUGIN::asymerrtest()", [bound={operation}])'):
+                assert get(signal) < 0, f"a value subset was accepted: {signal}"
+            normal_request()
+
+    # forms the parser has no branch for, an index that does not fit, and text that is not a number
+    for operation in (">=1", "<=0.5", "!=3", "=2", "abc", "99999999999999999999", "1:abc"):
+        handle = get(subset_function % (data_file, operation))
+        assert handle < 0, f"subset function accepted [{operation}]"
+        assert errors(), f"no error stack for [{operation}]"
+        normal_request()
+
+    # text longer than the fields it is copied to, on both routes: an error reply, then the connection serves the next request
+    long_text = "m" * 1100
+    for form in ('SS::SUBSET("BYTES::read(path=%s)", [1:3], member="' + long_text + '")',
+                 'SS::SUBSET("BYTES::read(path=%s)", [1:3], function="' + long_text + '")',
+                 'SS::SUBSET("' + "s" * 1100 + '", [1:3])'):
+        handle = get(form % data_file if "%s" in form else form)
+        assert handle < 0 or uda.getIdamErrorCode(handle) != 0, "an over-long SS::SUBSET field was accepted"
+        normal_request()
+    for attribute in ("data", "member", "function"):
+        document = ('<?xml version="1.0"?><action><signal><subset %s="%s" operation=":" bound="0" dimid="0"/></signal></action>'
+                    % (attribute, long_text))
+        handle = get(document)
+        assert handle < 0 or uda.getIdamErrorCode(handle) != 0, "an over-long XML attribute was accepted: " + attribute
+        normal_request()
+
+    # more operations than a subset has dimensions, in a list
+    for operation in (",".join(["0:1"] * 9), ",".join(["0:1"] * 40)):
+        assert get(xml % (data_file, operation)) < 0, "XML subset with too many operations was accepted"
+        assert errors()
+        normal_request()
+
+    for operation in (">=1", "&lt;=0.5", "abc", "99999999999999999999"):
+        handle = get(xml % (data_file, operation))
+        assert handle < 0, f"XML subset accepted [{operation}]"
+        assert errors(), f"no error stack for XML [{operation}]"
+        normal_request()
+
+
+def integration(server, library, plugin, test_plugin=None):
+    with tempfile.TemporaryDirectory(prefix="uda-subset-parse-") as temporary:
+        root = Path(temporary).resolve()
+        allowed = root / "allowed"
+        allowed.mkdir()
+        data_file = allowed / "file.bin"
+        data_file.write_bytes(CONTENT)
+        configuration = root / "plugins.conf"
+        configuration.write_text(f"BYTES,function,bytesPlugin,{Path(plugin).name},*,2,1,1,Bytes,BYTES::read()\n")
+        plugin_dir = root / "plugins"      # the server loads every plugin library from one directory
+        plugin_dir.mkdir()
+        for library_file in (plugin, test_plugin):
+            if library_file:
+                (plugin_dir / Path(library_file).name).symlink_to(Path(library_file).resolve())
+        if test_plugin:
+            with configuration.open("a") as lines:
+                lines.write(f"TESTPLUGIN,function,testplugin,{Path(test_plugin).name},*,1,1,1,Test,testplugin::help()\n")
+
+        base = {key: value for key, value in os.environ.items()
+                if not key.startswith("UDA_") and key not in ("LD_PRELOAD", "EXTERNAL_USER")}
+        server_env = dict(base)
+        server_env.update(UDA_LOG=temporary, UDA_LOG_LEVEL="DEBUG", UDA_LOG_MODE="a",
+                          UDA_PLUGIN_CONFIG=str(configuration), UDA_PLUGIN_DIR=str(plugin_dir),
+                          UDA_SERVER_SSL_AUTHENTICATE="OFF", UDA_CLIENT_SSL_AUTHENTICATE="OFF", UDA_LANDLOCK="false",
+                          UDA_DOWNLOADABLE_PATHS=str(allowed))
+        client_env = dict(base)
+        client_env.update(UDA_CLIENT_SSL_AUTHENTICATE="OFF")
+        build_root = Path(server).resolve().parents[2]
+        library_paths = sorted({str(path.parent) for path in list(build_root.rglob("*.so")) + list(build_root.rglob("*.dylib"))})
+        library_paths += [path for path in server_env.get("LD_LIBRARY_PATH", "").split(":") if path]
+        for env in (server_env, client_env):
+            env["LD_LIBRARY_PATH"] = ":".join(library_paths)
+
+        def logs():
+            return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(15 * SCALE)
+            request = subprocess.Popen([sys.executable, __file__, "--client", library, str(listener.getsockname()[1]),
+                                        str(data_file), "1" if test_plugin else "0"], env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            process = None
+            try:
+                try:
+                    connection = listener.accept()[0]
+                except socket.timeout:
+                    request.kill()
+                    raise AssertionError("the client did not connect:\n" + request.communicate()[0].decode(errors="replace"))
+                with connection:
+                    process = subprocess.Popen([server], env=server_env, stdin=connection,
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                output, _ = request.communicate(timeout=120 * SCALE)
+                process.wait(timeout=30 * SCALE)
+            finally:
+                for child in (request, process):
+                    if child is not None and child.poll() is None:
+                        child.kill()
+                        child.wait()
+        text = output.decode(errors="replace")
+        assert request.returncode == 0, f"{text}\n{logs()}"
+        assert process.returncode == 0, f"the server exited with {process.returncode}\n{logs()}"
+        print("subset operations: ok")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--client":
+        client(*sys.argv[2:])
+    else:
+        integration(*sys.argv[1:5])
