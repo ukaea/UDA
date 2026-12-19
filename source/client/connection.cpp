@@ -9,6 +9,7 @@
 #  endif
 #endif
 
+#include "cancelInternal.h"
 #include "connection.h"
 
 #include <atomic>
@@ -96,9 +97,34 @@ int cancelConnection()
 #endif
 }
 
+int cancelSentSinceGetStart()
+{
+    // Only while a get is in flight: a put, which has no scope, must not see the record of an earlier get
+    return get_scope_active.load() && canceller.sent() ? 1 : 0;
+}
+
 void setGetScopeActive(int active)
 {
+    if (active != 0) {
+        // Before the scope is marked active, so that a cancel which passes the guard cannot be forgotten
+        canceller.begin_request();
+    }
     get_scope_active.store(active != 0);
+}
+
+static std::atomic<GetStartHook> get_start_hook{nullptr};
+
+void setGetStartHook(GetStartHook hook)
+{
+    get_start_hook.store(hook);
+}
+
+void runGetStartHook(int stage)
+{
+    GetStartHook hook = get_start_hook.load();
+    if (hook != nullptr) {
+        hook(stage);
+    }
 }
 
 void forgetConnectionAfterFork()

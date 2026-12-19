@@ -68,7 +68,7 @@ def fetch():
 worker = threading.Thread(target=fetch)
 worker.start()
 ...
-pyuda.Client.cancel()            # True if a request's session was aborted
+pyuda.Client.cancel()            # True if a request's session was aborted (a get whose reply was already read still returns its data)
 ```
 
 `cancellable` is `False` by default. While a cancellable request is in flight, other

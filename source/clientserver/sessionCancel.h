@@ -61,6 +61,15 @@ public:
 
     bool cancelled() const { return cancelled_.load(); }
 
+    // Request thread: a new request is about to become cancellable. Forgets the cancels of earlier requests.
+    void begin_request() { sent_.store(false); }
+
+    // Set by a cancel() that returns Sent, cleared when the next get begins, and read only while a get scope is
+    // active (which keeps a put from seeing an earlier get's record). Unlike cancelled(), it is not cleared when the
+    // session the cancel aborted is closed or replaced, so the request thread can tell that the request it is
+    // running was cancelled even if it has since moved to another session.
+    bool sent() const { return sent_.load(); }
+
     // In the child of fork(), which inherits the descriptor but shares the
     // connection with its parent: stop cancel() acting on it. Async-signal-safe;
     // does not wait, since a cancel() in flight at the fork was in another thread.
@@ -69,6 +78,7 @@ public:
         fd_.store(-1);
         in_flight_.store(0);
         cancelled_.store(false);
+        sent_.store(false);
     }
 
     // Any thread or signal handler.
@@ -78,6 +88,10 @@ public:
         CancelResult result = CancelResult::Nothing;
         const int fd = fd_.load();
         if (fd >= 0 && !cancelled_.exchange(true)) {
+            // Before the abort, not after: the request thread acts as soon as it sees the session aborted, and
+            // retract() waits for this call to return before the session can be closed, so the request thread
+            // always finds this set once a cancel has returned Sent.
+            sent_.store(true);
             const char command = 'C';
             ::send(fd, &command, 1, MSG_OOB | send_flags());
             // Wake the request thread whether or not the urgent byte was
@@ -114,6 +128,7 @@ private:
     std::atomic<int> fd_{-1};
     std::atomic<int> in_flight_{0};
     std::atomic<bool> cancelled_{false};
+    std::atomic<bool> sent_{false};
 };
 
 } // namespace client

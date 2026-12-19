@@ -202,6 +202,7 @@ def cancel():
     Abort the server session that a cancellable request in another thread is using.
 
     The request raises CancelledException and the next request reconnects.
+    A request whose reply had already been read when the cancel arrived returns its data.
     Returns 1 if the abort was initiated, 0 if there was nothing to abort, and
     -1 if this build does not support cancellation.
     """

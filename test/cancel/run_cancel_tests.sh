@@ -57,7 +57,7 @@ for _ in $(seq 40); do (echo > /dev/tcp/127.0.0.1/"$PORT") 2>/dev/null && break;
 
 run_tests() { # catch filter
   env "${CLIENT_ENV[@]+"${CLIENT_ENV[@]}"}" UDA_HOST=localhost UDA_PORT="$PORT" UDA_PUT_DIR="$WORK" UDA_PUT_DIR_UNSET_ON_SERVER=$NOPUTDIR UDA_SHIM_PID="$SHIM_PID" \
-      "$BUILD/test/plugins/plugin_test_cancel" "$@"
+      "$BUILD/test/plugins/${CANCEL_TEST_EXE:-plugin_test_cancel}" "$@"
 }
 echo "== plugin_test_cancel (tls=$TLS, port $PORT)"
 # One invocation per test case, so that a summary line can be printed for each: servers started
@@ -94,6 +94,22 @@ done < <(run_tests "$FILTER" --list-test-names-only 2>/dev/null | sed '/^$/d')
 [ $CASES -gt 0 ] || { echo "FAIL: no test cases matched $FILTER"; RC=1; }
 run_case "(all cases, one process)" "$FILTER"
 sleep 1
+
+# The tests that need client-internal hooks are in a second executable, built against the static client library.
+if [ $NOPUTDIR = 0 ] && [ $NOABORT = 0 ] && [ -x "$BUILD/test/plugins/plugin_test_cancel_hook" ]; then
+  echo "== plugin_test_cancel_hook (tls=$TLS)"
+  CANCEL_TEST_EXE=plugin_test_cancel_hook
+  HOOK_CASES=0
+  while IFS= read -r NAME; do
+    [ -n "$NAME" ] || continue
+    HOOK_CASES=$((HOOK_CASES + 1))
+    run_case "$NAME" "$(printf '%s' "$NAME" | sed 's/,/\\,/g')"
+  done < <(run_tests "[hook]" --list-test-names-only 2>/dev/null | sed '/^$/d')
+  [ $HOOK_CASES -gt 0 ] || { echo "FAIL: no [hook] test cases found"; RC=1; }
+  run_case "(all [hook] cases, one process)" "[hook]"
+  unset CANCEL_TEST_EXE
+  sleep 1
+fi
 
 if [ $NOPUTDIR = 1 ]; then
   [ $RC = 0 ] && echo "RESULT cancel tests (no UDA_PUT_DIR): PASS" || echo "RESULT cancel tests (no UDA_PUT_DIR): FAIL"
