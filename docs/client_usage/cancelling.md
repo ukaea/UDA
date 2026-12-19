@@ -73,6 +73,7 @@ request can only be read on the thread that made it.
   by the client's next request. It cannot read or alter data.
 - **Timing.** A cancel issued just as a get completes can return 1 while that get returns its
   data: check the get's own result. The session stays aborted, so the next get opens a new connection.
+  Rarely, if the next get starts while that cancel is still running, the next get is the one cancelled.
 - **Nested sessions.** When a server forwards a request to another server (the `uda`
   plugin), cancelling the original session stops the first server only; the downstream
   server's session is not cancelled and runs to completion.
