@@ -9,6 +9,7 @@
 #  endif
 #endif
 
+#include "cancelInternal.h"
 #include "connection.h"
 
 #include <atomic>

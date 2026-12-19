@@ -19,6 +19,7 @@
 #include <clientserver/protocol.h>
 #include <clientserver/udaTypes.h>
 #include <structures/struct.h>
+#include <client/cancelInternal.h>
 #include <client/connection.h>
 #include <client/getEnvironment.h>
 #include <cache/fileCache.h>

@@ -27,6 +27,9 @@
 #include <c++/UDA.hpp>
 #include <client/accAPI.h>
 #include <client/connection.h>
+#ifdef UDA_CANCEL_HOOK_TESTS
+#  include <client/cancelInternal.h>
+#endif
 #include <client/udaClient.h>
 #include <client/udaGetAPI.h>
 #include <client/udaPutAPI.h>
@@ -263,6 +266,10 @@ TEST_CASE( "After a cancel, every thread can get when the next socket has a diff
 
 #endif // !_WIN32
 
+#ifdef UDA_CANCEL_HOOK_TESTS
+
+// These need setGetStartHook(), which is internal to the client library: they are built into a second test executable that
+// links the static client library (plugin_test_cancel_hook), and run by test/cancel/run_cancel_tests.sh.
 // A cancel that lands just as a get begins, while the session idle from earlier gets is still the one the client holds:
 // it returned 1, so that get must end cancelled. The request thread cancels itself at a point of the get (the cancel is
 // async-signal-safe and takes no lock), so the ordering that otherwise needs luck is forced.
@@ -291,7 +298,7 @@ struct CancelAtStage
 
 } // namespace
 
-TEST_CASE( "A cancel that lands as a get begins ends that get", "[plugins][TESTPLUGIN][cancel][begin]" )
+TEST_CASE( "A cancel that lands as a get begins ends that get", "[plugins][TESTPLUGIN][cancel][begin][hook]" )
 {
 #include "setup.inc"
 
@@ -319,7 +326,7 @@ TEST_CASE( "A cancel that lands as a get begins ends that get", "[plugins][TESTP
     }
 }
 
-TEST_CASE( "A cancel that lands as a batch begins ends the batch", "[plugins][TESTPLUGIN][cancel][begin][batch]" )
+TEST_CASE( "A cancel that lands as a batch begins ends the batch", "[plugins][TESTPLUGIN][cancel][begin][batch][hook]" )
 {
 #include "setup.inc"
 
@@ -334,6 +341,8 @@ TEST_CASE( "A cancel that lands as a batch begins ends the batch", "[plugins][TE
     }
     REQUIRE( get_scalar() == 10 );
 }
+
+#endif // UDA_CANCEL_HOOK_TESTS
 
 // A cancel with no get in flight returns 0 and leaves nothing behind that cancels the next get
 TEST_CASE( "A cancel with no get in flight does not cancel the next get", "[plugins][TESTPLUGIN][cancel][begin]" )

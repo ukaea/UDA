@@ -21,14 +21,6 @@ int cancelConnection();
 void setGetScopeActive(int active);
 // Request thread only: true once cancelConnection() has aborted the current session.
 int connectionCancelled();
-// Request thread only: true if cancelConnection() has aborted a session since this get began, even if the request has
-// since closed that session and opened another.
-int cancelSentSinceGetStart();
-// For tests: called by the request thread of a get while it is cancellable, before it uses a session (stage 1, before the
-// request closes a session that a cancel aborted; stage 2, before it checks the age of the session it has).
-typedef void (*GetStartHook)(int stage);
-LIBRARY_API void setGetStartHook(GetStartHook hook);
-void runGetStartHook(int stage);
 // Child of fork() only: cancelConnection() no longer acts on the inherited connection.
 void forgetConnectionAfterFork();
 // True if `socket` is an open connection in the client's socket list. A closed record does not count, but a
