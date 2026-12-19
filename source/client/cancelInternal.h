@@ -6,7 +6,8 @@
 // Client-internal cancel support. Not installed, and hidden from the shared libraries' exported symbols: the
 // functions can be called from anywhere inside the client, and from a test that links the static client library.
 
-#if defined(__GNUC__) || defined(__clang__)
+// Not on Windows: a DLL exports only what is marked for export, and MinGW's GCC rejects the attribute there.
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
 #  define UDA_CLIENT_INTERNAL __attribute__((visibility("hidden")))
 #else
 #  define UDA_CLIENT_INTERNAL
