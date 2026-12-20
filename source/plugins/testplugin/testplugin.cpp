@@ -159,6 +159,8 @@ static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int rank);
+
+static int do_widedimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
 static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank);
 
@@ -374,6 +376,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_asymerrtest(plugin_interface, 1);
     } else if (STR_IEQUALS(request->function, "asymerr2dtest")) {
         err = do_asymerrtest(plugin_interface, 2);
+    } else if (STR_IEQUALS(request->function, "widedimtest_long") || STR_IEQUALS(request->function, "widedimtest_ulong") ||
+               STR_IEQUALS(request->function, "widedimtest_long_small") ||
+               STR_IEQUALS(request->function, "widedimtest_long_irregular")) {
+        err = do_widedimtest(plugin_interface, request->function + strlen("widedimtest_"));
     } else if (STR_IEQUALS(request->function, "baddimtest")) {
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
     } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
@@ -4199,6 +4205,53 @@ int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int rank)
         data_block->dims[d].diff = 1;
     }
 
+    return 0;
+}
+
+// A dimension of the native long types, uncompressed (a plugin may hand it over compressed or not): the values the
+// client must receive are in test/compress_dims/server_integration.py
+int do_widedimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+
+    initDataBlock(data_block);
+
+    constexpr int N = 6;
+    auto data = (int*)malloc(N * sizeof(int));
+    for (int i = 0; i < N; ++i) {
+        data[i] = i;
+    }
+    data_block->data = (char*)data;
+    data_block->data_n = N;
+    data_block->data_type = UDA_TYPE_INT;
+    data_block->rank = 1;
+    data_block->dims = (DIMS*)malloc(sizeof(DIMS));
+    initDimBlock(&data_block->dims[0]);
+    DIMS* dim = &data_block->dims[0];
+    dim->dim_n = N;
+    dim->compressed = 0;
+
+    if (STR_IEQUALS(kind, "ulong")) {
+        auto values = (unsigned long*)malloc(N * sizeof(unsigned long));
+        for (int i = 0; i < N; ++i) {
+            values[i] = static_cast<unsigned long>(4294967296ULL + 1024ULL * i);   // 2^32 and up
+        }
+        dim->data_type = UDA_TYPE_UNSIGNED_LONG;
+        dim->dim = (char*)values;
+    } else {
+        auto values = (long*)malloc(N * sizeof(long));
+        for (int i = 0; i < N; ++i) {
+            if (STR_IEQUALS(kind, "long_small")) {
+                values[i] = -5 + 3L * i;                                    // negative and within 32 bits
+            } else if (STR_IEQUALS(kind, "long_irregular")) {
+                values[i] = static_cast<long>(i % 2 == 0 ? (1LL << 40) + i : -(1LL << 33) - i);
+            } else {
+                values[i] = static_cast<long>(1764633600000000000LL + 1024LL * i);              // nanosecond epoch time: above 2^53
+            }
+        }
+        dim->data_type = UDA_TYPE_LONG;
+        dim->dim = (char*)values;
+    }
     return 0;
 }
 

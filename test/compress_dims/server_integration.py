@@ -57,9 +57,58 @@ def null_dims_client(library, port):
         check_good()
 
 
+# What testplugin's widedimtest_* functions hold (see do_widedimtest): a dimension of the native long types, values
+# beyond 32 bits among them, that every coordinate of must arrive unchanged
+WIDE = {
+    "long": [1764633600000000000 + 1024 * i for i in range(6)],
+    "ulong": [4294967296 + 1024 * i for i in range(6)],
+    "long_small": [-5 + 3 * i for i in range(6)],        # negative, within 32 bits: keeps its type
+    "long_irregular": [(1 << 40) + i if i % 2 == 0 else -(1 << 33) - i for i in range(6)],
+}
+
+
+def wide_dims_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
+    uda.getIdamDimType.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimNum.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimData.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimData.restype = ctypes.c_void_p
+    uda.getIdamDimBlock.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimBlock.restype = ctypes.POINTER(ctypes.c_int)      # DIMS*: leading int fields only
+    uda.udaSetProperty.argtypes = [ctypes.c_char_p]
+    uda.udaResetProperty.argtypes = [ctypes.c_char_p]
+    # UDA_TYPE_LONG, UDA_TYPE_UNSIGNED_LONG, UDA_TYPE_LONG64, UDA_TYPE_UNSIGNED_LONG64 (clientserver/udaTypes.h)
+    long_type, ulong_type, long64_type, ulong64_type = 5, 10, 11, 12
+    for compression in (True, False):
+        if compression:
+            uda.udaResetProperty(b"noDimCompression")
+        else:
+            uda.udaSetProperty(b"noDimCompression")
+        for name, expected in WIDE.items():
+            signed = name != "ulong"
+            handle = uda.idamGetAPIWithHost(f"TESTPLUGIN::widedimtest_{name}()".encode(), b"", b"127.0.0.1", int(port))
+            assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, (name, compression, handle)
+            assert uda.getIdamDimNum(handle, 0) == len(expected)
+            dim_type = uda.getIdamDimType(handle, 0)
+            compressed = uda.getIdamDimBlock(handle, 0)[6]        # DIMS::compressed, as received
+            fits_32 = all(-(1 << 31) <= v < (1 << 31) if signed else v < (1 << 32) for v in expected)
+            if fits_32 or compressed:        # a regular dimension below 2^53 may travel as a model: its own type
+                assert dim_type == (long_type if signed else ulong_type), (name, dim_type)
+            else:
+                assert dim_type == (long64_type if signed else ulong64_type), (name, dim_type)
+            kind = ctypes.c_int64 if signed else ctypes.c_uint64
+            data = ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))
+            values = [data[i] for i in range(len(expected))]
+            assert values == expected, (name, compression, values)
+
+
 def client(library, port, mode):
     if mode == "nulldims":
         return null_dims_client(library, port)
+    if mode == "widedims":
+        return wide_dims_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -143,4 +192,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4], modes=("nulldims",) if sys.argv[4:] == ["nulldims"] else ("0", "1"))
+        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"]) else ("0", "1"))

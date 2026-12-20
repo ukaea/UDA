@@ -100,3 +100,23 @@ add_executable( test_request_limits request_limits.test.cpp )
 target_include_directories( test_request_limits PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_request_limits PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestRequestLimits COMMAND test_request_limits )
+
+# A native long dimension decodes to the 32 bits that were on the wire, whatever the XDR library does with the rest
+add_executable( test_dim_decode dim_decode.test.cpp )
+target_include_directories( test_dim_decode PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_dim_decode PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestDimDecode COMMAND test_dim_decode )
+
+# A native long dimension with a value beyond 32 bits is sent as the 64-bit type, through the protocol
+add_executable( test_dim_wide dim_wide.test.cpp )
+target_include_directories( test_dim_wide PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_dim_wide PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestDimWide COMMAND test_dim_wide )
+
+# The dimension codec steps through every array by the width of its element (its own executable: it replaces xdr_vector)
+if( NOT WIN32 )
+  add_executable( test_dim_xdr_stride dim_xdr_stride.test.cpp )
+  target_include_directories( test_dim_xdr_stride PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_dim_xdr_stride PRIVATE client-static Catch2::Catch2WithMain )
+  add_test( NAME TestDimXdrStride COMMAND test_dim_xdr_stride )
+endif()

@@ -7,7 +7,9 @@
 
 #include "xdrlib.h"
 
+#include <cstdint>
 #include <cstdlib>
+#include <type_traits>
 #include <memory.h>
 
 #include <clientserver/protocol.h>
@@ -894,6 +896,41 @@ bool_t xdr_data_block4(XDR* xdrs, DATA_BLOCK* str)
     }
 }
 
+// A long is 32 bits on the wire. Decoding it into a long wider than that is not the same in every XDR library: libtirpc
+// zero extends it, others (macOS) write only the low 32 bits and leave the rest as it was, so the value depends on
+// what the memory held. Keep the 32 bits that were on the wire, extended the way their type says: a signed long (a
+// 32-bit XDR integer) by its sign, an unsigned one by zeros, whatever the library did.
+template <typename T>
+static bool_t xdr_32_bit_vector(XDR* xdrs, char* data, u_int count, xdrproc_t proc)
+{
+    if (!xdr_vector(xdrs, data, count, sizeof(T), proc)) {
+        return 0;
+    }
+    if constexpr (sizeof(T) > 4) {
+        if (xdrs->x_op == XDR_DECODE) {
+            T* values = reinterpret_cast<T*>(data);
+            for (u_int i = 0; i < count; ++i) {
+                if constexpr (std::is_signed_v<T>) {
+                    values[i] = static_cast<T>(static_cast<int32_t>(values[i]));
+                } else {
+                    values[i] = static_cast<T>(static_cast<uint32_t>(values[i]));
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+static bool_t xdr_long_vector(XDR* xdrs, char* data, u_int count)
+{
+    return xdr_32_bit_vector<long>(xdrs, data, count, reinterpret_cast<xdrproc_t>(xdr_long));
+}
+
+static bool_t xdr_u_long_vector(XDR* xdrs, char* data, u_int count)
+{
+    return xdr_32_bit_vector<unsigned long>(xdrs, data, count, reinterpret_cast<xdrproc_t>(xdr_u_long));
+}
+
 bool_t xdr_data_dim1(XDR* xdrs, DATA_BLOCK* str)
 {
     int rc = 1;
@@ -953,8 +990,7 @@ bool_t xdr_data_dim2(XDR* xdrs, DATA_BLOCK* str)
                     break;
 
                 case UDA_TYPE_LONG:
-                    if (!xdr_vector(xdrs, str->dims[i].dim, (u_int)str->dims[i].dim_n, sizeof(long),
-                                    (xdrproc_t)xdr_long)) {
+                    if (!xdr_long_vector(xdrs, str->dims[i].dim, (u_int)str->dims[i].dim_n)) {
                         return 0;
                     }
                     break;
@@ -988,8 +1024,7 @@ bool_t xdr_data_dim2(XDR* xdrs, DATA_BLOCK* str)
                     break;
 
                 case UDA_TYPE_UNSIGNED_LONG:
-                    if (!xdr_vector(xdrs, str->dims[i].dim, (u_int)str->dims[i].dim_n, sizeof(unsigned long),
-                                    (xdrproc_t)xdr_u_long)) {
+                    if (!xdr_u_long_vector(xdrs, str->dims[i].dim, (u_int)str->dims[i].dim_n)) {
                         return 0;
                     }
                     break;
@@ -1162,22 +1197,19 @@ bool_t xdr_data_dim2(XDR* xdrs, DATA_BLOCK* str)
                             case 1:
                                 if (!(xdr_vector(xdrs, (char*)str->dims[i].sams, (int)str->dims[i].udoms, sizeof(int),
                                                  (xdrproc_t)xdr_int) &&
-                                      xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms, sizeof(long),
-                                                 (xdrproc_t)xdr_long) &&
-                                      xdr_vector(xdrs, str->dims[i].ints, (int)str->dims[i].udoms, sizeof(long),
-                                                 (xdrproc_t)xdr_long))) {
+                                      xdr_long_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms) &&
+                                      xdr_long_vector(xdrs, str->dims[i].ints, (int)str->dims[i].udoms))) {
                                     return 0;
                                 }
                                 break;
                             case 2:
-                                if (!xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms, sizeof(long),
-                                                (xdrproc_t)xdr_long)) {
+                                if (!xdr_long_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms)) {
                                     return 0;
                                 }
                                 break;
                             case 3:
-                                if (!(xdr_vector(xdrs, str->dims[i].offs, 1, sizeof(long), (xdrproc_t)xdr_long) &&
-                                      xdr_vector(xdrs, str->dims[i].ints, 1, sizeof(long), (xdrproc_t)xdr_long))) {
+                                if (!(xdr_long_vector(xdrs, str->dims[i].offs, 1) &&
+                                      xdr_long_vector(xdrs, str->dims[i].ints, 1))) {
                                     return 0;
                                 }
                                 break;
@@ -1305,24 +1337,19 @@ bool_t xdr_data_dim2(XDR* xdrs, DATA_BLOCK* str)
                             case 1:
                                 if (!(xdr_vector(xdrs, (char*)str->dims[i].sams, (int)str->dims[i].udoms, sizeof(int),
                                                  (xdrproc_t)xdr_int) &&
-                                      xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms,
-                                                 sizeof(unsigned long), (xdrproc_t)xdr_u_long) &&
-                                      xdr_vector(xdrs, str->dims[i].ints, (int)str->dims[i].udoms,
-                                                 sizeof(unsigned long), (xdrproc_t)xdr_u_long))) {
+                                      xdr_u_long_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms) &&
+                                      xdr_u_long_vector(xdrs, str->dims[i].ints, (int)str->dims[i].udoms))) {
                                     return 0;
                                 }
                                 break;
                             case 2:
-                                if (!xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms, sizeof(unsigned long),
-                                                (xdrproc_t)xdr_u_long)) {
+                                if (!xdr_u_long_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms)) {
                                     return 0;
                                 }
                                 break;
                             case 3:
-                                if (!(xdr_vector(xdrs, str->dims[i].offs, 1, sizeof(unsigned long),
-                                                 (xdrproc_t)xdr_u_long) &&
-                                      xdr_vector(xdrs, str->dims[i].ints, 1, sizeof(unsigned long),
-                                                 (xdrproc_t)xdr_u_long))) {
+                                if (!(xdr_u_long_vector(xdrs, str->dims[i].offs, 1) &&
+                                      xdr_u_long_vector(xdrs, str->dims[i].ints, 1))) {
                                     return 0;
                                 }
                                 break;
@@ -1341,8 +1368,8 @@ bool_t xdr_data_dim2(XDR* xdrs, DATA_BLOCK* str)
                                 }
                                 break;
                             case 2:
-                                if (!xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms, sizeof(unsigned long),
-                                                (xdrproc_t)xdr_uint64_t)) {
+                                if (!xdr_vector(xdrs, str->dims[i].offs, (int)str->dims[i].udoms,
+                                                sizeof(unsigned long long int), (xdrproc_t)xdr_uint64_t)) {
                                     return 0;
                                 }
                                 break;
@@ -1399,7 +1426,7 @@ bool_t xdr_data_dim3(XDR* xdrs, DATA_BLOCK* str)
                 rc = xdr_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n, sizeof(int), (xdrproc_t)xdr_int);
                 break;
             case UDA_TYPE_LONG:
-                rc = xdr_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n, sizeof(long), (xdrproc_t)xdr_long);
+                rc = xdr_long_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n);
                 break;
             case UDA_TYPE_LONG64:
                 rc = xdr_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n, sizeof(long long int),
@@ -1418,8 +1445,7 @@ bool_t xdr_data_dim3(XDR* xdrs, DATA_BLOCK* str)
                                 (xdrproc_t)xdr_u_int);
                 break;
             case UDA_TYPE_UNSIGNED_LONG:
-                rc = xdr_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n, sizeof(unsigned long),
-                                (xdrproc_t)xdr_u_long);
+                rc = xdr_u_long_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n);
                 break;
             case UDA_TYPE_UNSIGNED_LONG64:
                 rc = xdr_vector(xdrs, str->dims[i].errhi, (u_int)str->dims[i].dim_n, sizeof(unsigned long long int),
@@ -1475,8 +1501,7 @@ bool_t xdr_data_dim4(XDR* xdrs, DATA_BLOCK* str)
                                     (xdrproc_t)xdr_int);
                     break;
                 case UDA_TYPE_LONG:
-                    rc = xdr_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n, sizeof(long),
-                                    (xdrproc_t)xdr_long);
+                    rc = xdr_long_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n);
                     break;
                 case UDA_TYPE_LONG64:
                     rc = xdr_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n, sizeof(long long int),
@@ -1495,8 +1520,7 @@ bool_t xdr_data_dim4(XDR* xdrs, DATA_BLOCK* str)
                                     (xdrproc_t)xdr_u_int);
                     break;
                 case UDA_TYPE_UNSIGNED_LONG:
-                    rc = xdr_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n, sizeof(unsigned long),
-                                    (xdrproc_t)xdr_u_long);
+                    rc = xdr_u_long_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n);
                     break;
                 case UDA_TYPE_UNSIGNED_LONG64:
                     rc = xdr_vector(xdrs, str->dims[i].errlo, (u_int)str->dims[i].dim_n, sizeof(unsigned long long int),
