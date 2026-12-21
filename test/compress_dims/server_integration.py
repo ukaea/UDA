@@ -67,6 +67,30 @@ WIDE = {
 }
 
 
+# What testplugin's widedimtest_const_* functions hold: a constant dimension of six elements, per type, as
+# (UDA type code, ctypes type, value). Integer ones are sent as a model with a zero step, as releases before 2.10 sent
+# them (a client of those releases cannot receive a negative native long dimension any other way).
+CONSTANT = {
+    "char": (1, ctypes.c_int8, -7),
+    "short": (2, ctypes.c_int16, -7),
+    "int": (3, ctypes.c_int32, -7),
+    "uint": (4, ctypes.c_uint32, 7),
+    "long": (5, ctypes.c_int64, -7),
+    "long_pos": (5, ctypes.c_int64, 7),
+    "long_zero": (5, ctypes.c_int64, 0),
+    "long_big": (5, ctypes.c_int64, 1 << 33),            # beyond 32 bits: sent as the 64-bit array
+    "long_neg_big": (5, ctypes.c_int64, -(1 << 33)),
+    "ulong_big": (10, ctypes.c_uint64, 1 << 33),
+    "float": (6, ctypes.c_float, -2.5),
+    "double": (7, ctypes.c_double, -2.5),
+    "uchar": (8, ctypes.c_uint8, 7),
+    "ushort": (9, ctypes.c_uint16, 7),
+    "ulong": (10, ctypes.c_uint64, 7),
+    "long64": (11, ctypes.c_int64, -7),
+    "ulong64": (12, ctypes.c_uint64, 7),
+}
+
+
 def wide_dims_client(library, port):
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
@@ -102,6 +126,26 @@ def wide_dims_client(library, port):
             data = ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))
             values = [data[i] for i in range(len(expected))]
             assert values == expected, (name, compression, values)
+
+        for name, (type_code, kind, value) in CONSTANT.items():
+            handle = uda.idamGetAPIWithHost(f"TESTPLUGIN::widedimtest_const_{name}()".encode(), b"", b"127.0.0.1", int(port))
+            assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, (name, compression, handle)
+            assert uda.getIdamDimNum(handle, 0) == 6
+            compressed = uda.getIdamDimBlock(handle, 0)[6]
+            is_integer = type_code not in (6, 7)
+            wide = name in ("long_big", "long_neg_big", "ulong_big")
+            if is_integer and not wide:
+                # a model, or the array if the client asked for plain arrays
+                assert compressed == (1 if compression else 0), (name, compression, compressed)
+            if wide:
+                # beyond the 32 bits a native long travels as: never a model (a client with a 4-byte long refuses it),
+                # always the 64-bit array
+                assert compressed == 0 and uda.getIdamDimType(handle, 0) == (12 if type_code == 10 else 11), (name, compression, compressed)
+            data = ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))
+            values = [data[i] for i in range(6)]
+            assert values == [value] * 6, (name, compression, values)
+            if not compressed and not wide:
+                assert uda.getIdamDimType(handle, 0) == type_code, (name, compression)
 
 
 def client(library, port, mode):

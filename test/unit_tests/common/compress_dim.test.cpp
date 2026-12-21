@@ -5,6 +5,7 @@
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -209,9 +211,6 @@ TEST_CASE("Irregular or unrepresentable dimensions are not compressed", "[compre
         v[500] = std::nextafter(v[500], 1.0);
         require_not_compressed(UDA_TYPE_DOUBLE, v);
     }
-    SECTION("constant values") {
-        require_not_compressed<int>(UDA_TYPE_INT, {5, 5, 5, 5});
-    }
     SECTION("too short") {
         require_not_compressed<int>(UDA_TYPE_INT, {1, 2});
     }
@@ -252,6 +251,343 @@ TEST_CASE("Legacy clients only receive dimensions their decoder reproduces exact
         REQUIRE(compressDim(&modern.d) == 0);
         require_not_compressed(UDA_TYPE_DOUBLE, v, legacy);
     }
+}
+
+namespace {
+
+// The compression decision of releases before 2.10, copied for comparison (the old code is not linked): a dimension of
+// more than three elements whose successive differences agree to within the type's precision, and are at least five
+// times it (so that a constant integer dimension, with precision zero, qualified and a descending one did not).
+template <typename T>
+struct OldRelease {
+    static constexpr T precision() { return 0; }
+};
+template <>
+struct OldRelease<float> {
+    static constexpr float precision() { return FLT_EPSILON; }
+};
+template <>
+struct OldRelease<double> {
+    static constexpr double precision() { return DBL_EPSILON; }
+};
+
+struct OldModel {
+    bool compressed = false;
+    double dim0 = 0;
+    double diff = 0;
+};
+
+template <typename T>
+OldModel old_release_compress(const std::vector<T>& v)
+{
+    OldModel model;
+    const int ndata = static_cast<int>(v.size());
+    if (ndata <= 3) {
+        return model;
+    }
+    T prev_diff = v[1] - v[0];
+    double mean_diff = (v[ndata - 1] - v[0]) / (ndata - 1);
+    T precision = OldRelease<T>::precision();
+    for (int i = 1; i < ndata; i++) {
+        T diff = v[i] - v[i - 1];
+        if (diff < 5 * precision) {
+            return model;
+        }
+        T abs_diff = diff < prev_diff ? (prev_diff - diff) : (diff - prev_diff);
+        if (abs_diff > precision) {
+            return model;
+        }
+        prev_diff = diff;
+    }
+    model.compressed = true;
+    model.dim0 = v[0];
+    model.diff = mean_diff;
+    return model;
+}
+
+// What a client older than protocol 11 builds from a method 0 model: the decoder of those releases. The step is
+// converted through int64_t for the integer types, because a negative step for an unsigned type is out of range for the
+// direct conversion from double (those releases relied on the platform to wrap it).
+template <typename T>
+std::vector<T> old_decode(double dim0, double diff, size_t n)
+{
+    using Wide = std::conditional_t<std::is_integral_v<T>, int64_t, T>;
+    const T step = static_cast<T>(static_cast<Wide>(diff));
+    std::vector<T> out(n);
+    out[0] = static_cast<T>(static_cast<Wide>(dim0));
+    for (size_t i = 1; i < n; ++i) {
+        out[i] = static_cast<T>(out[i - 1] + step);
+    }
+    return out;
+}
+
+// Dimensions of one type: constant, ascending, descending, around zero and at the ends of the range, of 3 to 10
+// elements, plus irregular ones. old_release_compress does its arithmetic in the dimension's own type, so the
+// generated dimensions stay where that cannot overflow: steps of at most 3 in magnitude, at most 10 elements, and
+// values no nearer the ends of a 64-bit type than 2^62.
+template <typename T>
+std::vector<std::vector<T>> generated_dimensions()
+{
+    std::vector<std::vector<T>> all;
+    const int64_t first_values[] = {-7, -5, -2, 0, 3, 100, INT32_MAX - 6, -static_cast<int64_t>(INT32_MAX) + 1,
+                                    INT64_C(1) << 33, -(INT64_C(1) << 33), (INT64_C(1) << 53) - 12, (INT64_C(1) << 62) - 9};
+    const int64_t steps[] = {0, 1, 3, -1, -3};
+    auto representable = [](int64_t x) {
+        if constexpr (std::is_integral_v<T>) {
+            if constexpr (sizeof(T) < 8) {
+                return x >= static_cast<int64_t>(std::numeric_limits<T>::lowest())
+                       && x <= static_cast<int64_t>(std::numeric_limits<T>::max());
+            } else {
+                return std::is_signed_v<T> || x >= 0;
+            }
+        } else {
+            return true;
+        }
+    };
+    for (int64_t first : first_values) {
+        for (int64_t step : steps) {
+            for (int n : {3, 4, 5, 10}) {
+                const int64_t last_offset = (n - 1) * step;
+                if ((last_offset > 0 && first > INT64_MAX - last_offset)
+                    || (last_offset < 0 && first < INT64_MIN - last_offset)) {
+                    continue;
+                }
+                std::vector<T> v;
+                bool ok = true;
+                for (int i = 0; i < n && ok; ++i) {
+                    const int64_t x = first + i * step;
+                    ok = representable(x);
+                    if (ok) {
+                        v.push_back(static_cast<T>(x));
+                    }
+                }
+                if (ok) {
+                    all.push_back(v);
+                }
+            }
+        }
+    }
+    if constexpr (std::is_floating_point_v<T>) {
+        for (double first : {-2.5, 0.0, 1.0, 1e-3}) {
+            for (double step : {0.0, 0.5, -0.5, 1e-3, 1e-12}) {
+                for (int n : {3, 4, 5, 10}) {
+                    std::vector<T> v;
+                    for (int i = 0; i < n; ++i) {
+                        v.push_back(static_cast<T>(first + i * step));
+                    }
+                    all.push_back(v);
+                }
+            }
+        }
+    }
+    all.push_back({1, 2, 4, 8});
+    all.push_back({0, 0, 1, 1, 1});
+    return all;
+}
+
+// For every generated dimension that releases before 2.10 sent as a model: a client of those releases must be left
+// holding the values it held then (where that release itself reproduced the array). Returns how many were compared.
+//
+// The copy of the old predicate models CHAR as signed char; a server of those releases on a platform whose plain char
+// is unsigned decided differently (filed separately, not modelled here).
+template <typename T>
+int compare_with_old_release(int type)
+{
+    int compared = 0;
+    for (const auto& v : generated_dimensions<T>()) {
+        const OldModel before = old_release_compress(v);
+        if (!before.compressed) {
+            continue;
+        }
+        REQUIRE(v.size() >= 4);     // the old release compresses only above three elements
+        ++compared;
+        const auto old_view = old_decode<T>(before.dim0, before.diff, v.size());
+
+        Dim dim(type, v);
+        DATA_BLOCK block{};
+        block.rank = 1;
+        block.dims = &dim.d;
+        block.client_block.compressDim = COMPRESS_DIM;
+        std::vector<T> new_view;
+        {
+            // the whole send preparation for a client older than protocol 11: compression, and the type an array
+            // with values beyond 32 bits is sent as
+            DimSendScope scope(&block, 10);
+            REQUIRE(scope.error() == 0);
+            if (dim.d.compressed == 1) {
+                REQUIRE(dim.d.method == 0);
+                new_view = old_decode<T>(dim.d.dim0, dim.d.diff, v.size());
+            } else {
+                const bool relabelled_wide = dim.d.data_type != type;
+                REQUIRE((!relabelled_wide || dim.d.data_type == UDA_TYPE_LONG64
+                         || dim.d.data_type == UDA_TYPE_UNSIGNED_LONG64));
+                const T* sent = reinterpret_cast<const T*>(dim.d.dim);
+                new_view.assign(sent, sent + v.size());
+                // a native long is received through its low 32 bits, zero extended; a 64-bit array is received whole
+                if (!relabelled_wide && (type == UDA_TYPE_LONG || type == UDA_TYPE_UNSIGNED_LONG)) {
+                    for (T& x : new_view) {
+                        x = static_cast<T>(static_cast<uint32_t>(x));
+                    }
+                }
+            }
+        }
+        if (old_view == v) {
+            INFO("type " << type << " first " << +v[0] << " n " << v.size());
+            CHECK(new_view == v);
+        }
+    }
+    return compared;
+}
+
+template <typename T>
+void require_constant_sent_as_model(int type, T value)
+{
+    const std::vector<T> v(6, value);
+    require_lossless_round_trip(type, v);
+    {
+        Dim dim(type, v);
+        REQUIRE(compressDim(&dim.d) == 0);
+        REQUIRE(dim.d.diff == 0.0);
+        REQUIRE(dim.d.dim0 == static_cast<double>(value));
+    }
+    // and to a client older than protocol 11, as the method 0 model its decoder rebuilds
+    Dim legacy(type, v);
+    REQUIRE(compressDimForProtocol(&legacy.d, 10) == 0);
+    REQUIRE(legacy.d.method == 0);
+    REQUIRE(legacy.d.diff == 0.0);
+    REQUIRE(legacy_decode<T>(legacy.d) == v);
+}
+
+// What goes out for a constant dimension to a peer of the given protocol: a model, or the array (whose type is the
+// 64-bit one if the values do not fit a native long's 32 bits).
+template <typename T>
+void require_constant_wire_form(int type, T value, bool model, int wire_type)
+{
+    const std::vector<T> v(5, value);
+    for (int protocol : {10, 11}) {
+        Dim dim(type, v);
+        DATA_BLOCK block{};
+        block.rank = 1;
+        block.dims = &dim.d;
+        block.client_block.compressDim = COMPRESS_DIM;
+        DimSendScope scope(&block, protocol);
+        REQUIRE(scope.error() == 0);
+        INFO("type " << type << " value " << static_cast<double>(value) << " protocol " << protocol);
+        REQUIRE((dim.d.compressed == 1) == model);
+        REQUIRE(dim.d.data_type == (model ? type : wire_type));
+        if (!model) {
+            const T* sent = reinterpret_cast<const T*>(dim.d.dim);
+            REQUIRE(std::vector<T>(sent, sent + v.size()) == v);
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("A constant integer dimension is sent as a model, as releases before 2.10 sent it", "[compressDim][legacy]")
+{
+    SECTION("short") { require_constant_sent_as_model<short>(UDA_TYPE_SHORT, -7); }
+    SECTION("int") { require_constant_sent_as_model<int>(UDA_TYPE_INT, -7); }
+    SECTION("long, negative") { require_constant_sent_as_model<long>(UDA_TYPE_LONG, -7); }
+    SECTION("long, zero") { require_constant_sent_as_model<long>(UDA_TYPE_LONG, 0); }
+    SECTION("long, positive") { require_constant_sent_as_model<long>(UDA_TYPE_LONG, 7); }
+    SECTION("unsigned short") { require_constant_sent_as_model<unsigned short>(UDA_TYPE_UNSIGNED_SHORT, 7); }
+    SECTION("unsigned int") { require_constant_sent_as_model<unsigned int>(UDA_TYPE_UNSIGNED_INT, 7); }
+    SECTION("unsigned long") { require_constant_sent_as_model<unsigned long>(UDA_TYPE_UNSIGNED_LONG, 7); }
+    SECTION("unsigned char") { require_constant_sent_as_model<unsigned char>(UDA_TYPE_UNSIGNED_CHAR, 7); }
+    SECTION("signed char") {
+        // current clients only: a legacy peer is not sent a model for this type
+        const std::vector<signed char> v(6, -7);
+        require_lossless_round_trip(UDA_TYPE_CHAR, v);
+        require_not_compressed<signed char>(UDA_TYPE_CHAR, v, 10);
+    }
+    SECTION("64-bit types are sent as an array to a legacy client") {
+        require_not_compressed<int64_t>(UDA_TYPE_LONG64, std::vector<int64_t>(6, -7), 10);
+        require_not_compressed<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, std::vector<uint64_t>(6, 7), 10);
+    }
+    SECTION("the length is the same as for any other regular dimension: three elements or more") {
+        require_lossless_round_trip<long>(UDA_TYPE_LONG, {-7, -7, -7});
+        require_not_compressed<long>(UDA_TYPE_LONG, {-7, -7});
+    }
+    SECTION("beyond 2^53 a constant is not representable as a model") {
+        require_not_compressed<int64_t>(UDA_TYPE_LONG64, std::vector<int64_t>(5, (INT64_C(1) << 53) + 2));
+    }
+    SECTION("a native long constant is a model only if its value fits the 32 bits the type travels as") {
+        // Not for a value beyond that: a client whose long is 4 bytes refuses such a model, and the array goes out as the
+        // 64-bit type, which every client reads. (Needs an 8-byte long to hold the values.)
+        if constexpr (sizeof(long) == 8) {
+            constexpr long lo = INT32_MIN;
+            constexpr long hi = INT32_MAX;
+            require_constant_wire_form<long>(UDA_TYPE_LONG, lo, true, UDA_TYPE_LONG);
+            require_constant_wire_form<long>(UDA_TYPE_LONG, hi, true, UDA_TYPE_LONG);
+            require_constant_wire_form<long>(UDA_TYPE_LONG, lo - 1, false, UDA_TYPE_LONG64);
+            require_constant_wire_form<long>(UDA_TYPE_LONG, hi + 1, false, UDA_TYPE_LONG64);
+            require_constant_wire_form<long>(UDA_TYPE_LONG, -(1L << 33), false, UDA_TYPE_LONG64);
+            require_constant_wire_form<long>(UDA_TYPE_LONG, 1L << 33, false, UDA_TYPE_LONG64);
+            require_constant_wire_form<unsigned long>(UDA_TYPE_UNSIGNED_LONG, 0, true, UDA_TYPE_UNSIGNED_LONG);
+            require_constant_wire_form<unsigned long>(UDA_TYPE_UNSIGNED_LONG, UINT32_MAX, true, UDA_TYPE_UNSIGNED_LONG);
+            require_constant_wire_form<unsigned long>(UDA_TYPE_UNSIGNED_LONG, 1UL << 32, false,
+                                                      UDA_TYPE_UNSIGNED_LONG64);
+            require_constant_wire_form<unsigned long>(UDA_TYPE_UNSIGNED_LONG, 1UL << 33, false,
+                                                      UDA_TYPE_UNSIGNED_LONG64);
+        }
+    }
+    SECTION("a 64-bit constant is a model for a current client whatever its value below 2^53") {
+        const std::vector<int64_t> v(5, INT64_C(1) << 33);
+        require_lossless_round_trip(UDA_TYPE_LONG64, v);
+    }
+}
+
+namespace {
+
+// A constant floating point dimension has no step to send; whether it travels as a model (with the smallest step the
+// search reaches) or as an array, every peer must end up with the values it started with.
+template <typename T>
+void require_constant_float_exact(int type, T value)
+{
+    const std::vector<T> v(6, value);
+    for (int protocol : {10, 11}) {
+        Dim dim(type, v);
+        if (compressDimForProtocol(&dim.d, protocol) == 0) {
+            if (protocol < 11) {
+                REQUIRE(legacy_decode<T>(dim.d) == v);
+            }
+            dim.drop_array();
+            REQUIRE(uncompressDim(&dim.d) == 0);
+        }
+        REQUIRE(bitwise_equal(dim.values<T>(), v));
+    }
+}
+
+} // namespace
+
+TEST_CASE("Constant floating point dimensions reach every peer unchanged", "[compressDim][legacy]")
+{
+    require_constant_float_exact<float>(UDA_TYPE_FLOAT, -2.5f);
+    require_constant_float_exact<double>(UDA_TYPE_DOUBLE, -2.5);
+    require_constant_float_exact<double>(UDA_TYPE_DOUBLE, 0.0);
+}
+
+TEST_CASE("Whatever releases before 2.10 sent as a model, a client of those releases still receives intact",
+          "[compressDim][legacy]")
+{
+    auto run = [](auto tag, int type) {
+        using T = decltype(tag);
+        CAPTURE(type);
+        CHECK(compare_with_old_release<T>(type) > 0);
+    };
+    run(static_cast<signed char>(0), UDA_TYPE_CHAR);
+    run(short{}, UDA_TYPE_SHORT);
+    run(int{}, UDA_TYPE_INT);
+    run(long{}, UDA_TYPE_LONG);
+    run(static_cast<int64_t>(0), UDA_TYPE_LONG64);
+    run(static_cast<unsigned short>(0), UDA_TYPE_UNSIGNED_SHORT);
+    run(0u, UDA_TYPE_UNSIGNED_INT);
+    run(0ul, UDA_TYPE_UNSIGNED_LONG);
+    run(static_cast<uint64_t>(0), UDA_TYPE_UNSIGNED_LONG64);
+    run(static_cast<unsigned char>(0), UDA_TYPE_UNSIGNED_CHAR);
+    run(0.0f, UDA_TYPE_FLOAT);
+    run(0.0, UDA_TYPE_DOUBLE);
 }
 
 TEST_CASE("Linear methods reconstruct with a fixed rounding model", "[compressDim]")

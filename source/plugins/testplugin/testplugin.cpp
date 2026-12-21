@@ -378,7 +378,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_asymerrtest(plugin_interface, 2);
     } else if (STR_IEQUALS(request->function, "widedimtest_long") || STR_IEQUALS(request->function, "widedimtest_ulong") ||
                STR_IEQUALS(request->function, "widedimtest_long_small") ||
-               STR_IEQUALS(request->function, "widedimtest_long_irregular")) {
+               STR_IEQUALS(request->function, "widedimtest_long_irregular") ||
+               strncasecmp(request->function, "widedimtest_const_", strlen("widedimtest_const_")) == 0) {
         err = do_widedimtest(plugin_interface, request->function + strlen("widedimtest_"));
     } else if (STR_IEQUALS(request->function, "baddimtest")) {
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
@@ -4208,6 +4209,42 @@ int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int rank)
     return 0;
 }
 
+// A constant dimension of the given type (negative where the type is signed), uncompressed
+template <typename T>
+static void fill_constant_dim(DIMS* dim, int n, int type, T value)
+{
+    auto values = (T*)malloc(n * sizeof(T));
+    for (int i = 0; i < n; ++i) {
+        values[i] = value;
+    }
+    dim->data_type = type;
+    dim->dim = (char*)values;
+}
+
+static bool constant_dim(DIMS* dim, int n, const char* kind)
+{
+    if (STR_IEQUALS(kind, "const_short"))         { fill_constant_dim<short>(dim, n, UDA_TYPE_SHORT, -7); }
+    else if (STR_IEQUALS(kind, "const_int"))      { fill_constant_dim<int>(dim, n, UDA_TYPE_INT, -7); }
+    else if (STR_IEQUALS(kind, "const_long"))     { fill_constant_dim<long>(dim, n, UDA_TYPE_LONG, -7); }
+    else if (STR_IEQUALS(kind, "const_long_pos")) { fill_constant_dim<long>(dim, n, UDA_TYPE_LONG, 7); }
+    else if (STR_IEQUALS(kind, "const_long_zero")) { fill_constant_dim<long>(dim, n, UDA_TYPE_LONG, 0); }
+    // beyond 32 bits: needs an 8-byte long, so it is only a meaningful case where long is 8 bytes
+    else if (STR_IEQUALS(kind, "const_long_big")) { fill_constant_dim<long>(dim, n, UDA_TYPE_LONG, static_cast<long>(1LL << 33)); }
+    else if (STR_IEQUALS(kind, "const_long_neg_big")) { fill_constant_dim<long>(dim, n, UDA_TYPE_LONG, static_cast<long>(-(1LL << 33))); }
+    else if (STR_IEQUALS(kind, "const_ulong_big")) { fill_constant_dim<unsigned long>(dim, n, UDA_TYPE_UNSIGNED_LONG, static_cast<unsigned long>(1ULL << 33)); }
+    else if (STR_IEQUALS(kind, "const_long64"))   { fill_constant_dim<int64_t>(dim, n, UDA_TYPE_LONG64, -7); }
+    else if (STR_IEQUALS(kind, "const_ushort"))   { fill_constant_dim<unsigned short>(dim, n, UDA_TYPE_UNSIGNED_SHORT, 7); }
+    else if (STR_IEQUALS(kind, "const_uint"))     { fill_constant_dim<unsigned int>(dim, n, UDA_TYPE_UNSIGNED_INT, 7); }
+    else if (STR_IEQUALS(kind, "const_ulong"))    { fill_constant_dim<unsigned long>(dim, n, UDA_TYPE_UNSIGNED_LONG, 7); }
+    else if (STR_IEQUALS(kind, "const_ulong64"))  { fill_constant_dim<uint64_t>(dim, n, UDA_TYPE_UNSIGNED_LONG64, 7); }
+    else if (STR_IEQUALS(kind, "const_char"))     { fill_constant_dim<signed char>(dim, n, UDA_TYPE_CHAR, -7); }
+    else if (STR_IEQUALS(kind, "const_uchar"))    { fill_constant_dim<unsigned char>(dim, n, UDA_TYPE_UNSIGNED_CHAR, 7); }
+    else if (STR_IEQUALS(kind, "const_float"))    { fill_constant_dim<float>(dim, n, UDA_TYPE_FLOAT, -2.5f); }
+    else if (STR_IEQUALS(kind, "const_double"))   { fill_constant_dim<double>(dim, n, UDA_TYPE_DOUBLE, -2.5); }
+    else { return false; }
+    return true;
+}
+
 // A dimension of the native long types, uncompressed (a plugin may hand it over compressed or not): the values the
 // client must receive are in test/compress_dims/server_integration.py
 int do_widedimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind)
@@ -4231,7 +4268,11 @@ int do_widedimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind)
     dim->dim_n = N;
     dim->compressed = 0;
 
-    if (STR_IEQUALS(kind, "ulong")) {
+    if (strncasecmp(kind, "const_", 6) == 0) {
+        if (!constant_dim(dim, N, kind)) {
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "unknown constant dimension kind");
+        }
+    } else if (STR_IEQUALS(kind, "ulong")) {
         auto values = (unsigned long*)malloc(N * sizeof(unsigned long));
         for (int i = 0; i < N; ++i) {
             values[i] = static_cast<unsigned long>(4294967296ULL + 1024ULL * i);   // 2^32 and up

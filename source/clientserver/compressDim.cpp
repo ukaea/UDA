@@ -222,6 +222,16 @@ std::vector<double> candidate_steps(const T* x, int n)
     }
 }
 
+// A constant native long (UDA_TYPE_LONG, UDA_TYPE_UNSIGNED_LONG) whose value does not fit the 32 bits those types
+// travel as.
+bool constant_beyond_native_long(int data_type, double value)
+{
+    if (data_type == UDA_TYPE_LONG) {
+        return value < -2147483648.0 || value > 2147483647.0;
+    }
+    return data_type == UDA_TYPE_UNSIGNED_LONG && (value < 0.0 || value > 4294967295.0);
+}
+
 template <typename T>
 int compress(DIMS* ddim, bool legacy_client)
 {
@@ -252,8 +262,17 @@ int compress(DIMS* ddim, bool legacy_client)
     const int n_methods = (legacy_client || std::is_integral_v<T>) ? 1 : 2;  // models coincide for integers
 
     for (double step : candidate_steps(x, n)) {
+        // A constant dimension is a model with a zero step. Integer dimensions have always been sent that way
+        // (releases before 2.10 compress them, and clients that old cannot rebuild a native long dimension with
+        // negative values from the plain array). A constant floating point dimension is not a candidate here; it can
+        // still go out as a model through the neighbouring steps below. A native long constant beyond 32 bits stays an
+        // array, which is then sent as the 64-bit type: a client whose long is 4 bytes refuses such a model.
         if (step == 0.0) {
-            continue;
+            if constexpr (!std::is_integral_v<T>) {
+                continue;
+            } else if (constant_beyond_native_long(ddim->data_type, origin)) {
+                continue;
+            }
         }
         for (int m = 0; m < n_methods; ++m) {
             const int method = modern_methods[m];
