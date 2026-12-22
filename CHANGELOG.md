@@ -4,6 +4,15 @@ This file lists what to check when upgrading. The client API and ABI changes are
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
 <!-- set version/date at tag -->
+## 2.10.1 (unreleased)
+
+**File format of a request.** The server no longer opens a file or runs a program to find a file's format. The format
+comes from the `FORMAT::path` form, the database record for a generic request, or the name's extension (the plugin
+table, then the built-in list, including the two-digit numeric suffix for IDA3). Everything that resolved by name
+before resolves the same way. A name with no extension and no explicit format, which used to be identified from the
+file's contents, is now refused with an error that shows the explicit form, for example `NETCDF::/path/to/file`. Add the
+format to such requests. `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA` are no longer read by the server itself.
+
 ## 2.10.0 (unreleased)
 
 ### Upgrading to 2.10

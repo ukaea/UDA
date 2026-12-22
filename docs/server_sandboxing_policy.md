@@ -70,14 +70,11 @@ multiarch directories such as `/usr/lib/x86_64-linux-gnu` and `lib64` directorie
 RHEL-like systems. Without read access to `/etc/ld.so.cache`, the dynamic loader
 only searches its default trusted directories and `LD_LIBRARY_PATH`.
 
-**The server runs external programs even without plugins that do.** To detect the
-format of a requested file that has no extension, it runs `head -c10 <file>`
-through `/bin/sh` with `popen()`. It then runs the program named by `UDA_DUMP_NETCDF`
-(for HDF-labelled files) or `UDA_DUMP_IDA` (for other files), if that variable is set. Grant
-execute permission to `/bin/sh`, `head`, any configured dump programs and the ELF
-interpreter they use. The command discards errors with `2>/dev/null`, so `/dev/null`
-also needs a read/write grant. Without these grants, requests for files without
-extensions fail with "Unable to Identify the File's Format" (system error 13, EACCES).
+**The server does not run external programs to identify a file's format.** The format comes from the
+`FORMAT::path` form, the database record or the file name's extension, so a request for a name with no extension and no
+explicit format is refused with an error that shows the explicit form. The grants above to `/bin/sh`, `head`, the
+programs named by `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA`, and `/dev/null` are kept for plugins that run such programs;
+a site with no such plugin can remove them.
 
 `UDA_PLUGIN_REDIRECT_DIR` directs plugin output capture to the permitted scratch
 directory; without it, that capture uses `/tmp`, which would need its own writable
