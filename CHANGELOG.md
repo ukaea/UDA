@@ -11,7 +11,8 @@ comes from the `FORMAT::path` form, the database record for a generic request, o
 table, then the built-in list, including the two-digit numeric suffix for IDA3). Everything that resolved by name
 before resolves the same way. A name with no extension and no explicit format, which used to be identified from the
 file's contents, is now refused with an error that shows the explicit form, for example `NETCDF::/path/to/file`. Add the
-format to such requests. `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA` are no longer read by the server itself.
+format to such requests. A source that is only a server-side variable, such as `$MY_FILE`, also needs the explicit
+form now, even if the variable's value has an extension, because the format is decided from the name as sent. `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA` are no longer read by the server itself.
 
 ## 2.10.0 (unreleased)
 
