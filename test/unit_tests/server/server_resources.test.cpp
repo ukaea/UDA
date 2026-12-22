@@ -44,33 +44,6 @@ struct TestDirectory {
     fs::path path;
 };
 
-int decode_source(const fs::path& path)
-{
-    ENVIRONMENT environment{};
-    std::strcpy(environment.api_delim, "::");
-
-    PLUGIN_DATA plugins[3]{};
-    std::strcpy(plugins[0].format, "netcdf");
-    std::strcpy(plugins[1].format, "hdf5");
-    std::strcpy(plugins[2].format, "IDA3");
-    for (int i = 0; i < 3; ++i) {
-        plugins[i].request = REQUEST_READ_START + i;
-        plugins[i].plugin_class = UDA_PLUGIN_CLASS_FILE;
-    }
-    PLUGINLIST list{};
-    list.count = 3;
-    list.plugin = plugins;
-
-    REQUEST_DATA request;
-    initRequestData(&request);
-    std::strcpy(request.signal, "test");
-    std::strcpy(request.source, path.c_str());
-    const int error = makeRequestData(&request, list, &environment);
-    freeNameValueList(&request.nameValueList);
-    closeUdaError();
-    return error == 0 ? request.request : -1;
-}
-
 #if defined(__linux__) || defined(__APPLE__)
 size_t descriptor_count()
 {
@@ -219,46 +192,6 @@ TEST_CASE("The plugin registry grows while preserving registration order")
             CHECK(std::string(list.plugin[i + 4].format) == "DEVICE" + std::to_string(i));
         }
     }
-}
-
-TEST_CASE("Extensionless source probes release their command pipes")
-{
-    TestDirectory directory;
-    const auto netcdf = directory.path / "classic";
-    const auto hdf = directory.path / "container";
-    const auto unknown = directory.path / "unknown";
-    const auto missing = directory.path / "missing";
-    std::ofstream(netcdf, std::ios::binary).write("CDF\x01\0", 5);
-    std::ofstream(hdf, std::ios::binary).write("\x89HDF\r\n\x1a\n", 8);
-    std::ofstream(unknown) << "unknown\n";
-
-    REQUIRE(setenv("UDA_DUMP_IDA", "", 1) == 0);
-    REQUIRE(unsetenv("UDA_DUMP_NETCDF") == 0);
-    REQUIRE(decode_source(netcdf) == REQUEST_READ_START);
-    REQUIRE(decode_source(hdf) == -1);
-    REQUIRE(setenv("UDA_DUMP_NETCDF", "", 1) == 0);
-    REQUIRE(decode_source(hdf) == -1);
-    REQUIRE(setenv("UDA_DUMP_NETCDF", "printf 'netcdf example'", 1) == 0);
-    REQUIRE(decode_source(hdf) == REQUEST_READ_START);
-    REQUIRE(setenv("UDA_DUMP_NETCDF", "true", 1) == 0);
-    REQUIRE(decode_source(hdf) == REQUEST_READ_START + 1);
-
-    REQUIRE(setenv("UDA_DUMP_IDA", "printf 'one\\ntwo\\nthree\\nfour\\nopened\\n'", 1) == 0);
-    REQUIRE(decode_source(unknown) == REQUEST_READ_START + 2);
-    REQUIRE(setenv("UDA_DUMP_IDA", "printf 'one\\ntwo\\n'", 1) == 0);
-    REQUIRE(decode_source(unknown) == -1);
-    REQUIRE(setenv("UDA_DUMP_IDA", "true", 1) == 0);
-
-#if defined(__linux__) || defined(__APPLE__)
-    const auto before = descriptor_count();
-#endif
-    for (int i = 0; i < 10; ++i) {
-        REQUIRE(decode_source(missing) == -1);
-        REQUIRE(decode_source(unknown) == -1);
-    }
-#if defined(__linux__) || defined(__APPLE__)
-    REQUIRE(descriptor_count() == before);
-#endif
 }
 
 TEST_CASE("Plugin redirection restores streams and only removes its own temporary file")

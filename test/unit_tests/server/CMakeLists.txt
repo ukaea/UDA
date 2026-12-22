@@ -10,6 +10,12 @@ elseif( CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VE
 endif()
 add_test( NAME TestServerResources COMMAND test_server_resources )
 
+# How a request's file format is chosen (extension, explicit format, default form); no file is opened.
+add_executable( test_request_format request_format.test.cpp )
+target_include_directories( test_request_format PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_request_format PRIVATE Catch2::Catch2WithMain server-shared ${LINK_LIB} )
+add_test( NAME TestRequestFormat COMMAND test_request_format )
+
 # Reproduction tests for server-side subsetting (serverSubsetData.cpp).
 # Each case is its own ctest entry so that a sanitizer abort in one does not hide the others.
 add_executable( test_server_subset server_subset.test.cpp )
