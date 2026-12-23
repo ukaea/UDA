@@ -1007,12 +1007,13 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
             return 0;
         }
         if (str->imagecount > 0) {
-            str->image = received_alloc(str->imagecount, sizeof(char), 0);
+            str->image = received_alloc(str->imagecount, sizeof(char), 1);    // read as text: terminated here
             if (str->image == nullptr) {
                 str->imagecount = 0;
                 str->fieldcount = 0;
                 return 0;
             }
+            str->image[str->imagecount] = '\0';
         }
         if (str->fieldcount > 0) {
             str->compoundfield = (COMPOUNDFIELD*)received_alloc(str->fieldcount, sizeof(COMPOUNDFIELD), 0);

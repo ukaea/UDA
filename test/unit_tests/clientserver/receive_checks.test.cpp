@@ -533,3 +533,58 @@ TEST_CASE("a serialised data object is received, and one that is not whole is re
         CHECK(received.opaque_block == nullptr);
     }
 }
+
+TEST_CASE("a received XML document has room for its terminator", "[receive-checks]")
+{
+    const size_t length = GENERATE(14u, 22u, 38u, 5000000u);
+    std::string xml(length, 'x');
+    DATA_BLOCK sent;
+    initDataBlock(&sent);
+    sent.data_type = UDA_TYPE_COMPOUND;
+    sent.data_n = 1;
+    sent.opaque_type = UDA_OPAQUE_TYPE_XML_DOCUMENT;
+    sent.opaque_count = static_cast<int>(length) + 1;
+    sent.opaque_block = &xml[0];
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_META, XDR_SEND, &sent) == 0);
+
+    std::vector<char> message = {static_cast<char>(0x80), 0, 0, 4, 0, 0, 0, 0};
+    const auto record = out.message();
+    message.insert(message.end(), record.begin(), record.end());
+    Stream in(message);
+    DATA_BLOCK received = sent;
+    received.opaque_block = nullptr;
+    REQUIRE(run(in, UDA_PROTOCOL_META, XDR_RECEIVE, &received) == 0);
+    REQUIRE(received.opaque_block != nullptr);
+    CHECK(static_cast<char*>(received.opaque_block) == xml);
+    // The decoder accepts one more character than the stated count, and a terminator
+    CHECK(usable_size(received.opaque_block) >= length + 3);
+    free(received.opaque_block);
+}
+
+TEST_CASE("the text of a received structure definition is terminated", "[receive-checks]")
+{
+    const int length = GENERATE(16, 24, 40);
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    USERDEFINEDTYPE sent = point_type();
+    std::string image(length, 'i');
+    sent.image = &image[0];
+    sent.imagecount = length;
+    std::vector<char> buffer(4096);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    REQUIRE(xdr_userdefinedtype(&wire, &types, &sent));
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+    USERDEFINEDTYPE received;
+    initUserDefinedType(&received);
+    REQUIRE(xdr_userdefinedtype(&wire, &types, &received));
+    REQUIRE(received.imagecount == length);
+    REQUIRE(usable_size(received.image) > static_cast<size_t>(length));
+    CHECK(received.image == image);
+    xdr_destroy(&wire);
+    freeUserDefinedType(&received);
+    sent.image = nullptr;
+    freeUserDefinedType(&sent);
+}

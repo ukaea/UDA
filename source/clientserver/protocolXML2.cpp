@@ -1069,8 +1069,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             err = UDA_PROTOCOL_ERROR_5;
                             break;
                         }
-                        if ((data_block->opaque_block = (char*)malloc(
-                                (data_block->opaque_count + 1) * sizeof(char))) == nullptr) {
+                        // Two more: xdr_meta accepts text one longer than the stated length, and then terminates it
+                        if ((data_block->opaque_block =
+                                     received_alloc(data_block->opaque_count, sizeof(char), 2)) == nullptr) {
                             err = 991;
                             break;
                         }
