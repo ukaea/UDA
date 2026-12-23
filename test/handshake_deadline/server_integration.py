@@ -9,9 +9,12 @@ Each cell gives one server process one connection, inetd style, with a short dea
   * the real client, slowed down but inside the deadline, is served, and its connection still works after it has been
     idle for longer than the deadline;
   * with --oidc, an identity provider that does not answer does not hold the server past the deadline;
+  * with --stalled-lookup, nor does a name lookup that does not end: libcurl is told not to wait for it, and where that is
+    not possible (--no-quick-exit: libcurl before 7.87) SIGALRM ends the server a little later;
   * a value that is not a whole number of seconds in range is reported in the log, and the default is used.
 
 usage: server_integration.py <uda_server> <client library> <testplugin library> [--tls] [--oidc]
+                             [--stalled-lookup=<preload library>] [--no-quick-exit]
 --tls and --oidc say what the server was built with. Exit status 77 (skipped) when --tls is given but there is no
 openssl command to make the test certificates.
 """
@@ -21,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -34,6 +38,8 @@ VARIABLE = "UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS"
 DEADLINE = int(2 * SCALE)       # for the peers that must be dropped
 SLOW_DEADLINE = int(6 * SCALE)  # for the slow client, which must not be
 MARGIN = 3 * SCALE              # how late the server may exit
+BACKSTOP = 2                    # HANDSHAKE_BACKSTOP_SECONDS in source/server/handshake_deadline.h
+BACKSTOP_EXIT = 128 + signal.SIGALRM
 
 
 def client(library, port):
@@ -84,9 +90,10 @@ class Bench:
         logdir = self.root / f"server-{self.cells}"
         self.cells += 1
         logdir.mkdir()
-        process = subprocess.Popen([self.server], stdin=connection, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL,
-                                   env=dict(self.server_env, UDA_LOG=str(logdir) + "/", **self.mode_env(tls), **env))
+        with open(logdir / "stderr", "w") as stderr:
+            process = subprocess.Popen(
+                [self.server], stdin=connection, stdout=subprocess.DEVNULL, stderr=stderr,
+                env=dict(self.server_env, UDA_LOG=str(logdir) + "/", **self.mode_env(tls), **env))
         connection.close()
         return process, logdir
 
@@ -329,19 +336,18 @@ def slow_client(bench, tls):
     print(f"ok: {name}: slow client served, and again after {SLOW_DEADLINE + 1} s idle")
 
 
-def silent_identity_provider(bench):
-    """The provider accepts the connection and never answers. Its own timeout is 5 s; the deadline comes first."""
+def server_with_token(bench, issuer, **env):
+    """Start a server that needs a token, give it a client that has one, and wait for the server to end. Returns how long
+    it took, its exit status and its log directory."""
     def part(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
 
-    with socket.socket() as provider, socket.socket() as listener:
-        for s in (provider, listener):
-            s.bind(("127.0.0.1", 0))
-            s.listen(5)
-        issuer = f"http://127.0.0.1:{provider.getsockname()[1]}"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
         token = ".".join([part({"alg": "RS256", "typ": "JWT", "kid": "k"}),
                           part({"iss": issuer, "aud": "uda", "sub": "a", "exp": int(time.time()) + 600}), "c2ln"])
-        process = start_client(bench, listener.getsockname()[1], "oidc", UDA_CLIENT_TLS_MODE="off",
+        process = start_client(bench, listener.getsockname()[1], f"oidc-{bench.cells}", UDA_CLIENT_TLS_MODE="off",
                                UDA_AUTH_TOKEN=token, UDA_ALLOW_TOKEN_WITHOUT_TLS="1")
         server = None
         try:
@@ -352,18 +358,50 @@ def silent_identity_provider(bench):
             server, logdir = bench.start(
                 connection, False, UDA_SERVER_AUTHENTICATION="OIDC", UDA_SERVER_OIDC_ISSUER=issuer,
                 UDA_SERVER_OIDC_AUDIENCE="uda", UDA_SERVER_OIDC_ALLOW_HTTP="1", UDA_ALLOW_TOKEN_WITHOUT_TLS="1",
-                NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", **{VARIABLE: str(DEADLINE)})
-            server.wait(timeout=DEADLINE + 2 * SCALE)
-            elapsed = time.monotonic() - begun
-            assert elapsed >= DEADLINE, f"oidc: ended after {elapsed:.2f} s"
+                NO_PROXY="*", no_proxy="*", **{VARIABLE: str(DEADLINE)}, **env)
+            server.wait(timeout=20 * SCALE)
+            return time.monotonic() - begun, server.returncode, logdir
         finally:
             process.kill()
             process.wait()
             if server is not None and server.poll() is None:
                 server.kill()
                 server.wait()
+
+
+def silent_identity_provider(bench):
+    """The provider accepts the connection and never answers. Its own timeout is 5 s; the deadline comes first."""
+    with socket.socket() as provider:
+        provider.bind(("127.0.0.1", 0))
+        provider.listen(5)
+        elapsed, _, logdir = server_with_token(bench, f"http://127.0.0.1:{provider.getsockname()[1]}")
+    assert DEADLINE <= elapsed < DEADLINE + 2 * SCALE, f"oidc: ended after {elapsed:.2f} s"
     check_timeout_reported("oidc", logdir, "oidc_auth")
     print(f"ok: silent identity provider: dropped after {elapsed:.1f} s")
+
+
+def stalled_lookup(bench, library, wait):
+    """The provider's name takes far longer than the deadline to look up. `wait`: libcurl waits for the lookup to end."""
+    name = "stalled lookup, " + ("backstop only" if wait else "libcurl as it is")
+    env = {"DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD": library,
+           "STALLED_LOOKUP_HOST": "stalled.invalid", "STALLED_LOOKUP_SECONDS": str(int(12 * SCALE))}
+    if wait:
+        env["STALLED_LOOKUP_WAIT"] = "1"
+    elapsed, status, logdir = server_with_token(bench, "http://stalled.invalid", **env)
+    assert elapsed >= DEADLINE, f"{name}: ended after {elapsed:.2f} s: was the lookup stalled?\n{logs(logdir)[-3000:]}"
+    ended_by_backstop = status == BACKSTOP_EXIT
+    if wait:
+        assert ended_by_backstop, f"{name}: exit status {status} after {elapsed:.1f} s"
+    elif "--no-quick-exit" not in OPTIONS:
+        assert not ended_by_backstop, f"{name}: ended by the backstop after {elapsed:.1f} s"
+    if ended_by_backstop:
+        assert DEADLINE + BACKSTOP - 0.1 <= elapsed < DEADLINE + BACKSTOP + 2 * SCALE, f"{name}: {elapsed:.2f} s"
+        text = (logdir / "stderr").read_text()
+        assert f"handshake not completed within {DEADLINE} s" in text, f"{name}: standard error: {text}"
+    else:
+        assert elapsed < DEADLINE + 2 * SCALE, f"{name}: ended after {elapsed:.2f} s"
+        check_timeout_reported(name, logdir, "oidc_auth")
+    print(f"ok: {name}: ended {'by the backstop ' if ended_by_backstop else ''}after {elapsed:.1f} s")
 
 
 def invalid_setting(bench):
@@ -401,6 +439,10 @@ def integration(server, library, plugin):
             slow_client(bench, True)
         if "--oidc" in OPTIONS:
             silent_identity_provider(bench)
+            for option in OPTIONS:
+                if option.startswith("--stalled-lookup="):
+                    for wait in (False, True):
+                        stalled_lookup(bench, option.split("=", 1)[1], wait)
     return 0
 
 

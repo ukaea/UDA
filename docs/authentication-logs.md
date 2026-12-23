@@ -85,6 +85,8 @@ CLIENT_BLOCK_MALFORMED         HANDSHAKE_TIMEOUT
 [`UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS`]({{ '/server_installation/configuration#uda_server_handshake_timeout_seconds' | relative_url }}).
 It can occur in the stages `tls_handshake`, `client_block`, `oidc_auth` and `server_block`, and the stage says what the
 server was waiting for. A peer that sends nothing at all, but keeps its connection open, is recorded in this way too.
+There is no record if the server was stuck in a name lookup when the time ran out and had to be ended: look for
+`handshake not completed` in the server's standard error (`server.log`).
 
 Example — an expired client certificate rejected during a mutual-TLS handshake:
 

@@ -66,6 +66,16 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplug
     endif()
     if( ENABLE_OIDC_AUTH )
       list( APPEND HANDSHAKE_DEADLINE_ARGS --oidc )
+      if( NOT "$ENV{LD_PRELOAD}$ENV{DYLD_INSERT_LIBRARIES}" AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize" )
+        # Makes a name lookup stall, in the server only
+        find_package( CURL REQUIRED )
+        add_library( stalled_lookup SHARED handshake_deadline/stalled_lookup.c )
+        target_link_libraries( stalled_lookup PRIVATE CURL::libcurl ${CMAKE_DL_LIBS} )
+        list( APPEND HANDSHAKE_DEADLINE_ARGS --stalled-lookup=$<TARGET_FILE:stalled_lookup> )
+        if( CURL_VERSION_STRING VERSION_LESS 7.87 )
+          list( APPEND HANDSHAKE_DEADLINE_ARGS --no-quick-exit )
+        endif()
+      endif()
     endif()
     add_test( NAME HandshakeDeadline_server_integration
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/handshake_deadline/server_integration.py

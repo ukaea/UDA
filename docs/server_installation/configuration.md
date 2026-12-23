@@ -69,6 +69,10 @@ When the time is up the server logs an error, records the connection in
 `reason_code` `HANDSHAKE_TIMEOUT`, and closes the connection without a reply. After the handshake it has no effect: the
 timeout the client asks for limits how long a session may be idle.
 
+A server that is stuck in something it cannot interrupt at that moment, such as a name lookup while DNS is down, is ended
+2 seconds later. It writes `UDA server: ended: handshake not completed within N s, and still busy` to standard error
+(`server.log`) and exits with status 142, and there is no record in `refused_requests.log`.
+
 - A whole number from 1 to 3600 sets the limit.
 - Unset or empty leaves it at 30.
 - Any other value, including `0`, leaves it at 30 and logs a warning. The limit cannot be turned off.

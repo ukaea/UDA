@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -398,4 +399,57 @@ TEST_CASE("the socket and the idle limit are as before once the handshake has en
     REQUIRE(server_read(&io.data, &byte, 1) == -1);
     REQUIRE(ms_since(t0) >= 950);
     REQUIRE(io.tot_block_time > 1000);
+}
+
+// Something that takes no notice of the deadline (here, a sleep) is ended by the backstop, even if the launcher left
+// SIGALRM ignored and blocked
+TEST_CASE("a process still busy after the handshake deadline is ended", "[socket_io][server][handshake]")
+{
+    int err[2];
+    REQUIRE(pipe(err) == 0);
+    const auto t0 = Clock::now();
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        dup2(err[1], STDERR_FILENO);
+        signal(SIGALRM, SIG_IGN);
+        block_alarm();
+        uda::server::startHandshakeDeadline(-1, udaMonotonicMs(), 1);
+        while (ms_since(t0) < 10000) usleep(100000);
+        _exit(0);
+    }
+    close(err[1]);
+    int wstatus = 0;
+    waitpid(pid, &wstatus, 0);
+    char message[256] = {};
+    const ssize_t length = read(err[0], message, sizeof(message) - 1);
+    close(err[0]);
+
+    INFO("child wait status " << wstatus);
+    REQUIRE(WIFEXITED(wstatus));
+    REQUIRE(WEXITSTATUS(wstatus) == 128 + SIGALRM);
+    REQUIRE(ms_since(t0) >= (1 + uda::server::HANDSHAKE_BACKSTOP_SECONDS) * 1000 - 50);
+    REQUIRE(length > 0);
+    REQUIRE(std::string(message).find("handshake not completed within 1 s") != std::string::npos);
+}
+
+TEST_CASE("completing the handshake cancels the backstop and leaves SIGALRM as it was", "[socket_io][server][handshake]")
+{
+    struct sigaction ours = {}, before = {}, after = {};
+    ours.sa_handler = on_alarm;
+    sigemptyset(&ours.sa_mask);
+    sigaction(SIGALRM, &ours, &before);
+    sigset_t mask_before, mask_after;
+    pthread_sigmask(SIG_SETMASK, nullptr, &mask_before);
+    block_alarm();
+
+    uda::server::startHandshakeDeadline(-1, udaMonotonicMs(), 30);
+    uda::server::endHandshakeDeadline();
+    const unsigned int left = alarm(0);
+    pthread_sigmask(SIG_SETMASK, &mask_before, &mask_after);
+    sigaction(SIGALRM, &before, &after);
+
+    REQUIRE(left == 0);
+    REQUIRE(after.sa_handler == on_alarm);
+    REQUIRE(sigismember(&mask_after, SIGALRM) == 1);
 }

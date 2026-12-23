@@ -194,6 +194,7 @@ HttpFetcher curl_http_fetcher(const OidcConfig& cfg, std::function<long long()> 
 {
     HttpOptions options; // defaults are the OIDC discovery/JWKS policy
     options.ca_bundle = cfg.ca_bundle;
+    options.abandon_lookup = true; // a server that cannot reach the provider refuses the client and ends
     return [options, remaining_ms = std::move(remaining_ms)](const std::string& url) {
         HttpOptions request = options;
         if (const long long left = remaining_ms ? remaining_ms() : -1; left >= 0) {

@@ -10,10 +10,20 @@
 // than the time left: every wait goes through handshakeWait() (serverWaitForClient() uses it too). Once it has ended, the
 // socket is as it was and only the idle limit applies. A process that never starts one (a fat client, a test) has no
 // deadline. The server is one process per connection, so there is one deadline.
+//
+// A call that cannot be given a time limit (a name lookup inside libcurl, a plugin's initialisation) could still outlast
+// it, so there is a backstop: SIGALRM, HANDSHAKE_BACKSTOP_SECONDS after the deadline, ends the process wherever it is,
+// with a line on standard error and the exit status HANDSHAKE_BACKSTOP_EXIT. There is no refusal record then.
 
+#include <csignal>
 #include <string>
 
 namespace uda::server {
+
+constexpr int HANDSHAKE_BACKSTOP_SECONDS = 2;
+#ifndef _WIN32
+constexpr int HANDSHAKE_BACKSTOP_EXIT = 128 + SIGALRM;
+#endif
 
 // Start the deadline for the connection on fd: `seconds` after start_ms (udaMonotonicMs())
 void startHandshakeDeadline(int fd, long long start_ms, int seconds);

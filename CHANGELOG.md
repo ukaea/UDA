@@ -16,6 +16,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
   - Each such disconnection is logged as an error and recorded in `refused_requests.log` (servers built with TLS or
     OIDC) with the new `reason_code` `HANDSHAKE_TIMEOUT`. One that happens while the server is sending its reply has the
     new `stage` `server_block`.
+  - A server that is stuck in something it cannot interrupt when the time is up, such as a name lookup while DNS is down,
+    is ended 2 seconds later. It then exits with status 142 and writes `handshake not completed` to standard error, and
+    there is no refusal record. With libcurl older than 7.87 (Rocky Linux 8 has 7.61) a stalled lookup of the identity
+    provider ends in this way.
   - Nothing changes once a client has connected: an idle session lasts as long as before.
 
 <!-- set version/date at tag -->
