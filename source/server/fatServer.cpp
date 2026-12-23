@@ -328,6 +328,7 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
     // Apply XML Actions to Data
 
     int depth = 0;
+    int first_err = 0; // a later request that succeeds must not hide the failure of an earlier one
 
     std::vector<std::ptrdiff_t> type_index(request_block->num_requests, -1);
 
@@ -341,9 +342,11 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          nullptr);   // no verified claims
+        first_err = first_err != 0 ? first_err : err;
         type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
         ++data_blocks->count;
     }
+    err = first_err;
 
     // A request that came after a structured one may have moved the type list
     rebindStructureTypes(type_index, data_blocks, user_defined_type_list);

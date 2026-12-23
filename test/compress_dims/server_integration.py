@@ -2,7 +2,9 @@
 dimension, and the client's noDimCompression property (CLIENT_BLOCK::compressDim, protocol >= 11).
 
 With the extra argument `nulldims` it instead checks that a plugin that fails after setting the rank, with no
-dimensions allocated, gets its own error to the client and leaves the server running (single, and legacy batch)."""
+dimensions allocated, gets its own error to the client and leaves the server running (single, and legacy batch).
+
+With `silentbatch` it checks that a batch whose item fails without recording an error fails, wherever the item is."""
 import ctypes
 import os
 from pathlib import Path
@@ -55,6 +57,28 @@ def null_dims_client(library, port):
         message = uda.getIdamServerErrorStackRecordMsg(0)
         assert message is not None and b"simulated read failure" in message, (requests, message)
         check_good()
+
+
+def silent_batch_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    uda.idamGetBatchAPIWithHost.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p),
+                                            ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
+    good, silent = b"TESTPLUGIN::array1dtest()", b"TESTPLUGIN::silent_error_test()"
+
+    def batch(*requests):
+        count = len(requests)
+        handles = (ctypes.c_int * count)()
+        rc = uda.idamGetBatchAPIWithHost((ctypes.c_char_p * count)(*requests), (ctypes.c_char_p * count)(*([b""] * count)),
+                                         count, handles, b"127.0.0.1", int(port))
+        return rc, list(handles)
+
+    for requests in ((good, silent, good), (silent, good), (good, silent)):
+        rc, handles = batch(*requests)
+        assert rc == -9876, f"batch {requests}: rc {rc}, handles {handles}"
+        assert uda.getIdamErrorCode(rc) == 9876, uda.getIdamErrorCode(rc)
+        rc, handles = batch(good, good)            # the same server process is still serving this connection
+        assert rc == 0 and all(uda.getIdamErrorCode(handle) == 0 for handle in handles), (rc, handles)
 
 
 # What testplugin's widedimtest_* functions hold (see do_widedimtest): a dimension of the native long types, values
@@ -153,6 +177,8 @@ def client(library, port, mode):
         return null_dims_client(library, port)
     if mode == "widedims":
         return wide_dims_client(library, port)
+    if mode == "silentbatch":
+        return silent_batch_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -236,4 +262,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"]) else ("0", "1"))
+        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"]) else ("0", "1"))

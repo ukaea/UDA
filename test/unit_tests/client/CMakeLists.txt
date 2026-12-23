@@ -24,3 +24,16 @@ if( TARGET client-shared )
   target_link_libraries( test_generate_errors PRIVATE client-shared Catch2::Catch2WithMain )
   add_test( NAME TestGenerateErrors COMMAND test_generate_errors )
 endif()
+
+if( NOT WIN32 AND TARGET fatclient-shared AND TARGET testplugin_plugin )
+  # Batch requests read in process by the fat client
+  add_executable( test_fat_batch fat_batch.test.cpp )
+  target_include_directories( test_fat_batch PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_compile_definitions( test_fat_batch PRIVATE FATCLIENT )
+  target_link_libraries( test_fat_batch PRIVATE fatclient-shared Catch2::Catch2WithMain )
+  file( GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fat_batch_plugins.conf
+    CONTENT "TESTPLUGIN,function,testplugin,$<TARGET_FILE_NAME:testplugin_plugin>,*,1,1,1,Test,testplugin::help()\n" )
+  add_test( NAME TestFatBatch COMMAND test_fat_batch )
+  set_tests_properties( TestFatBatch PROPERTIES ENVIRONMENT
+    "UDA_PLUGIN_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/fat_batch_plugins.conf;UDA_PLUGIN_DIR=$<TARGET_FILE_DIR:testplugin_plugin>;UDA_LOG=${CMAKE_CURRENT_BINARY_DIR}/;UDA_LOG_LEVEL=DEBUG" )
+endif()

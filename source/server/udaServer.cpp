@@ -1139,6 +1139,8 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     // Read the Data or Create the Composite/Derived Data
     // Apply XML Actions to Data
 
+    int first_err = 0; // a later request that succeeds must not hide the failure of an earlier one
+
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
 
@@ -1163,6 +1165,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             // leaves rank > 0 with dims == nullptr. Make the block safe to validate, print and report before anything
             // reads its dimensions: the plugin's own error is already on the error stack, and nothing is cached.
             prepareDimsForClient(data_block);
+            first_err = first_err != 0 ? first_err : err;
             reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
@@ -1181,6 +1184,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         }
         reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
     }
+    err = first_err;
 
     // A request that came after a structured one may have moved the type list: server-side processing below reads
     // the definitions
