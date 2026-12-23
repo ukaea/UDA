@@ -4,6 +4,13 @@ This file lists what to check when upgrading. The client API and ABI changes are
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
 <!-- set version/date at tag -->
+## 2.10.1 (unreleased)
+
+- The client and server check the counts, sizes and structure layout in what they receive before using them. A message
+  that is not consistent is refused with an error, and so is a reply with fewer data blocks than requests.
+- Several put requests in one message are each received with their own data. The server had given all of it to the first.
+
+<!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
 ### Upgrading to 2.10
