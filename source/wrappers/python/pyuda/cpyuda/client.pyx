@@ -495,11 +495,15 @@ cdef put_ndarray(const char* instruction, np.ndarray data):
     return Result(Handle(handle))
 
 
-cdef put_string(const char* instruction, const char* data):
+cdef put_string(const char* instruction, bytes text):
+    cdef const char* data = text
+    cdef Py_ssize_t length = len(text)
     cdef uda.PUTDATA_BLOCK put_data
     uda.initIdamPutDataBlock(&put_data)
 
     cdef int string_length = strlen(data)
+    if string_length != length:
+        raise UDAException("A string that contains a null character cannot be put to the server")
 
     put_data.data_type = 17 # UDA_TYPE_STRING
     put_data.rank = 0
@@ -511,7 +515,16 @@ cdef put_string(const char* instruction, const char* data):
     return Result(Handle(handle))
 
 
+cdef put_int(const char* instruction, object data):
+    for dtype in (np.int64, np.uint64):
+        if np.iinfo(dtype).min <= data <= np.iinfo(dtype).max:
+            return put_ndarray(instruction, np.array(data, dtype=dtype))
+    raise UDAException("An integer that does not fit in 64 bits cannot be put to the server")
+
+
 def put_data(instruction, data=None):
+    """Sends data with a request. None sends the request alone. An array, a NumPy scalar, bool (as an int), int (as a 64-bit
+    integer), float, complex, str or bytes is sent as the UDA type that holds it exactly; anything else raises UDAException."""
     check_client_pid()
     if isinstance(data, np.ndarray):
         if np.PyArray_TYPE(data) not in (np.NPY_STRING, np.NPY_UNICODE):
@@ -519,11 +532,21 @@ def put_data(instruction, data=None):
         else:
             return put_ndarray_string(instruction, data)
     elif isinstance(data, bytes):
-        return put_string(instruction, data)
-    elif isinstance(data, np.str_):
+        return put_string(instruction, bytes(data))
+    elif isinstance(data, str):
         return put_string(instruction, data.encode())
     elif np.PyArray_CheckScalar(data):
         return put_ndarray(instruction, np.asarray(data))
-    else:
+    elif isinstance(data, bool):
+        return put_ndarray(instruction, np.array(data, dtype=np.bool_))
+    elif isinstance(data, int):
+        return put_int(instruction, data)
+    elif isinstance(data, float):
+        return put_ndarray(instruction, np.array(data, dtype=np.float64))
+    elif isinstance(data, complex):
+        return put_ndarray(instruction, np.array(data, dtype=np.complex128))
+    elif data is None:
         return put_nothing(instruction)
+    else:
+        raise UDAException("Data of type %s cannot be put to the server: convert them to a NumPy array" % type(data).__name__)
 

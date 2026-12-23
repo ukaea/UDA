@@ -58,9 +58,42 @@ def test_views_and_other_byte_orders(echo, view):
     check(echo, data, np.float64)
 
 
-@pytest.mark.parametrize("text", [b"some text", np.bytes_(b"some text"), np.str_("some text")])
+@pytest.mark.parametrize("text", ["some text", b"some text", np.bytes_(b"some text"), np.str_("some text")])
 def test_strings(echo, text):
     assert echo(text).rstrip("\0") == "some text"
+
+
+def test_a_string_is_sent_as_utf8(echo):
+    assert echo("\u00b5 \u03b1").rstrip("\0") == "\u00b5 \u03b1"
+
+
+@pytest.mark.parametrize("text", ["a\0b", b"a\0b"])
+def test_a_string_that_would_be_cut_is_refused(text):
+    with pytest.raises(cpyuda.UDAException, match="null character"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", text)
+
+
+@pytest.mark.parametrize("value", [True, False, 0, -2**63, 2**63 - 1, 2**63, 2**64 - 1, 0.1, float("inf"), 1.5 - 2j])
+def test_python_scalars(echo, value):
+    assert echo(value) == value
+
+
+@pytest.mark.parametrize("value", [2**64, -2**63 - 1])
+def test_an_integer_beyond_64_bits_is_refused(value):
+    with pytest.raises(cpyuda.UDAException, match="64 bits"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", value)
+
+
+@pytest.mark.parametrize("value", [[1, 2], (1,), {}, object(), bytearray(b"x")])
+def test_other_python_objects_are_refused(value):
+    with pytest.raises(cpyuda.UDAException, match="cannot be put"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", value)
+
+
+@pytest.mark.parametrize("arguments", [(), (None,)])
+def test_none_is_a_put_without_data(echo, arguments):
+    result = cpyuda.put_data(b"TESTPLUGIN::putecho()", *arguments)
+    assert b"no data were put" in result.error_message()
 
 
 @pytest.mark.parametrize("data", [np.zeros(3, dtype=np.float16), np.array([object()]), np.zeros(2, dtype="i4,f8"),

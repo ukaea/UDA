@@ -27,6 +27,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
   field. The field was left out and the put reported success. It applies to fields of type `long`, `unsigned long`,
   `COMPLEX`, `DCOMPLEX` and types that are not defined, and on macOS clients to `unsigned long long`. Use `long long`
   for a `long`.
+- pyuda: `cpyuda.put_data` now sends plain Python values: `bool` (as `int`), `int` (as a 64-bit integer), `float`,
+  `complex` and `str`. Such calls used to send the request with no data and report no error. Anything else that UDA
+  cannot send, such as a list or an integer beyond 64 bits, raises `UDAException`, and so does a string with a null
+  character in it, which was cut there. `None` still means a put without data.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
