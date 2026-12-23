@@ -7,7 +7,7 @@ from ._string import String
 from ._structured import StructuredData
 from ._video import Video
 from ._tree import Tree
-from ._version import __version__
+from ._version import __library_version__, __version__
 
 from six import with_metaclass
 import logging
@@ -102,7 +102,7 @@ class Client(with_metaclass(ClientMeta, object)):
 
     def __init__(self, debug_level=logging.ERROR):
         self.version = __version__
-        assert self.version == cpyuda.get_build_version().decode(), "mismatching pyuda and c-library versions"
+        assert __library_version__ == cpyuda.get_build_version().decode(), "mismatching pyuda and c-library versions"
 
         logging.basicConfig(level=debug_level)
         self.logger = logging.getLogger(__name__)

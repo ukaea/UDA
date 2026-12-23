@@ -3,10 +3,10 @@ name: build and upload wheels
 # Wheels are built for PRs targeting develop and pushes to develop, main, release branches and tags.
 # check_wheels then requires every expected file (scripts/ci/check-wheels.py) before anything is uploaded:
 #  - tag X.Y.Z exactly: TestPyPI and production PyPI
-#  - push to a branch above: TestPyPI, unless the commit has a tag (its version is then a plain X.Y.Z)
-#  - any other tag (2.10.1rc1, v2.10.1): nothing. Its wheels carry the plain version 2.10.1 (cmake/DetermineVersion.cmake
-#    drops the suffix), so an upload would take the release's file names.
-#  - PR, or a run started by hand (a release rehearsal, every platform): nothing
+#  - tag X.Y.ZrcN or X.Y.Z-rcN: TestPyPI, as X.Y.ZrcN
+#  - push to a branch above: TestPyPI, with a development version; skipped on a commit that has a release tag
+#  - any other tag, a PR, or a run started by hand (a rehearsal, every platform): nothing
+# How to cut a release or a release candidate: docs/development/releases.md
 on:
   workflow_dispatch:
   push:
@@ -348,8 +348,8 @@ jobs:
           name: uda-wheels
           path: ${{github.workspace}}/source/wrappers/python/uda/dist/*
 
-  # Every upload depends on this job. Its outputs say where the packages may go (see check-wheels.py): "release" is true
-  # only for a tag that is exactly X.Y.Z.
+  # Every upload depends on this job. Its outputs say where the packages may go (see check-wheels.py): "release" (PyPI)
+  # is true only for a tag that is exactly X.Y.Z.
   check_wheels:
     needs: build_wheels
     runs-on: ubuntu-latest
@@ -365,8 +365,12 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Test the check
-        run: python3 scripts/ci/test_check_wheels.py
+      - name: Test the check and the version numbering
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install packaging
+          "$RUNNER_TEMP/venv/bin/python" scripts/ci/test_check_wheels.py
+          "$RUNNER_TEMP/venv/bin/python" scripts/ci/test_determine_version.py
 
       - name: Check that every expected file was built, with the right version
         id: check
@@ -396,7 +400,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   upload_test_pypi:
-    # Publish test wheels only for development versions from the configured branches and for tagged releases.
+    # Publish development versions from the configured branches, release candidates and releases.
     if: github.event_name == 'push' && needs.check_wheels.outputs.testpypi == 'true'
     needs: check_wheels
     runs-on: ubuntu-latest

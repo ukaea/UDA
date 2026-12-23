@@ -5,7 +5,9 @@ function artifact = build_toolbox(output_dir, version)
     output_dir = fullfile(pwd, "dist");
   end
   if nargin < 2
-    version = release_version(wrapper);
+    [version, label] = release_version(wrapper);
+  else
+    label = string(version);
   end
   version = string(version);
   if ~isscalar(version) || isempty(regexp(char(version), '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$', 'once'))
@@ -31,15 +33,16 @@ function artifact = build_toolbox(output_dir, version)
   % them and as an absolute path: source is the parent of +matpyuda.
   options.ToolboxMatlabPath = string(source);
   options.ToolboxGettingStartedGuide = guide;
-  artifact = fullfile(output_dir, "matpyuda-" + version + ".mltbx");
+  artifact = fullfile(output_dir, "matpyuda-" + label + ".mltbx");
   options.OutputFile = artifact;
   matlab.addons.toolbox.packageToolbox(options);
 end
 
-function version = release_version(wrapper)
+function [version, label] = release_version(wrapper)
   % Match the CMake project version: X.Y.Z at a release tag, and X.Y.Z.N for a
   % build N commits after it, so a development toolbox is not versioned as the
-  % release it follows.
+  % release it follows. A toolbox version must be numeric, so only the label, used in the
+  % file name, shows a release candidate: 2.10.1rc1, or 2.10.1rc1.N.
   root = fileparts(fileparts(fileparts(wrapper)));
   previous = cd(root);
   restore = onCleanup(@() cd(previous));
@@ -49,13 +52,15 @@ function version = release_version(wrapper)
     error("matpyuda:MissingToolboxVersion", ...
       "Fetch the UDA release tags or pass the version to build_toolbox.");
   end
-  parts = regexp(strtrim(described), '^v?(\d+\.\d+\.\d+)-(\d+)-g', 'tokens', 'once');
+  parts = regexp(strtrim(described), '^v?(\d+\.\d+\.\d+)((?:-?rc\d+)?)-(\d+)-g', 'tokens', 'once');
   if isempty(parts)
     error("matpyuda:MissingToolboxVersion", ...
       "Unexpected git describe output: %s", strtrim(described));
   end
   version = string(parts{1});
-  if parts{2} ~= "0"
-    version = version + "." + parts{2};
+  label = version + strrep(parts{2}, '-', '');
+  if parts{3} ~= "0"
+    version = version + "." + parts{3};
+    label = label + "." + parts{3};
   end
 end

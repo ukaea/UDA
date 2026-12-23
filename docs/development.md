@@ -38,6 +38,7 @@ This section is for people changing UDA itself. To write a plugin, see
 | Run a throwaway server as yourself | [Run a development server]({{ '/development/dev-server' | relative_url }}) |
 | Run the unit tests and plugin tests | [Run the tests]({{ '/development/tests' | relative_url }}) |
 | Step through client and server with gdb | [Debug the server]({{ '/development/debugging' | relative_url }}) |
+| Cut a release or a release candidate | [Releases and release candidates]({{ '/development/releases' | relative_url }}) |
 | Look up install layouts, components and consumer targets | [CMake reference]({{ '/cmake' | relative_url }}) |
 
 ## Contributing

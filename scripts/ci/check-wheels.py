@@ -3,14 +3,15 @@
 
 usage: check-wheels.py DIST_DIR GIT_REF [--no-arm64]
 
-Fails if an expected file is missing, if the files do not all have one version, or if GIT_REF is a release tag
-(refs/tags/X.Y.Z exactly) and that version is not X.Y.Z. --no-arm64: the Linux arm64 wheels were not built.
+Fails if an expected file is missing, if the files do not all have one version, or if GIT_REF is the tag of a release
+(X.Y.Z exactly) or a release candidate (X.Y.ZrcN or X.Y.Z-rcN) and that is not the version of the files.
+--no-arm64: the Linux arm64 wheels were not built.
 A wheel may also be tagged for an older manylinux or macOS than expected (auditwheel adds such tags when a wheel
 qualifies), but each expected wheel needs a file of its own.
 
 Writes to $GITHUB_OUTPUT, if that is set, true or false for
   release   GIT_REF is a release tag: upload to PyPI
-  testpypi  upload to TestPyPI: a release tag, or a branch build with a development version
+  testpypi  upload to TestPyPI: a release or release candidate tag, or a branch build of anything but a release
 """
 
 import argparse
@@ -26,16 +27,24 @@ ARM64_LINUX = "manylinux_2_28_aarch64"
 PLATFORMS = ["manylinux_2_28_x86_64", ARM64_LINUX, "macosx_13_0_x86_64", "macosx_14_0_arm64", "win_amd64"]
 
 
-def release_version(ref):
-    """X.Y.Z if ref is the tag X.Y.Z exactly, else None (2.10.1rc1, v2.10.1, 2.10.1-test, a branch)."""
-    match = re.fullmatch(r"refs/tags/([0-9]+\.[0-9]+\.[0-9]+)", ref)
-    return match.group(1) if match else None
+def is_release(version):
+    return re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is not None
+
+
+def tag_version(ref):
+    """The Python version a release or release candidate tag stands for, else None (v2.10.1, 2.10.1-test, a branch)."""
+    match = re.fullmatch(r"refs/tags/([0-9]+\.[0-9]+\.[0-9]+)(?:-?(rc[0-9]+))?", ref)
+    return match.group(1) + (match.group(2) or "") if match else None
+
+
+def upload_to_pypi(ref):
+    return is_release(tag_version(ref) or "")
 
 
 def upload_to_testpypi(ref, version):
-    """A branch build on a commit with a tag, 2.10.1rc1 included, has the plain version 2.10.1. Only the release tag may
-    upload that: files already on TestPyPI are kept, so the release's own would be silently dropped."""
-    return release_version(ref) is not None or (ref.startswith("refs/heads/") and ".dev" in version)
+    """A branch build on a tagged commit has the version of the tag. For a release candidate that is the same package, but
+    only the release tag may upload a release: files already on TestPyPI are kept, so its own would be dropped."""
+    return tag_version(ref) is not None or (ref.startswith("refs/heads/") and not is_release(version))
 
 
 def parse(name):
@@ -78,7 +87,7 @@ def check(files, ref, arm64=True):
     versions = {name: name.removesuffix(".tar.gz").split("-")[1] for name in files if "-" in name}
     if not versions:
         return ["no packages found"], [], None
-    version = release_version(ref)
+    version = tag_version(ref)
     if version is None:
         if len(set(versions.values())) > 1:
             return [f"more than one version: {', '.join(sorted(set(versions.values())))}"], [], None
@@ -105,12 +114,13 @@ def main():
         print(f"::error::{error}")
     if errors:
         return 1
-    release = release_version(args.ref) is not None
+    release = upload_to_pypi(args.ref)
     testpypi = upload_to_testpypi(args.ref, version)
-    print(f"{len(files)} files, none missing; version {version}; release tag: {release}")
+    print(f"{len(files)} files, none missing; version {version}; PyPI: {release}; TestPyPI: {testpypi}")
     if args.ref.startswith("refs/heads/") and not testpypi:
-        print(f"::notice::TestPyPI upload skipped: {version} is not a development version, and only the tag {version} "
-              "may upload it")
+        print(f"::notice::TestPyPI upload skipped: {version} is a release, and only the tag {version} may upload it")
+    elif args.ref.startswith("refs/tags/") and not testpypi:
+        print(f"::notice::nothing is uploaded: {args.ref} is not a release (X.Y.Z) or release candidate (X.Y.ZrcN) tag")
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"release={str(release).lower()}\ntestpypi={str(testpypi).lower()}", file=output)

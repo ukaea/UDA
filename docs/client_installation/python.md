@@ -35,6 +35,31 @@ lag the newest release tag.
 Releases 2.7.6 to 2.8.1 are on PyPI under the older project name
 [uda](https://pypi.org/project/uda/); from 2.9.0 the project is `pyuda`.
 
+## Test a release candidate
+
+Release candidates (`2.10.1rc1`) and development builds are published on
+[TestPyPI](https://test.pypi.org/project/pyuda/#history), not on PyPI. Use a separate virtual environment, and name the
+exact version from that page:
+
+```sh
+python -m pip install --pre \
+    --index-url https://test.pypi.org/simple/ \
+    --extra-index-url https://pypi.org/simple/ \
+    pyuda==<version>
+```
+
+PyPI is the extra index because the dependencies are there. With two indexes pip takes the newest match from either, so
+without an exact version you may not get the build you meant to test. The same applies to the dependencies, and anyone can
+upload to TestPyPI. To take only pyuda from it, install the dependencies from PyPI first:
+
+```sh
+python -m pip install numpy six progress
+python -m pip install --no-deps --index-url https://test.pypi.org/simple/ pyuda==<version>
+```
+
+`python -c 'import pyuda; print(pyuda.__version__)'` then prints the version you asked for. Return to the release with
+`python -m pip install --force-reinstall pyuda`.
+
 ## Check that it works
 
 ```sh

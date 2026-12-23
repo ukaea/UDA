@@ -14,11 +14,37 @@ DEV = "2.9.3.post105.dev45170780152506"
 
 
 class CheckWheels(unittest.TestCase):
-    def test_only_an_exact_version_tag_is_a_release(self):
-        self.assertEqual(check_wheels.release_version(TAG), "2.10.1")
-        for ref in ("refs/tags/2.10.1rc1", "refs/tags/v2.10.1", "refs/tags/2.10.1-test", "refs/tags/2.10",
-                    "refs/tags/2.10.1.1", "refs/tags/x/2.10.1", "refs/tags/2.10.1\n", "refs/heads/2.10.1", BRANCH):
-            self.assertIsNone(check_wheels.release_version(ref), ref)
+    def test_publishing_policy(self):
+        # ref, version of its build, upload to PyPI, upload to TestPyPI
+        for ref, version, pypi, testpypi in (
+                (TAG, "2.10.1", True, True),
+                ("refs/tags/2.10.1rc1", "2.10.1rc1", False, True),
+                ("refs/tags/2.10.1-rc12", "2.10.1rc12", False, True),
+                (BRANCH, DEV, False, True),
+                (BRANCH, "2.10.1rc1.post3.dev45", False, True),
+                ("refs/heads/release/2.10.1", "2.10.1rc1", False, True),    # the same commit as the tag 2.10.1rc1
+                ("refs/heads/release/2.10.1", "2.10.1", False, False),
+                ("refs/heads/2.10.1", "2.10.1", False, False),
+                ("refs/pull/1/merge", DEV, False, False)):
+            self.assertEqual(check_wheels.upload_to_pypi(ref), pypi, ref)
+            self.assertEqual(check_wheels.upload_to_testpypi(ref, version), testpypi, ref)
+            self.assertEqual(check_wheels.check(check_wheels.expected_files(version), ref), ([], [], version))
+
+    def test_other_tags_upload_nothing(self):
+        for tag in ("2.10.1rc", "2.10.1-rc", "2.10.1rc1-test", "2.10.1-beta1", "v2.10.1rc1", "v2.10.1", "2.10.1-test",
+                    "2.10.1.rc1", "2.10.1RC1", "2.10.1--rc1", "2.10rc1", "2.10", "2.10.1.1", "x/2.10.1", "2.10.1\n",
+                    "2.10.1rc1\n"):
+            ref = "refs/tags/" + tag
+            self.assertIsNone(check_wheels.tag_version(ref), tag)
+            self.assertFalse(check_wheels.upload_to_pypi(ref), tag)
+            for version in ("2.10.1", "2.10.1rc1", DEV):
+                self.assertFalse(check_wheels.upload_to_testpypi(ref, version), tag)
+
+    def test_candidate_tag_needs_candidate_files(self):
+        for version in ("2.10.1", "2.10.1rc2", "2.10.1rc1.post3.dev45"):
+            files = check_wheels.expected_files(version)
+            self.assertEqual(len(check_wheels.check(files, "refs/tags/2.10.1rc1")[0]), len(files), version)
+        self.assertTrue(check_wheels.check(check_wheels.expected_files("2.10.1rc1"), TAG)[0])
 
     def test_full_set_passes(self):
         self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1"), TAG), ([], [], "2.10.1"))
@@ -45,13 +71,6 @@ class CheckWheels(unittest.TestCase):
         extra = "pyuda-2.10.1-cp316-cp316-win_amd64.whl"
         self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1") | {extra}, TAG),
                          ([], [extra], "2.10.1"))
-
-    def test_testpypi_takes_a_plain_version_only_from_its_tag(self):
-        self.assertTrue(check_wheels.upload_to_testpypi(TAG, "2.10.1"))
-        self.assertTrue(check_wheels.upload_to_testpypi(BRANCH, DEV))
-        for ref in ("refs/heads/release/2.10.1", "refs/heads/main", "refs/tags/2.10.1rc1"):
-            self.assertFalse(check_wheels.upload_to_testpypi(ref, "2.10.1"), ref)
-        self.assertFalse(check_wheels.upload_to_testpypi("refs/tags/2.10.1rc1", DEV))
 
     def rename(self, old, new):
         files = check_wheels.expected_files("2.10.1")
