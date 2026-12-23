@@ -11,6 +11,7 @@
 #include <client/accAPI.h>
 #include <client/clientAPI.h>
 #include <client/udaGetAPI.h>
+#include <client/udaPutAPI.h>
 
 namespace {
 
@@ -142,4 +143,15 @@ TEST_CASE("a get that fails before anything is sent reports its own error", "[cl
         check_reported(idamClientFileAPI("/some/file.nc", long_signal.c_str(), ""), SIGNAL_ARG_TOO_LONG, signal_text);
         check_reported(idamClientFileAPI(long_source.c_str(), "HELP::help()", "netcdf"), SOURCE_ARG_TOO_LONG, source_text);
     }
+}
+
+TEST_CASE("a put that fails before anything is sent reports its own error", "[client][clientapi]")
+{
+    const std::string long_instruction(20000, 's');
+    const std::string text = "Signal/Data Object Argument string is too long";
+
+    fail_differently();
+    check_reported(idamPutAPI(long_instruction.c_str(), nullptr), SIGNAL_ARG_TOO_LONG, text);
+    fail_differently();
+    check_reported(idamPutListAPI(long_instruction.c_str(), nullptr), SIGNAL_ARG_TOO_LONG, text);
 }

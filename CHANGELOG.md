@@ -31,6 +31,7 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none.
   The same applies to `idamClientAPI` and `idamClientFileAPI`, which the Fortran and IDL wrappers use.
+- `idamPutAPI` and `idamPutListAPI` do the same for a put that fails before it is sent.
 
 **Native `long` values received on macOS.**
 - Data and error arrays of type `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG` could arrive with wrong values on macOS,
