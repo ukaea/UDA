@@ -48,6 +48,8 @@ add_executable( test_receive_checks receive_checks.test.cpp )
 target_include_directories( test_receive_checks PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_receive_checks PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestReceiveChecks COMMAND test_receive_checks )
+# Fill new storage, on macOS and with glibc, so that reading what was not received shows
+set_tests_properties( TestReceiveChecks PROPERTIES ENVIRONMENT "MallocPreScribble=1;MallocScribble=1;MALLOC_PERTURB_=85" )
 
 add_executable( test_batch_reply batch_reply.test.cpp )
 target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

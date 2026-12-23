@@ -203,3 +203,192 @@ TEST_CASE("put data is received with room for its name", "[receive-checks]")
     free(const_cast<char*>(got.data));
     freePutDataBlockList(&received);
 }
+
+//--------------------------------------------------------------------------------------------------------------------
+// Structured data
+
+namespace {
+
+struct Point
+{
+    int x;
+    char* text;
+};
+
+struct Holder
+{
+    Point* points;
+};
+
+COMPOUNDFIELD make_field(const char* name, const char* type, int atomictype, int pointer, size_t size, size_t offset)
+{
+    COMPOUNDFIELD field;
+    initCompoundField(&field);
+    std::strcpy(field.name, name);
+    std::strcpy(field.type, type);
+    field.atomictype = atomictype;
+    field.pointer = pointer;
+    field.count = 1;
+    field.size = static_cast<int>(size);
+    field.offset = static_cast<int>(offset);
+    field.alignment = static_cast<int>(size);
+    return field;
+}
+
+USERDEFINEDTYPE make_type(const char* name, size_t size, const std::vector<COMPOUNDFIELD>& fields)
+{
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    std::strcpy(type.name, name);
+    type.size = static_cast<int>(size);
+    type.idamclass = UDA_TYPE_COMPOUND;
+    for (const auto& field : fields) addCompoundField(&type, field);
+    return type;
+}
+
+USERDEFINEDTYPE point_type()
+{
+    return make_type("POINT", sizeof(Point),
+                     {make_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), offsetof(Point, x)),
+                      make_field("text", "STRING", UDA_TYPE_STRING, 1, sizeof(char*), offsetof(Point, text))});
+}
+
+} // namespace
+
+TEST_CASE("each element of a received array of structures has storage, or is refused", "[receive-checks]")
+{
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    const bool first_has_data = GENERATE(true, false);
+
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    addUserDefinedType(&types, point_type());
+    USERDEFINEDTYPE holder_type = make_type(
+        "HOLDER", sizeof(Holder), {make_field("points", "POINT", UDA_TYPE_UNKNOWN, 1, sizeof(Point*), 0)});
+
+    std::vector<char> buffer(1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    const auto put = [&wire](int value) { REQUIRE(xdr_int(&wire, &value)); };
+    put(1);    // the holder has data
+    put(2);    // two points
+    put(sizeof(Point));
+    char name[] = "POINT";
+    char* text = name;
+    REQUIRE(xdr_string(&wire, &text, 100));
+    put(0);    // rank
+    if (first_has_data) {
+        put(1);
+        put(11);
+        put(0);    // no text
+    } else {
+        put(0);
+    }
+    put(1);
+    put(22);
+    put(0);
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    Holder out = {nullptr};
+    void* data = &out;
+    NTREE* tree = nullptr;
+    const int rc = codec(&wire, &mallocs, &structs, &types, &holder_type, &data, 0, 0, nullptr, 0, &tree, 7,
+                         UDA_MALLOC_SOURCE_NONE);
+    CHECK((rc != 0) == first_has_data);
+    if (first_has_data) {
+        REQUIRE(tree != nullptr);
+        CHECK(tree->branches == 2);
+        CHECK(out.points[1].x == 22);
+    }
+    xdr_destroy(&wire);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&holder_type);
+    freeUserDefinedTypeList(&types);
+}
+
+TEST_CASE("a member that the received definition does not list reads as null", "[receive-checks]")
+{
+    // The test is registered with an allocator that fills new storage, so that a member left as it was is not null
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    USERDEFINEDTYPE type =
+        make_type("POINT", sizeof(Point), {make_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), offsetof(Point, x))});
+
+    std::vector<char> buffer(1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    for (int value : {1, 11}) REQUIRE(xdr_int(&wire, &value));    // it has data, x
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    void* data = nullptr;
+    NTREE* tree = nullptr;
+    REQUIRE(codec(&wire, &mallocs, &structs, &types, &type, &data, 1, 0, nullptr, 0, &tree, 7,
+                  UDA_MALLOC_SOURCE_NONE));
+    REQUIRE(data != nullptr);
+    CHECK(static_cast<Point*>(data)->x == 11);
+    CHECK(static_cast<Point*>(data)->text == nullptr);
+    xdr_destroy(&wire);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&type);
+}
+
+TEST_CASE("a chain of structures as deep as is allowed is received whole", "[receive-checks]")
+{
+    struct Link
+    {
+        int x;
+        Link* next;
+    };
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    constexpr int depth = MAXRECURSIVEDEPTH;
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    addUserDefinedType(&types,
+                       make_type("LINK", sizeof(Link),
+                                 {make_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), offsetof(Link, x)),
+                                  make_field("next", "LINK", UDA_TYPE_UNKNOWN, 1, sizeof(Link*), offsetof(Link, next))}));
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    LOGMALLOCLIST sent;
+    initLogMallocList(&sent);
+    Link* head = nullptr;
+    for (int i = depth; i-- > 0;) {
+        auto link = static_cast<Link*>(calloc(1, sizeof(Link)));
+        link->x = i;
+        link->next = head;
+        addMalloc(&sent, link, 1, sizeof(Link), "LINK");
+        head = link;
+    }
+    std::vector<char> buffer(1024 * 1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    void* data = head;
+    NTREE* tree = nullptr;
+    REQUIRE(codec(&wire, &sent, &structs, &types, &types.userdefinedtype[0], &data, 1, 0, nullptr, 0, &tree, 7,
+                  UDA_MALLOC_SOURCE_NONE));
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    data = nullptr;
+    REQUIRE(codec(&wire, &mallocs, &structs, &types, &types.userdefinedtype[0], &data, 1, 0, nullptr, 0, &tree, 7,
+                  UDA_MALLOC_SOURCE_NONE));
+    int found = 0;
+    for (auto link = static_cast<Link*>(data); link != nullptr && link->x == found; link = link->next) ++found;
+    CHECK(found == depth);
+    xdr_destroy(&wire);
+    freeMallocLogList(&sent);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedTypeList(&types);
+}
