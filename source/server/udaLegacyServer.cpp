@@ -84,6 +84,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
     initActions(&actions_sig);
 
     USERDEFINEDTYPELIST parseduserdefinedtypelist;
+    initUserDefinedTypeList(&parseduserdefinedtypelist);
 
     //----------------------------------------------------------------------------
     // Start of Server Wait Loop

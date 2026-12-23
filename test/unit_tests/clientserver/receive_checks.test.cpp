@@ -588,3 +588,26 @@ TEST_CASE("the text of a received structure definition is terminated", "[receive
     sent.image = nullptr;
     freeUserDefinedType(&sent);
 }
+
+TEST_CASE("the legacy protocol does not count requests that it does not receive", "[receive-checks]")
+{
+    std::vector<REQUEST_DATA> requests(1);
+    initRequestData(&requests[0]);
+    REQUEST_BLOCK sent = {1, requests.data()};
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    constexpr int legacy = 6;
+    Stream out;
+    REQUIRE(protocol2(&out.xdrs, UDA_PROTOCOL_REQUEST_BLOCK, XDR_SEND, nullptr, nullptr, nullptr, &sent, legacy, &structs,
+                      0, UDA_MALLOC_SOURCE_NONE) == 0);
+    std::vector<char> message = {static_cast<char>(0x80), 0, 0, 4, 0, 0, 0, 0};
+    const auto record = out.message();
+    message.insert(message.end(), record.begin(), record.end());
+    Stream whole(message);
+    REQUEST_BLOCK received;
+    initRequestBlock(&received);
+    CHECK(protocol(&whole.xdrs, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, nullptr, nullptr, nullptr, &received, legacy,
+                   &structs, nullptr, 0, UDA_MALLOC_SOURCE_NONE) != 0);
+    CHECK(received.num_requests == 0);
+    CHECK(received.requests == nullptr);
+}

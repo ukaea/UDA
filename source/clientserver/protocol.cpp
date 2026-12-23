@@ -155,10 +155,9 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         err = UDA_PROTOCOL_ERROR_5;
                         break;
                     }
-                    if (!xdr_request(xdrs, request_block, protocolVersion)) {
-                        err = UDA_PROTOCOL_ERROR_1;
-                        break;
-                    }
+                    // The data of the requests are not received here, so there are none to count
+                    initRequestBlock(request_block);
+                    err = UDA_PROTOCOL_ERROR_1;
                     break;
 
                 case XDR_SEND:
