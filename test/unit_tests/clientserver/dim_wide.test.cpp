@@ -553,6 +553,13 @@ TEST_CASE("a char model above 127 from a server older than 2.10 names the server
         CHECK(message.find(generic) == 0);
         CHECK(message.find(needed) != std::string::npos);
     }
+    // The origin can be read and the end point cannot (four elements: 100 to 200, and 125 to 128), and the reverse
+    const double axes[][2] = {{100.0, 100.0 / 3}, {125.0, 1.0}, {130.0, -10.0}};
+    for (const auto& axis : axes) {
+        CAPTURE(axis[0], axis[1]);
+        CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, axis[0], axis[1], 10).find(needed) != std::string::npos);
+        CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, axis[0], axis[1], 11) == generic);
+    }
     // Older versions lay out the block differently, so only the choice of message is checked for them
     DIMS d{};
     d.data_type = UDA_TYPE_CHAR;
@@ -567,7 +574,7 @@ TEST_CASE("a char model above 127 from a server older than 2.10 names the server
     // Any other refusal keeps the general message
     CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, 200.0, 1.0, 11) == generic);      // server 2.10 or later
     CHECK(error_receiving_model(UDA_TYPE_CHAR, 4, 200.0, 1.0, 10) == generic);
-    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, 127.0, 1.0, 10) == generic);
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, -100.0, -10.0, 10) == generic);       // too low, not too high
     CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, -200.0, 1.0, 10) == generic);
     CHECK(error_receiving_model(UDA_TYPE_UNSIGNED_CHAR, 0, 300.0, 1.0, 10) == generic);
     CHECK(error_receiving_model(UDA_TYPE_SHORT, 0, 40000.0, 1.0, 10) == generic);

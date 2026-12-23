@@ -586,8 +586,9 @@ const char* receivedDimErrorMessage(const DIMS* ddim, int err, int protocolVersi
     // UDA_TYPE_CHAR is signed to this release. A server older than 2.10 used its platform's plain char, and where that is
     // unsigned it sends models of values above 127, which cannot be told from corrupt ones: they are refused, but the
     // user can be told what to do about it.
+    const double last = ddim->dim0 + static_cast<double>(ddim->dim_n - 1) * ddim->diff;
     if (err == UNCOMPRESS_INVALID_MODEL && protocolVersion < UDA_PROTOCOL_2_10 && ddim->data_type == UDA_TYPE_CHAR
-        && ddim->method == UDA_DIM_METHOD_LINEAR && ddim->dim0 > 127.0) {
+        && ddim->method == UDA_DIM_METHOD_LINEAR && (ddim->dim0 > 127.0 || last > 127.0)) {
         return "Unable to uncompress received dimension data: the server is older than 2.10 and sent a char dimension "
                "with values above 127, which this client cannot read. Server version 2.10 or later is required";
     }

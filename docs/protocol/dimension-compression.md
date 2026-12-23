@@ -38,7 +38,7 @@ round-to-nearest-even, with no extended precision intermediates.
   where plain `char` is unsigned (for example a 2.9.3 server on aarch64 Linux) that sends a compressed `CHAR` dimension
   with values 128..255 is therefore rejected by a protocol 11 client with error 44, where a 2.9.3 client on that
   platform decoded it. This is the accepted cost of a platform-independent rule.
-  When the model's origin is above 127 the error message names server version 2.10 as the minimum.
+  When the model's origin or last element is above 127 the error message names server version 2.10 as the minimum.
 - *Receiver validation.* Before writing anything, a receiver rejects a model with `UNCOMPRESS_INVALID_MODEL` (44) when:
   `dim_n` is negative; for method 2 or 3, `udoms != dim_n` or a required `offs` / `ints` array is absent; for method 1,
   any `sams[d] < 0`, `sum(sams) != dim_n`, or a required array is absent; for methods 0, 1, 3 and 4, the origin or the last
