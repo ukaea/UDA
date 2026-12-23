@@ -172,3 +172,34 @@ TEST_CASE("a list of data blocks is received, and refused with a count it does n
     }
     freeDataBlockList(&received);
 }
+
+TEST_CASE("put data is received with room for its name", "[receive-checks]")
+{
+    // Lengths for which the allocation of one more than the length is exactly full, on macOS and with glibc
+    const unsigned int length = GENERATE(15u, 23u, 39u);
+    float values[2] = {1, 2};
+    const std::string name(length, 'n');
+    PUTDATA_BLOCK block;
+    initIdamPutDataBlock(&block);
+    block.data_type = UDA_TYPE_FLOAT;
+    block.count = 2;
+    block.data = reinterpret_cast<const char*>(values);
+    block.blockName = name.c_str();
+    block.blockNameLength = length;
+    PUTDATA_BLOCK_LIST sent = {1, 1, &block};
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_SEND, &sent) == 0);
+
+    Stream in(out.message());
+    PUTDATA_BLOCK_LIST received;
+    initPutDataBlockList(&received);
+    REQUIRE(run(in, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_RECEIVE, &received) == 0);
+    REQUIRE(received.blockCount == 1);
+    PUTDATA_BLOCK& got = received.putDataBlock[0];
+    CHECK(got.blockName == name);
+    CHECK(reinterpret_cast<const float*>(got.data)[1] == 2);
+    CHECK(usable_size(got.blockName) >= length + 2);
+    free(const_cast<char*>(got.blockName));
+    free(const_cast<char*>(got.data));
+    freePutDataBlockList(&received);
+}

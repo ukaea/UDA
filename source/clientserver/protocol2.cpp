@@ -686,7 +686,12 @@ static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMA
                     putData.opaque_block = general_block->userdefinedtype;
                 }
 
+                const unsigned int blocks_before = putDataBlockList->blockCount;
                 addIdamPutDataBlockList(&putData, putDataBlockList);        // Add to the growing list
+                if (putDataBlockList->blockCount == blocks_before) {
+                    err = ERROR_ALLOCATING_HEAP;
+                    break;
+                }
 
             }
             break;

@@ -14,6 +14,7 @@
 #include <clientserver/udaTypes.h>
 
 #include "initStructs.h"
+#include <structures/xdrReceiveChecks.h>
 #include "udaErrors.h"
 
 /**
@@ -214,7 +215,7 @@ int allocPutData(PUTDATA_BLOCK* putData)
 
     size_t data_size = getSizeOf((UDA_TYPE)putData->data_type);
     if (data_size > 0) {
-        db = (char*)malloc(count * data_size);
+        db = received_alloc(count, data_size, 0);
     } else {
         return UNKNOWN_DATA_TYPE;
     }
@@ -227,12 +228,17 @@ int allocPutData(PUTDATA_BLOCK* putData)
 
 // Shape of data
 
-    if (putData->rank > 0) putData->shape = (int*)malloc(putData->rank * sizeof(int));
+    if (putData->rank > 0) {
+        putData->shape = (int*)received_alloc(putData->rank, sizeof(int), 0);
+        if (putData->shape == nullptr) return ERROR_ALLOCATING_HEAP;
+    }
 
 // Name of data
 
     if (putData->blockNameLength > 0) {
-        putData->blockName = (char*)malloc((putData->blockNameLength + 1) * sizeof(char));
+        // Two more: the decoder accepts a name one longer than its stated length, and then terminates it
+        putData->blockName = received_alloc(putData->blockNameLength, sizeof(char), 2);
+        if (putData->blockName == nullptr) return ERROR_ALLOCATING_HEAP;
     } else {
         putData->blockName = nullptr;
     }
@@ -244,9 +250,16 @@ void addIdamPutDataBlockList(PUTDATA_BLOCK* putDataBlock, PUTDATA_BLOCK_LIST* pu
 {
     if (putDataBlockList->putDataBlock == nullptr ||
         putDataBlockList->blockCount + 1 >= putDataBlockList->blockListSize) {
-        putDataBlockList->putDataBlock = (PUTDATA_BLOCK*)realloc((void*)putDataBlockList->putDataBlock,
-                                                                 (putDataBlockList->blockListSize +
-                                                                  GROWPUTDATABLOCKLIST) * sizeof(PUTDATA_BLOCK));
+        size_t bytes = 0;
+        if (!received_bytes(static_cast<long long>(putDataBlockList->blockListSize) + GROWPUTDATABLOCKLIST,
+                            sizeof(PUTDATA_BLOCK), 0, &bytes)) {
+            return;
+        }
+        auto grown = (PUTDATA_BLOCK*)realloc((void*)putDataBlockList->putDataBlock, bytes);
+        if (grown == nullptr) {
+            return;    // the list is as it was: the block count tells the caller
+        }
+        putDataBlockList->putDataBlock = grown;
         putDataBlockList->blockListSize = putDataBlockList->blockListSize + GROWPUTDATABLOCKLIST;
     }
     putDataBlockList->putDataBlock[putDataBlockList->blockCount++] = *putDataBlock;
