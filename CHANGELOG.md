@@ -23,8 +23,8 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
 
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an
-  item failed without recording an error message and a later item succeeded. The call now fails with that item's error
-  code, as it already did when the last item failed. The fix is in the server (and in the fat client), so it needs the
+  item failed without recording an error message and a later item succeeded. The call now fails with an
+  error, as it already did when the last item failed. The fix is in the server (and in the fat client), so it needs the
   server upgraded. Batches with an error policy (`idamGetBatchAPIEx`) already reported this correctly.
 
 **Error of a request the client refuses.**
