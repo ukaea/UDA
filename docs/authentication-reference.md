@@ -24,6 +24,7 @@ Every authentication-related environment variable with its default, and where it
 | `UDA_CLIENT_TLS_CA_CERT` | unset | Required for `server` and `mutual`. Legacy `UDA_CLIENT_CA_SSL_CERT` |
 | `UDA_CLIENT_TLS_CERT`, `UDA_CLIENT_TLS_KEY` | unset | Required for `mutual`. Legacy `UDA_CLIENT_SSL_CERT`, `UDA_CLIENT_SSL_KEY` |
 | `UDA_CLIENT_TLS_VERIFY_HOSTNAME` | `1` | `0` skips hostname verification and logs a warning; the client still refuses to send a token. [Hostname verification]({{ '/authentication-tls' | relative_url }}#hostname-verification) |
+| `UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS` | `30` (1 to 3600) | Time limit for the whole handshake, on TLS and plain connections, token check included. Any other value logs a warning and means 30. [Configure the server]({{ '/server_installation/configuration#uda_server_handshake_timeout_seconds' | relative_url }}) |
 
 ## Tokens
 

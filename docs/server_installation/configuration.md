@@ -58,6 +58,26 @@ loaded is reported when it is first used. The server logs a warning if both are 
 export UDA_PLUGIN_FAIL_ON_LOAD=1
 ```
 
+### UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS
+How long a client has to complete the handshake, in seconds: 30 by default. The time runs from the start of the
+connection's server process until the server has sent its first reply, and covers the TLS negotiation, the client's first
+message and the check of a bearer token, including the requests to the identity provider. It is a limit on the whole
+handshake, on TLS and plain connections alike: a peer that keeps sending, but slowly, does not extend it.
+
+When the time is up the server logs an error, records the connection in
+[`refused_requests.log`]({{ '/authentication-logs' | relative_url }}) (if it was built with TLS or OIDC) with the
+`reason_code` `HANDSHAKE_TIMEOUT`, and closes the connection without a reply. After the handshake it has no effect: the
+timeout the client asks for limits how long a session may be idle.
+
+- A whole number from 1 to 3600 sets the limit.
+- Unset or empty leaves it at 30.
+- Any other value, including `0`, leaves it at 30 and logs a warning. The limit cannot be turned off.
+
+**Example**
+```sh
+export UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS=60
+```
+
 ### UDA_DOWNLOADABLE_PATHS
 This environment variable lists the files that clients may download through plugins that return file contents,
 such as `bytes::read` and `bytes::size`. A requested path is allowed if it is one of the listed paths or lies

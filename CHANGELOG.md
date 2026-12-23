@@ -4,6 +4,21 @@ This file lists what to check when upgrading. The client API and ABI changes are
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
 <!-- set version/date at tag -->
+## 2.10.1 (unreleased)
+
+- **The server now limits how long a client may take to connect.** The whole handshake, from the start of the
+  connection's server process until the server has sent its first reply, has 30 seconds, on TLS and plain connections:
+  the TLS negotiation, the client's first message, the check of a bearer token (with its requests to the identity
+  provider) and the reply. A peer that sends nothing, stalls or sends slowly is disconnected and its server process
+  ends. Before, such a peer could hold a server process for as long as it liked.
+  - `UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS` changes the limit (1 to 3600). Any other value logs a warning and leaves it
+    at 30. It cannot be turned off.
+  - Each such disconnection is logged as an error and recorded in `refused_requests.log` (servers built with TLS or
+    OIDC) with the new `reason_code` `HANDSHAKE_TIMEOUT`. One that happens while the server is sending its reply has the
+    new `stage` `server_block`.
+  - Nothing changes once a client has connected: an idle session lasts as long as before.
+
+<!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
 ### Upgrading to 2.10
@@ -246,7 +261,7 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 
 ### Known issues in 2.10.0
 
-- **The TLS server has no handshake timeout.** A peer that connects and sends nothing, or stalls mid-handshake,
+- **The TLS server has no handshake timeout** (fixed in 2.10.1, for plain TCP as well). A peer that connects and sends nothing, or stalls mid-handshake,
   holds that connection's server process for as long as it keeps the connection open; 2.9.3 is the same. Peers
   from a few addresses can use up the 100 connections allowed as packaged (30 per address). Restrict the TLS port
   by firewall and keep the packaged limits. A server process that has logged no request for a long time may be
