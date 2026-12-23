@@ -94,6 +94,27 @@ int sha1File(char* name, FILE* fh, unsigned char* md);
 
 #define MAX_ELEMENT_SHA1        20
 
+// Receive a serialised data object: its size, its bytes and its hash. On failure nothing is left allocated
+static bool receive_xdr_object(XDR* xdrs, unsigned char** object, size_t* object_size, unsigned char* md)
+{
+    int count = 0;
+    if (!xdrrec_skiprecord(xdrs) || !xdr_int(xdrs, &count)) {
+        return false;
+    }
+    char* bytes = received_alloc(count, sizeof(char), 0);    // refuses a negative count
+    if (bytes == nullptr) {
+        return false;
+    }
+    if (!xdr_opaque(xdrs, bytes, (unsigned int)count) ||
+        !xdr_vector(xdrs, (char*)md, MAX_ELEMENT_SHA1, sizeof(char), (xdrproc_t)xdr_char)) {
+        free(bytes);
+        return false;
+    }
+    *object = (unsigned char*)bytes;
+    *object_size = (size_t)count;
+    return true;
+}
+
 int
 protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIST* logmalloclist,
              USERDEFINEDTYPELIST* userdefinedtypelist, void* str, int protocolVersion,
@@ -101,9 +122,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 {
     DATA_BLOCK* data_block;
 
-    int rc, err = 0, count = 0;
+    int rc, err = 0;
 
 #ifndef FATCLIENT
+    int count = 0;
+    const int hashSize = MAX_ELEMENT_SHA1;
     XDR XDRInput;                    // stdio xdr files
     XDR XDROutput;
 #endif
@@ -118,7 +141,6 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
     unsigned char md[MAX_ELEMENT_SHA1 + 1];        // SHA1 Hash
     md[MAX_ELEMENT_SHA1] = '\0';
     strcpy((char*)md, "12345678901234567890");
-    int hashSize = MAX_ELEMENT_SHA1;
     unsigned char mdr[MAX_ELEMENT_SHA1];        // SHA1 Hash of data received
 
     if ((private_flags & PRIVATEFLAG_XDRFILE) && protocolVersion >= 5) {        // Intermediate XDR File, not stream
@@ -542,16 +564,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                         // Receive size, bytes, hash
 
-                        rc = xdrrec_skiprecord(xdrs);
-
-                        count = 0;
-                        rc = rc && xdr_int(xdrs, &count);
-                        objectSize = (size_t)count;
-
-                        if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                        rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize)
-                             && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                        if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                            err = 999;
+                            addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                            break;
+                        }
 
                         data_block->data = nullptr;                // No Data - not unpacked
                         data_block->opaque_block = (void*)object;            // data object (needs to be freed when the Data_Block is sent)
@@ -627,16 +644,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                             // Receive size, bytes, hash
 
-                            rc = xdrrec_skiprecord(xdrs);
-
-                            count = 0;
-                            rc = rc && xdr_int(xdrs, &count);
-                            objectSize = (size_t)count;
-
-                            if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                            rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize)
-                                 && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                            if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                                err = 999;
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                                break;
+                            }
 
                             // Check the hash
                             sha1Block(object, objectSize, mdr);
@@ -793,16 +805,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                         // Receive size, bytes, hash
 
-                        rc = xdrrec_skiprecord(xdrs);
-
-                        count = 0;
-                        rc = rc && xdr_int(xdrs, &count);
-                        objectSize = (size_t)count;
-
-                        if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                        rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize);
-                        rc = rc && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                        if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                            err = 999;
+                            addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                            break;
+                        }
 
                         // Check the hash
                         sha1Block(object, objectSize, mdr);

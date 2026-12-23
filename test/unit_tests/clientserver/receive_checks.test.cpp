@@ -501,3 +501,35 @@ TEST_CASE("structured data is received in its carrier, and a carrier of another 
         CHECK(received.opaque_block == nullptr);
     }
 }
+
+TEST_CASE("a serialised data object is received, and one that is not whole is refused", "[receive-checks]")
+{
+    const int count = GENERATE(1, 5000);
+    SentPoints sent(count);
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_STRUCTURES, XDR_SEND, &sent.block, &sent.mallocs, sent.types,
+                PRIVATEFLAG_XDROBJECT) == 0);
+    DATA_BLOCK received = announced(count);
+    // Words: the length of the first record, the package type, then the length of the second and the size of the object
+    constexpr size_t OBJECT_SIZE = 2;
+
+    SECTION("whole, and unpacked")
+    {
+        REQUIRE(receive_points(out.message(), &received) == 0);
+        check_points(&received, count);
+    }
+    SECTION("whole, to be forwarded")
+    {
+        REQUIRE(receive_points(out.message(), &received, PRIVATEFLAG_XDROBJECT) == 0);
+        CHECK(received.opaque_type == UDA_OPAQUE_TYPE_XDROBJECT);
+        CHECK(received.opaque_count > 0);
+        free(received.opaque_block);
+    }
+    SECTION("not whole")
+    {
+        const unsigned int flags = GENERATE(0u, static_cast<unsigned int>(PRIVATEFLAG_XDROBJECT));
+        const int stated = GENERATE(-1, INT_MAX);
+        CHECK(receive_points(out.message({{OBJECT_SIZE, stated}}), &received, flags) != 0);
+        CHECK(received.opaque_block == nullptr);
+    }
+}
