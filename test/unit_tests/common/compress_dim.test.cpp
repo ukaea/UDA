@@ -219,6 +219,117 @@ TEST_CASE("Irregular or unrepresentable dimensions are not compressed", "[compre
     }
 }
 
+namespace {
+
+// Whatever the encoder decides, the receiver must accept the dimension and end up with the same bits. Returns whether a
+// model was sent.
+template <typename T>
+bool receiver_gets_same_bits(int type, const std::vector<T>& v, int protocol)
+{
+    Dim dim(type, v);
+    const bool compressed = compressDimForProtocol(&dim.d, protocol) == 0;
+    REQUIRE(compressed == (dim.d.compressed == 1));
+    if (compressed) {
+        CAPTURE(dim.d.method, dim.d.dim0, dim.d.diff);
+        dim.drop_array();
+        REQUIRE(validateDim(&dim.d) == 0);
+        REQUIRE(uncompressDim(&dim.d) == 0);
+    }
+    REQUIRE(bitwise_equal(dim.values<T>(), v));
+    return compressed;
+}
+
+template <typename T>
+void require_limits_survive(int type)
+{
+    constexpr T top = std::numeric_limits<T>::max();
+    constexpr T tiny = std::numeric_limits<T>::denorm_min();
+    constexpr T smallest_normal = std::numeric_limits<T>::min();
+    constexpr T inf = std::numeric_limits<T>::infinity();
+    constexpr T nan = std::numeric_limits<T>::quiet_NaN();
+    const T below_top = std::nextafter(top, T(0));
+
+    const std::vector<std::vector<T>> axes = {
+        // the limits of the type
+        {-top, T(0), top}, {top, T(0), -top}, {T(0), top / 2, top}, {top, top / 2, T(0)}, {-top, -top / 2, T(0)},
+        {-top, -top / 2, T(0), top / 2, top}, {top, top / 2, T(0), -top / 2, -top}, {top / 4, top / 2, top},
+        {below_top, below_top, top}, {top, below_top, below_top}, {-top, -top / 3, top / 3, top},
+        // constant
+        {top, top, top, top}, {-top, -top, -top}, {T(0), T(0), T(0)}, {T(-0.0), T(-0.0), T(-0.0)}, {tiny, tiny, tiny},
+        {T(5), T(5), T(5), T(5)}, {-smallest_normal, -smallest_normal, -smallest_normal},
+        // signed zeros
+        {T(-0.0), T(1), T(2)}, {T(0), T(1), T(2)}, {T(-1), T(-0.0), T(1)}, {T(1), T(-0.0), T(-1)}, {T(-0.0), T(0), T(0)},
+        // denormals
+        {T(0), tiny, 2 * tiny, 3 * tiny}, {3 * tiny, 2 * tiny, tiny, T(0)}, {3 * tiny, 2 * tiny, tiny, T(-0.0)},
+        {smallest_normal, smallest_normal - tiny, smallest_normal - 2 * tiny}, {-tiny, T(0), tiny},
+        // not finite
+        {inf, inf, inf}, {-inf, T(0), inf}, {T(0), T(1), inf}, {-inf, T(1), T(2)}, {nan, nan, nan}, {T(0), nan, T(2)},
+        {T(0), T(1), nan},
+        // descending
+        {T(3), T(2), T(1), T(0), T(-1)}, {T(0.3), T(0.2), T(0.1)},
+    };
+    for (size_t k = 0; k < axes.size(); ++k) {
+        for (int protocol : {10, 11}) {
+            CAPTURE(k, protocol);
+            const bool compressed = receiver_gets_same_bits(type, axes[k], protocol);
+            for (T x : axes[k]) {
+                if (!std::isfinite(x)) {
+                    REQUIRE_FALSE(compressed);
+                }
+            }
+        }
+    }
+
+    // Axes that end at, or an ulp or two either side of, the largest value, from several origins and lengths
+    for (int n : {3, 4, 5, 7, 10, 33, 100}) {
+        for (T first : {-top, -top / 2, T(0), T(1), top / 128, top / 3, top / 2}) {
+            T last = top;
+            for (int ulps = 0; ulps < 3; ++ulps, last = std::nextafter(last, T(0))) {
+                const T step = last / T(n - 1) - first / T(n - 1);
+                for (bool descending : {false, true}) {
+                    std::vector<T> v(n);
+                    for (int i = 0; i < n; ++i) {
+                        const T x = std::fma(T(i), step, first);
+                        v[descending ? n - 1 - i : i] = std::isfinite(x) ? x : top;
+                    }
+                    v[descending ? 0 : n - 1] = last;
+                    for (int protocol : {10, 11}) {
+                        CAPTURE(n, first, ulps, descending, protocol);
+                        receiver_gets_same_bits(type, v, protocol);
+                    }
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("A model the receiver would refuse is never sent", "[compressDim]")
+{
+    SECTION("float: the end point rounds to the largest float but passes it in the receiver's double check") {
+        const std::vector<float> v = {0x1.47ae12p+121f, 0x1.028f5cp+127f, 0x1.fffffep+127f};
+        for (int protocol : {10, 11}) {
+            receiver_gets_same_bits(UDA_TYPE_FLOAT, v, protocol);
+        }
+    }
+    SECTION("double: a fused model is exact but its product overflows in the receiver's check") {
+        const std::vector<double> v = {-DBL_MAX, 0.0, DBL_MAX};
+        require_not_compressed(UDA_TYPE_DOUBLE, v);
+        require_not_compressed(UDA_TYPE_DOUBLE, v, 10);
+    }
+    SECTION("an axis that reaches the limit and passes the check is still compressed") {
+        require_lossless_round_trip<float>(UDA_TYPE_FLOAT, {0.0f, FLT_MAX / 2, FLT_MAX});
+        require_lossless_round_trip<double>(UDA_TYPE_DOUBLE, {0.0, DBL_MAX / 2, DBL_MAX});
+    }
+}
+
+TEST_CASE("Floating point axes at the limits of the type arrive unchanged", "[compressDim]")
+{
+    SECTION("float") { require_limits_survive<float>(UDA_TYPE_FLOAT); }
+    SECTION("double") { require_limits_survive<double>(UDA_TYPE_DOUBLE); }
+}
+
 TEST_CASE("Legacy clients only receive dimensions their decoder reproduces exactly", "[compressDim]")
 {
     const int legacy = 10;

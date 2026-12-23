@@ -48,6 +48,12 @@ LIBRARY_API int expandDim(DIMS* ddim);
 LIBRARY_API int validateDim(DIMS* ddim);
 
 /*---------------------------------------------------------------
+* The message to report when uncompressDim returned err for a dimension received at the given protocol version, which is
+* the server's when the server is the older side. Never null; the text is static. Protocol layer only, not exported.
+*--------------------------------------------------------------*/
+const char* receivedDimErrorMessage(const DIMS* ddim, int err, int protocolVersion);
+
+/*---------------------------------------------------------------
 * Server side, before anything is sent to the client: check every compressed dimension's model (including those a
 * plugin supplied) so that a failure is reported to the client as an error instead of a truncated record. A block
 * with an invalid model is made empty (data_n = 0), so that it is sent as a block with no data; otherwise the data block

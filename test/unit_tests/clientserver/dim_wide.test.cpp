@@ -7,8 +7,10 @@
 
 #include <clientserver/compressDim.h>
 #include <clientserver/compressDimInternal.h>
+#include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
@@ -370,4 +372,213 @@ TEST_CASE("an explicit unsigned 64-bit dimension decodes every element of a know
     REQUIRE(xdr_data_dim2(&x, &block));
     xdr_destroy(&x);
     CHECK(offs == expected);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Native long models
+
+namespace {
+
+// A dimension a plugin supplied as a model, with no array
+struct Model {
+    Sent sent;
+    std::vector<int> sams;
+    std::vector<long> offs;
+    std::vector<long> ints;
+
+    Model(int type, int method, int n) : sent(type, std::vector<long>(n, 0))
+    {
+        DIMS& d = sent.dims[0];
+        d.dim = nullptr;
+        d.compressed = 1;
+        d.method = method;
+    }
+    void linear(double origin, double step)
+    {
+        sent.dims[0].dim0 = origin;
+        sent.dims[0].diff = step;
+    }
+    void arrays(std::vector<int> s, std::vector<long> o, std::vector<long> i, int udoms)
+    {
+        sams = std::move(s);
+        offs = std::move(o);
+        ints = std::move(i);
+        DIMS& d = sent.dims[0];
+        d.udoms = udoms;
+        d.sams = sams.empty() ? nullptr : sams.data();
+        d.offs = reinterpret_cast<char*>(offs.data());
+        d.ints = ints.empty() ? nullptr : reinterpret_cast<char*>(ints.data());
+    }
+};
+
+void check_model(Model& m, int wire_type, const std::vector<long>& expected)
+{
+    const int type = m.sent.dims[0].data_type;
+    const int method = m.sent.dims[0].method;
+    for (int version : VERSIONS) {
+        for (bool compress : {true, false}) {
+            INFO("method " << method << " version " << version << " compression " << compress);
+            Received r = through_protocol(m.sent, version, compress);
+            REQUIRE(r.rc == 0);
+            CHECK(r.type == wire_type);
+            CHECK(as_values<long>(r.dim) == expected);
+            CHECK(m.sent.dims[0].data_type == type);
+            CHECK(m.sent.dims[0].compressed == 1);
+            CHECK(m.sent.dims[0].method == method);
+            CHECK(m.sent.dims[0].dim == nullptr);
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("a regular native long dimension that ends at or crosses the 32-bit limits arrives intact", "[dim_wide]")
+{
+    if (!LP64) SKIP("long is 32 bits here: no such value can exist");
+    constexpr long lo = INT32_MIN;
+    constexpr long hi = INT32_MAX;
+    constexpr unsigned long uhi = UINT32_MAX;
+
+    for (int version : VERSIONS) {
+        for (const auto& v : {regular<long>(hi - 40, 10, 5), regular<long>(hi - 39, 10, 5), regular<long>(hi + 40, -10, 6),
+                              regular<long>(lo + 40, -10, 5), regular<long>(lo + 39, -10, 5),
+                              regular<long>(1764633600000L, 1000, 6)}) {
+            INFO("first " << v.front() << " last " << v.back() << " version " << version);
+            Sent sent(UDA_TYPE_LONG, v);
+            Received r = through_protocol(sent, version, true);
+            REQUIRE(r.rc == 0);
+            CHECK(as_values<long>(r.dim) == v);
+        }
+        for (const auto& v : {regular<unsigned long>(uhi - 40, 10, 5), regular<unsigned long>(uhi - 39, 10, 5),
+                              regular<unsigned long>(uhi + 20, static_cast<unsigned long>(-10L), 6)}) {
+            INFO("first " << v.front() << " last " << v.back() << " version " << version);
+            Sent sent(UDA_TYPE_UNSIGNED_LONG, v);
+            Received r = through_protocol(sent, version, true);
+            REQUIRE(r.rc == 0);
+            CHECK(as_values<unsigned long>(r.dim) == v);
+        }
+    }
+}
+
+TEST_CASE("a native long model supplied by a plugin arrives intact, with its type if its arrays fit 32 bits", "[dim_wide]")
+{
+    if (!LP64) SKIP("long is 32 bits here: no such value can exist");
+    constexpr long hi = INT32_MAX;
+
+    for (int method : {0, 4}) {
+        Model fits(UDA_TYPE_LONG, method, 4);
+        fits.linear(static_cast<double>(hi - 3), 1.0);
+        check_model(fits, UDA_TYPE_LONG, {hi - 3, hi - 2, hi - 1, hi});
+    }
+
+    Model domains(UDA_TYPE_LONG, 1, 5);
+    domains.arrays({2, 3}, {0, hi - 2}, {1, 1}, 2);
+    check_model(domains, UDA_TYPE_LONG, {0, 1, hi - 2, hi - 1, hi});
+
+    Model single(UDA_TYPE_LONG, 3, 3);
+    single.arrays({}, {hi - 2}, {1}, 3);
+    check_model(single, UDA_TYPE_LONG, {hi - 2, hi - 1, hi});
+
+    Model explicit_values(UDA_TYPE_LONG, 2, 3);
+    explicit_values.arrays({}, {5, hi + 1, 7}, {}, 3);
+    check_model(explicit_values, UDA_TYPE_LONG64, {5, hi + 1, 7});
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A server older than 2.10, built where plain char is unsigned, sends char dimensions above 127 as a model. This client
+// refuses them, and says which server version is needed.
+
+namespace {
+
+// Receive a one dimensional model at the given protocol version, and return the first error reported ("" if none)
+std::string error_receiving_model(int type, int method, double dim0, double diff, int version)
+{
+    Sent sent(UDA_TYPE_INT, std::vector<int>(4, 0));
+    DIMS& d = sent.dims[0];
+    d.data_type = type;
+    d.dim = nullptr;
+    d.compressed = 1;
+    d.method = method;
+    d.dim0 = dim0;
+    d.diff = diff;
+    sent.block.client_block.compressDim = 1;
+    DATA_BLOCK_LIST list{};
+    list.count = 1;
+    list.data = &sent.block;
+
+    // Sent at version 11, which passes a model on as it is: a data block has the same layout at versions 10 and 11
+    Pipe pipe;
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, nullptr, nullptr, &list, 11, nullptr, 0, 0) == 0);
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    xdr_destroy(&x);
+
+    closeUdaError();
+    XDR y;
+    make_stream(&y, &pipe, XDR_DECODE);
+    REQUIRE(xdrrec_skiprecord(&y));
+    DATA_BLOCK_LIST received{};
+    const int rc = protocol2(&y, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, nullptr, nullptr, nullptr, &received, version, nullptr, 0, 0);
+    xdr_destroy(&y);
+    freeDataBlockList(&received);
+
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    closeUdaError();
+    if (rc == 0) {
+        REQUIRE(errors.nerrors == 0);
+        return "";
+    }
+    // The list reports that a block failed; why is the first error recorded, which is the one the client shows
+    REQUIRE(rc == UDA_PROTOCOL_ERROR_2);
+    REQUIRE(errors.nerrors >= 1);
+    REQUIRE(errors.idamerror[0].code == UNCOMPRESS_INVALID_MODEL);
+    const std::string message = errors.idamerror[0].msg;
+    freeIdamErrorStack(&errors);
+    return message;
+}
+
+} // namespace
+
+TEST_CASE("a char model above 127 from a server older than 2.10 names the server version needed", "[dim_wide]")
+{
+    const std::string needed = "Server version 2.10 or later is required";
+    const std::string generic = "Unable to uncompress received dimension data";
+
+    for (double origin : {128.0, 200.0, 252.0}) {
+        CAPTURE(origin);
+        const std::string message = error_receiving_model(UDA_TYPE_CHAR, 0, origin, 1.0, 10);
+        CHECK(message.find(generic) == 0);
+        CHECK(message.find(needed) != std::string::npos);
+    }
+    // The origin can be read and the end point cannot (four elements: 100 to 200, and 125 to 128), and the reverse
+    const double axes[][2] = {{100.0, 100.0 / 3}, {125.0, 1.0}, {130.0, -10.0}};
+    for (const auto& axis : axes) {
+        CAPTURE(axis[0], axis[1]);
+        CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, axis[0], axis[1], 10).find(needed) != std::string::npos);
+        CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, axis[0], axis[1], 11) == generic);
+    }
+    // Older versions lay out the block differently, so only the choice of message is checked for them
+    DIMS d{};
+    d.data_type = UDA_TYPE_CHAR;
+    d.compressed = 1;
+    d.dim_n = 4;
+    d.dim0 = 200.0;
+    for (int version : {7, 8, 9}) {
+        CAPTURE(version);
+        CHECK(std::string(receivedDimErrorMessage(&d, UNCOMPRESS_INVALID_MODEL, version)).find(needed) != std::string::npos);
+        CHECK(receivedDimErrorMessage(&d, UNCOMPRESS_ALLOCATING_HEAP, version) == generic);
+    }
+    // Any other refusal keeps the general message
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, 200.0, 1.0, 11) == generic);      // server 2.10 or later
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 4, 200.0, 1.0, 10) == generic);
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, -100.0, -10.0, 10) == generic);       // too low, not too high
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, -200.0, 1.0, 10) == generic);
+    CHECK(error_receiving_model(UDA_TYPE_UNSIGNED_CHAR, 0, 300.0, 1.0, 10) == generic);
+    CHECK(error_receiving_model(UDA_TYPE_SHORT, 0, 40000.0, 1.0, 10) == generic);
+    // and what can be read is
+    CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, 124.0, 1.0, 10).empty());
+    CHECK(error_receiving_model(UDA_TYPE_UNSIGNED_CHAR, 0, 200.0, 1.0, 10).empty());
 }

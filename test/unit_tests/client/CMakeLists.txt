@@ -37,3 +37,11 @@ if( NOT WIN32 AND TARGET fatclient-shared AND TARGET testplugin_plugin )
   set_tests_properties( TestFatBatch PROPERTIES ENVIRONMENT
     "UDA_PLUGIN_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/fat_batch_plugins.conf;UDA_PLUGIN_DIR=$<TARGET_FILE_DIR:testplugin_plugin>;UDA_LOG=${CMAKE_CURRENT_BINARY_DIR}/;UDA_LOG_LEVEL=DEBUG" )
 endif()
+
+# The copying accessors convert the 64-bit integer types
+if( TARGET client-shared )
+  add_executable( test_accessors_int64 accessors_int64.test.cpp )
+  target_include_directories( test_accessors_int64 PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_accessors_int64 PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestAccessorsInt64 COMMAND test_accessors_int64 )
+endif()

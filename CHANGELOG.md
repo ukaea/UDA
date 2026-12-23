@@ -19,6 +19,9 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   - A source that is only a server-side variable, such as `$MY_FILE`, also needs the explicit form now, even if the
     variable's value has an extension, because the format is decided from the name as sent.
   - `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA` are no longer read by the server itself.
+- The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
+  happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an array,
+  unless another model passes the client's check and gives exactly the same values.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 
@@ -46,6 +49,23 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none. The same applies to
   `idamClientAPI` and `idamClientFileAPI`, which the Fortran and IDL wrappers use.
+
+**64-bit integer and `char` dimensions.**
+- `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a plugin
+  supplies as compression methods 1 to 3. The request succeeded but the type was left as it was. The fix is in the
+  server. As documented, a dimension the server holds as a plain array is not converted. Values above 2^53 in magnitude
+  are rounded to the nearest `double`, as any conversion to `double` does: do not set these options if you need such
+  values exactly, for example nanosecond timestamps.
+- `getIdamFloatDimError` and `getIdamFloatDimAsymmetricError` now return the errors of `LONG64` and `UNSIGNED_LONG64`
+  dimensions. They left the caller's array unwritten. An irregular `long` dimension with values beyond 32 bits arrives as
+  one of these types.
+- A client that receives a `char` dimension with values above 127 from a server older than 2.10 still refuses it, but the
+  error now says that server version 2.10 or later is required. Such servers send it as a model that a 2.10 client
+  cannot read if they were built where plain `char` is unsigned, for example on arm64 Linux.
+
+### Known issues in 2.10.1
+
+- On Windows clients, some axes of native `long` type give error 44. This is fixed in 2.11.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
