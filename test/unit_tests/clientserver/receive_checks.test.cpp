@@ -502,6 +502,49 @@ TEST_CASE("structured data is received in its carrier, and a carrier of another 
     }
 }
 
+TEST_CASE("a structured put without a count or a name is received, and a carrier of another layout is refused",
+          "[receive-checks]")
+{
+    // The one kind of structured put that a server accepts: the number of structures is only in the malloc log
+    const int count = GENERATE(1, 5000);
+    const bool valid = GENERATE(true, false);
+    SentPoints sent(count);
+    if (!valid) {    // a number in the place of the data pointer
+        COMPOUNDFIELD& member = sent.carrier()->compoundfield[3];
+        std::strcpy(member.type, "long long");
+        member.atomictype = UDA_TYPE_LONG64;
+        member.pointer = 0;
+    }
+    PUTDATA_BLOCK block;
+    initIdamPutDataBlock(&block);
+    block.data_type = UDA_TYPE_COMPOUND;
+    block.data = sent.block.data;
+    block.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    block.opaque_count = 1;
+    block.opaque_block = sent.block.opaque_block;
+    PUTDATA_BLOCK_LIST list = {1, 1, &block};
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_SEND, &list, &sent.mallocs, sent.types) == 0);
+
+    Stream in(out.message());
+    PUTDATA_BLOCK_LIST received;
+    initPutDataBlockList(&received);
+    const int err = run(in, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_RECEIVE, &received);
+    CHECK((err == 0) == valid);
+    if (valid) {
+        REQUIRE(received.blockCount == 1);
+        auto data_block = reinterpret_cast<DATA_BLOCK*>(const_cast<char*>(received.putDataBlock[0].data));
+        auto tree = reinterpret_cast<NTREE*>(data_block->data);
+        REQUIRE(tree->branches == count);
+        for (const int i : {0, count - 1}) CHECK(static_cast<Point*>(tree->children[i]->data)->x == i);
+        free_points(data_block);
+        free(data_block);
+    } else if (err != 0) {
+        CHECK(received.blockCount == 0);
+    }
+    freePutDataBlockList(&received);
+}
+
 TEST_CASE("a serialised data object is received, and one that is not whole is refused", "[receive-checks]")
 {
     const int count = GENERATE(1, 5000);

@@ -5,10 +5,13 @@
 #include <client/accAPI.h>
 #include <client/makeClientRequestBlock.h>
 #include <client/udaClient.h>
+#include <client/udaGetAPI.h>
+#include <client/udaPutAPI.h>
 #include <clientserver/allocData.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
+#include <structures/struct.h>
 
 #include <arpa/inet.h>
 #include <csignal>
@@ -18,7 +21,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -146,4 +151,62 @@ TEST_CASE("each put request of a message has its own data", "[put-batch]")
     CHECK(send({{7}, {}}) == Answers{{1, 7}, {0}});
     CHECK(send({{}, {}, {}}) == Answers{{0}, {0}, {0}});
     CHECK(send({{8}, {9}, {10}}) == Answers{{1, 8}, {1, 9}, {1, 10}});
+}
+
+TEST_CASE("a structured put without a count or a name reaches the plugin whole", "[put-batch]")
+{
+    struct PutEcho
+    {
+        int b;
+        unsigned char a;
+        int c;
+    };
+    PutEcho value = {11, 200, 12345};
+
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    std::strcpy(type.name, "PUTECHO");
+    type.size = sizeof(PutEcho);
+    const auto add = [&type](const char* name, const char* type_name, int atomictype, size_t size, size_t offset) {
+        COMPOUNDFIELD field;
+        initCompoundField(&field);
+        std::strcpy(field.name, name);
+        std::strcpy(field.type, type_name);
+        field.atomictype = atomictype;
+        field.count = 1;
+        field.size = static_cast<int>(size);
+        field.offset = static_cast<int>(offset);
+        field.alignment = static_cast<int>(size);
+        addCompoundField(&type, field);
+    };
+    add("b", "int", UDA_TYPE_INT, sizeof(int), offsetof(PutEcho, b));
+    add("a", "unsigned char", UDA_TYPE_UNSIGNED_CHAR, 1, offsetof(PutEcho, a));
+    add("c", "int", UDA_TYPE_INT, sizeof(int), offsetof(PutEcho, c));
+
+    // The client keeps these lists for its next put, so they last as long as the program
+    static LOGMALLOCLIST mallocs;
+    static USERDEFINEDTYPELIST* types = nullptr;
+    getInitialUserDefinedTypeList(&types);
+    addUserDefinedType(types, type);
+    initLogMallocList(&mallocs);
+    addNonMalloc(&mallocs, &value, 1, sizeof(PutEcho), "PUTECHO");
+    setUserDefinedTypeList(types);
+    setLogMallocList(&mallocs);
+
+    PUTDATA_BLOCK put;
+    initIdamPutDataBlock(&put);
+    put.data_type = UDA_TYPE_COMPOUND;
+    put.data = reinterpret_cast<const char*>(&value);
+    put.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    put.opaque_count = 1;
+    put.opaque_block = findUserDefinedType(types, "PUTECHO", 0);
+
+    Server server;
+    putIdamServer("127.0.0.1", server.port());
+    const int handle = idamPutAPI("TESTPLUGIN::putechotest()", &put);
+    INFO("error " << getIdamErrorMsg(handle));
+    REQUIRE(handle >= 0);
+    const auto data = reinterpret_cast<const int*>(getIdamData(handle));
+    REQUIRE(data != nullptr);
+    CHECK(Values(data, data + getIdamDataNum(handle)) == Values{1, 11, 200, 12345});
 }
