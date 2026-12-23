@@ -6,8 +6,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
 <!-- set version/date at tag -->
 ## 2.10.1 (unreleased)
 
-- The client and server validate the error model in a received reply: an invalid one is refused with a protocol error.
-  Valid replies from earlier releases are unaffected.
+- The client and server validate the error model in a received reply: one with too many parameters is refused with a
+  protocol error. A negative number of parameters still means none, and is now reported as 0.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

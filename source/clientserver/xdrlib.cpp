@@ -710,17 +710,21 @@ bool_t xdr_serialise_object(XDR* xdrs, LOGMALLOCLIST* logmalloclist, USERDEFINED
 //-----------------------------------------------------------------------
 // Data from File Source
 
-// The number of error model parameters. A received number that the parameter array cannot hold is refused.
+// The number of error model parameters. A received number that the parameter array cannot hold is refused. A negative one
+// means no parameters, as it always has: a plugin may have left the field unset.
 static bool_t xdr_error_param_n(XDR* xdrs, int* count)
 {
     if (!xdr_int(xdrs, count)) {
         return 0;
     }
-    if (xdrs->x_op == XDR_DECODE && (*count < 0 || *count > MAXERRPARAMS)) {
-        *count = 0;
-        return 0;
+    if (xdrs->x_op != XDR_DECODE) {
+        return 1;
     }
-    return 1;
+    const bool valid = *count <= MAXERRPARAMS;
+    if (!valid || *count < 0) {
+        *count = 0;
+    }
+    return valid;
 }
 
 bool_t xdr_data_block1(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)

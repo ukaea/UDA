@@ -81,8 +81,10 @@ std::vector<int> model_fields(Part part)
     return {UDA_TYPE_SHORT, UDA_TYPE_UNKNOWN, ERROR_MODEL_DEFAULT_ASYMMETRIC, 0, MAXERRPARAMS};
 }
 
-// A reply with an error model of the maximum number of parameters for the signal and for its one dimension
-std::vector<char> encoded_reply(Decoder decoder, int version)
+// A reply with an error model for the signal and for its one dimension, with the maximum number of parameters unless
+// another is given. (A negative number is sent as it is, with no parameters, by the ordinary encoder.)
+std::vector<char> encoded_reply(Decoder decoder, int version, int signal_count = MAXERRPARAMS,
+                                int dimension_count = MAXERRPARAMS)
 {
     int data[3] = {10, 20, 30};
     short coordinates[3] = {1, 5, 7};
@@ -92,7 +94,7 @@ std::vector<char> encoded_reply(Decoder decoder, int version)
     dim.dim_n = 3;
     dim.dim = reinterpret_cast<char*>(coordinates);
     dim.error_model = ERROR_MODEL_DEFAULT_ASYMMETRIC;
-    dim.error_param_n = MAXERRPARAMS;
+    dim.error_param_n = dimension_count;
 
     DATA_BLOCK block;
     initDataBlock(&block);
@@ -102,7 +104,7 @@ std::vector<char> encoded_reply(Decoder decoder, int version)
     block.rank = 1;
     block.dims = &dim;
     block.error_model = ERROR_MODEL_DEFAULT;
-    block.error_param_n = MAXERRPARAMS;
+    block.error_param_n = signal_count;
     for (int i = 0; i < MAXERRPARAMS; ++i) {
         block.errparams[i] = static_cast<float>(i + 1);
         dim.errparams[i] = static_cast<float>(100 + i);
@@ -182,12 +184,36 @@ TEST_CASE("a received error model with the maximum number of parameters is accep
     freeDataBlockList(&list);
 }
 
-TEST_CASE("a received error model with an invalid number of parameters is refused", "[protocol][error_model]")
+TEST_CASE("a received error model with a negative number of parameters has none", "[protocol][error_model]")
 {
     const Decoder decoder = GENERATE(Decoder::protocol, Decoder::protocol2);
     const int version = decoder == Decoder::protocol ? 6 : GENERATE(8, 11);
     const Part part = GENERATE(Part::signal, Part::dimension);
-    const int count = GENERATE(MAXERRPARAMS + 1, -1);
+    const int signal_count = part == Part::signal ? -1 : MAXERRPARAMS;
+    const int dimension_count = part == Part::dimension ? -1 : MAXERRPARAMS;
+    INFO("part " << static_cast<int>(part) << ", version " << version);
+
+    DATA_BLOCK_LIST list{};
+    REQUIRE(receive(encoded_reply(decoder, version, signal_count, dimension_count), decoder, version, &list) == 0);
+    REQUIRE(list.count == 1);
+    const DATA_BLOCK& block = list.data[0];
+    REQUIRE(block.rank == 1);
+    CHECK(block.error_param_n == (part == Part::signal ? 0 : MAXERRPARAMS));
+    CHECK(block.dims[0].error_param_n == (part == Part::dimension ? 0 : MAXERRPARAMS));
+    CHECK(block.errparams[0] == (part == Part::signal ? 0.0f : 1.0f));
+    CHECK(block.dims[0].errparams[0] == (part == Part::dimension ? 0.0f : 100.0f));
+    // The rest of the reply is read as usual
+    CHECK(reinterpret_cast<const int*>(block.data)[2] == 30);
+    CHECK(reinterpret_cast<const short*>(block.dims[0].dim)[2] == 7);
+    freeDataBlockList(&list);
+}
+
+TEST_CASE("a received error model with too many parameters is refused", "[protocol][error_model]")
+{
+    const Decoder decoder = GENERATE(Decoder::protocol, Decoder::protocol2);
+    const int version = decoder == Decoder::protocol ? 6 : GENERATE(8, 11);
+    const Part part = GENERATE(Part::signal, Part::dimension);
+    const int count = MAXERRPARAMS + 1;
     INFO("part " << static_cast<int>(part) << ", count " << count << ", version " << version);
 
     std::vector<char> wire = encoded_reply(decoder, version);
