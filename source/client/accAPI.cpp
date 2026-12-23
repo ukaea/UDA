@@ -3034,6 +3034,26 @@ void getIdamFloatDimAsymmetricError(int handle, int ndim, int above, float* fp)
             for (int i = 0; i < ndata; i++) fp[i] = (float)lp[i];
             break;
         }
+        case UDA_TYPE_LONG64: {
+            long long int* lp;
+            if (above || !data_blocks[handle].dims[ndim].errasymmetry) {
+                lp = (long long int*)data_blocks[handle].dims[ndim].errhi;
+            } else {
+                lp = (long long int*)data_blocks[handle].dims[ndim].errlo;
+            }
+            for (int i = 0; i < ndata; i++) fp[i] = (float)lp[i];
+            break;
+        }
+        case UDA_TYPE_UNSIGNED_LONG64: {
+            unsigned long long int* lp;
+            if (above || !data_blocks[handle].dims[ndim].errasymmetry) {
+                lp = (unsigned long long int*)data_blocks[handle].dims[ndim].errhi;
+            } else {
+                lp = (unsigned long long int*)data_blocks[handle].dims[ndim].errlo;
+            }
+            for (int i = 0; i < ndata; i++) fp[i] = (float)lp[i];
+            break;
+        }
         case UDA_TYPE_CHAR: {
             char* cp;
             if (above || !data_blocks[handle].dims[ndim].errasymmetry) {

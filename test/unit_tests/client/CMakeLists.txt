@@ -16,3 +16,11 @@ if( TARGET client-shared )
   target_link_libraries( test_client_api PRIVATE client-shared Catch2::Catch2WithMain )
   add_test( NAME TestClientAPI COMMAND test_client_api )
 endif()
+
+# The copying accessors convert the 64-bit integer types
+if( TARGET client-shared )
+  add_executable( test_accessors_int64 accessors_int64.test.cpp )
+  target_include_directories( test_accessors_int64 PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_accessors_int64 PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestAccessorsInt64 COMMAND test_accessors_int64 )
+endif()
