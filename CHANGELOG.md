@@ -63,6 +63,10 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   error now says that server version 2.10 or later is required. Such servers send it as a model that a 2.10 client
   cannot read if they were built where plain `char` is unsigned, for example on arm64 Linux.
 
+**Validation of replies.**
+- The error model in a received reply is checked, and an invalid one is refused with a protocol error. A negative number
+  of parameters still means none, and is now reported as 0.
+
 ### Known issues in 2.10.1
 
 - On Windows clients, some axes of native `long` type give error 44. This is fixed in 2.11.
