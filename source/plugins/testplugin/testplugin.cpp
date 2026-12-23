@@ -155,6 +155,7 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_putecho(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_dimerrortest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -369,6 +370,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_puttest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "putecho")) {
         err = do_putecho(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "dimerrortest")) {
+        err = do_dimerrortest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "readtest")) {
         err = do_readtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "workerstart")) {
@@ -4161,6 +4164,33 @@ static int do_putecho(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
     return setReturnData(plugin_interface->data_block, (void*)block.data, block.count * getSizeOf(type), type,
                          static_cast<int>(shape.size()), shape.data(), "the data that were put");
+}
+
+// dimerrortest(): a float array whose dimension is doubles with short errors
+static int do_dimerrortest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    constexpr int N = 4;
+    float data[N] = {};
+    const int shape[] = {N};
+    int err = setReturnData(data_block, data, sizeof(data), UDA_TYPE_FLOAT, 1, shape, nullptr);
+    if (err != 0) {
+        return err;
+    }
+
+    auto values = (double*)malloc(N * sizeof(double));
+    auto errors = (short*)malloc(N * sizeof(short));
+    for (int i = 0; i < N; ++i) {
+        values[i] = i * i + 0.5;
+        errors[i] = static_cast<short>(i + 1);
+    }
+    DIMS* dim = &data_block->dims[0];
+    dim->data_type = UDA_TYPE_DOUBLE;
+    dim->compressed = 0;
+    dim->dim = (char*)values;
+    dim->error_type = UDA_TYPE_SHORT;
+    dim->errhi = (char*)errors;
+    return 0;
 }
 
 int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface)

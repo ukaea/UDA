@@ -19,6 +19,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - pyuda: put now sends the right values for bools (as `int`), for arrays that are not contiguous or not in C order (a slice
   with a step, a transpose), for arrays in the other byte order, and for NumPy string scalars. An array or scalar of a type
   that UDA cannot send, such as `float16`, raises `UDAException`. Memory handling in put is more robust.
+- pyuda: `Dim.data` for the errors of a dimension now uses the type of the errors. It used the type of the dimension's
+  values, so errors of another type were read wrongly.
+- pyuda on Windows: arrays of the `LONG` and `UNSIGNED_LONG` types now have the 32-bit width that the client library
+  stores them in. They were read as 64-bit integers. Nothing changes on Linux and macOS.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
