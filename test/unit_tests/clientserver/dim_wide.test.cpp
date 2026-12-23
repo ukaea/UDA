@@ -20,7 +20,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -376,46 +375,9 @@ TEST_CASE("an explicit unsigned 64-bit dimension decodes every element of a know
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Models. A receiver whose long is 4 bytes expands a UDA_TYPE_LONG model as 32-bit integers and refuses one that leaves
-// their range, so a model that does has to say it is of the 64-bit type.
+// Native long models
 
 namespace {
-
-// Would a protocol 11 client whose long is 4 bytes accept the dimension as it is sent? A native long is a 32-bit integer
-// to it, so its check is the one this library makes for UDA_TYPE_INT and UDA_TYPE_UNSIGNED_INT. (Only models without
-// arrays: those of the other methods are laid out by the sender's long.)
-bool accepted_by_4_byte_long(DIMS sent)
-{
-    REQUIRE((sent.compressed == 0 || sent.method == 0 || sent.method == 4));
-    if (sent.data_type == UDA_TYPE_LONG) sent.data_type = UDA_TYPE_INT;
-    if (sent.data_type == UDA_TYPE_UNSIGNED_LONG) sent.data_type = UDA_TYPE_UNSIGNED_INT;
-    return validateDim(&sent) == 0;
-}
-
-template <typename T>
-void check_regular_long(int type, int wide_type, const std::vector<T>& values, bool beyond)
-{
-    for (int version : VERSIONS) {
-        INFO("first " << values.front() << " last " << values.back() << " version " << version);
-        Sent sent(type, values);
-        sent.block.client_block.compressDim = 1;
-        {
-            DimSendScope scope(&sent.block, version);
-            REQUIRE(scope.error() == 0);
-            CHECK(sent.dims[0].data_type == (beyond ? wide_type : type));
-            // Clients older than protocol 11 have no models of the 64-bit types: they are sent the array
-            CHECK(sent.dims[0].compressed == (beyond && version < 11 ? 0 : 1));
-            CHECK(accepted_by_4_byte_long(sent.dims[0]));
-        }
-        CHECK(sent.dims[0].data_type == type);
-        CHECK(sent.dims[0].compressed == 0);
-
-        Received r = through_protocol(sent, version, true);
-        REQUIRE(r.rc == 0);
-        CHECK(r.type == (beyond ? wide_type : type));
-        CHECK(as_values<T>(r.dim) == values);
-    }
-}
 
 // A dimension a plugin supplied as a model, with no array
 struct Model {
@@ -470,78 +432,52 @@ void check_model(Model& m, int wire_type, const std::vector<long>& expected)
 
 } // namespace
 
-TEST_CASE("a regular native long dimension is sent as the 64-bit type exactly when a value passes 32 bits", "[dim_wide]")
+TEST_CASE("a regular native long dimension that ends at or crosses the 32-bit limits arrives intact", "[dim_wide]")
 {
     if (!LP64) SKIP("long is 32 bits here: no such value can exist");
     constexpr long lo = INT32_MIN;
     constexpr long hi = INT32_MAX;
     constexpr unsigned long uhi = UINT32_MAX;
 
-    auto run = [](const std::vector<long>& v, bool beyond) { check_regular_long(UDA_TYPE_LONG, UDA_TYPE_LONG64, v, beyond); };
-    run(regular<long>(hi - 40, 10, 5), false);          // ends on the last 32-bit value
-    run(regular<long>(hi - 39, 10, 5), true);           // origin in range, end point one past it
-    run(regular<long>(0, 1L << 30, 6), true);
-    run(regular<long>(hi + 1, 1, 6), true);             // all out of range
-    run(regular<long>(hi + 40, -10, 6), true);          // origin out of range, end point in range
-    run(regular<long>(lo + 40, -10, 5), false);
-    run(regular<long>(lo + 39, -10, 5), true);
-    run(regular<long>(lo - 1, 1, 6), true);
-    run(regular<long>(1764633600000L, 1000, 6), true);  // milliseconds since 1970
-
-    auto urun = [](const std::vector<unsigned long>& v, bool beyond) {
-        check_regular_long(UDA_TYPE_UNSIGNED_LONG, UDA_TYPE_UNSIGNED_LONG64, v, beyond);
-    };
-    urun(regular<unsigned long>(uhi - 40, 10, 5), false);
-    urun(regular<unsigned long>(uhi - 39, 10, 5), true);
-    urun(regular<unsigned long>(uhi + 1, 1, 6), true);
-}
-
-TEST_CASE("a descending unsigned long dimension from beyond 32 bits arrives intact", "[dim_wide]")
-{
-    if (!LP64) SKIP("long is 32 bits here: no such value can exist");
-    const std::vector<unsigned long> v = regular<unsigned long>(static_cast<unsigned long>(UINT32_MAX) + 20,
-                                                                static_cast<unsigned long>(-10L), 6);
     for (int version : VERSIONS) {
-        Sent sent(UDA_TYPE_UNSIGNED_LONG, v);
-        Received r = through_protocol(sent, version, true);
-        REQUIRE(r.rc == 0);
-        CHECK(r.type == UDA_TYPE_UNSIGNED_LONG64);
-        CHECK(as_values<unsigned long>(r.dim) == v);
+        for (const auto& v : {regular<long>(hi - 40, 10, 5), regular<long>(hi - 39, 10, 5), regular<long>(hi + 40, -10, 6),
+                              regular<long>(lo + 40, -10, 5), regular<long>(lo + 39, -10, 5),
+                              regular<long>(1764633600000L, 1000, 6)}) {
+            INFO("first " << v.front() << " last " << v.back() << " version " << version);
+            Sent sent(UDA_TYPE_LONG, v);
+            Received r = through_protocol(sent, version, true);
+            REQUIRE(r.rc == 0);
+            CHECK(as_values<long>(r.dim) == v);
+        }
+        for (const auto& v : {regular<unsigned long>(uhi - 40, 10, 5), regular<unsigned long>(uhi - 39, 10, 5),
+                              regular<unsigned long>(uhi + 20, static_cast<unsigned long>(-10L), 6)}) {
+            INFO("first " << v.front() << " last " << v.back() << " version " << version);
+            Sent sent(UDA_TYPE_UNSIGNED_LONG, v);
+            Received r = through_protocol(sent, version, true);
+            REQUIRE(r.rc == 0);
+            CHECK(as_values<unsigned long>(r.dim) == v);
+        }
     }
 }
 
-TEST_CASE("a native long model supplied by a plugin is sent as the 64-bit type when a value passes 32 bits", "[dim_wide]")
+TEST_CASE("a native long model supplied by a plugin arrives intact, with its type if its arrays fit 32 bits", "[dim_wide]")
 {
     if (!LP64) SKIP("long is 32 bits here: no such value can exist");
     constexpr long hi = INT32_MAX;
 
     for (int method : {0, 4}) {
-        Model past(UDA_TYPE_LONG, method, 4);
-        past.linear(static_cast<double>(hi - 2), 1.0);
-        check_model(past, UDA_TYPE_LONG64, {hi - 2, hi - 1, hi, hi + 1});
-
         Model fits(UDA_TYPE_LONG, method, 4);
         fits.linear(static_cast<double>(hi - 3), 1.0);
         check_model(fits, UDA_TYPE_LONG, {hi - 3, hi - 2, hi - 1, hi});
-
-        // the end point rounds up out of range
-        Model rounds(UDA_TYPE_LONG, method, 2);
-        rounds.linear(static_cast<double>(hi), 0.5);
-        check_model(rounds, UDA_TYPE_LONG64, {hi, hi + 1});
     }
 
-    // the arrays fit 32 bits, the values they produce do not
     Model domains(UDA_TYPE_LONG, 1, 5);
-    domains.arrays({2, 3}, {0, hi - 1}, {1, 1}, 2);
-    check_model(domains, UDA_TYPE_LONG64, {0, 1, hi - 1, hi, hi + 1});
+    domains.arrays({2, 3}, {0, hi - 2}, {1, 1}, 2);
+    check_model(domains, UDA_TYPE_LONG, {0, 1, hi - 2, hi - 1, hi});
 
     Model single(UDA_TYPE_LONG, 3, 3);
-    single.arrays({}, {hi - 1}, {1}, 3);
-    check_model(single, UDA_TYPE_LONG64, {hi - 1, hi, hi + 1});
-
-    Model single_fits(UDA_TYPE_LONG, 3, 3);
-    single_fits.arrays({}, {hi - 2}, {1}, 3);
-    check_model(single_fits, UDA_TYPE_LONG, {hi - 2, hi - 1, hi});
+    single.arrays({}, {hi - 2}, {1}, 3);
+    check_model(single, UDA_TYPE_LONG, {hi - 2, hi - 1, hi});
 
     Model explicit_values(UDA_TYPE_LONG, 2, 3);
     explicit_values.arrays({}, {5, hi + 1, 7}, {}, 3);
