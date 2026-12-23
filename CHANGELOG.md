@@ -12,7 +12,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
   array, unless another model passes the client's check and gives exactly the same values.
 - `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a
   plugin supplies as compression methods 1 to 3. The request succeeded but the type was left as it was. As documented,
-  a dimension the server holds as a plain array is not converted.
+  a dimension the server holds as a plain array is not converted. Values above 2^53 in magnitude
+  are rounded to the nearest `double`, as any conversion to `double` does: do not set these options if you need such
+  values exactly, for example nanosecond timestamps.
 - `getIdamFloatDimError` and `getIdamFloatDimAsymmetricError` now return the errors of `LONG64` and `UNSIGNED_LONG64`
   dimensions. They left the caller's array unwritten. An irregular `long` dimension with values beyond 32 bits arrives as
   one of these types.
