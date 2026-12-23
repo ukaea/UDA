@@ -57,6 +57,7 @@
 #include <cerrno>
 
 #include <structures/struct.h>
+#include <structures/xdrReceiveChecks.h>
 #include <logging/logging.h>
 #include <clientserver/memstream.h>
 
@@ -731,11 +732,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                             auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                            auto s = (SARRAY*)data;
-                            if (s->count != data_block->data_n) {                // check for consistency
+                            if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                 err = 999;
-                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                             "Inconsistent S Array Counts");
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                 break;
                             }
                             data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -888,11 +887,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                                 GENERAL_BLOCK* general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                                SARRAY* s = (SARRAY*)data;
-                                if (s->count != data_block->data_n) {                // check for consistency
+                                if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                     err = 999;
-                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                                 "Inconsistent S Array Counts");
+                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                     break;
                                 }
                                 data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -1021,11 +1018,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                                            "SARRAY")) {            // expecting this carrier structure
 
                                 auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
-                                auto s = (SARRAY*)data;
-                                if (s->count != data_block->data_n) {                // check for consistency
+                                if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                     err = 999;
-                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                                 "Inconsistent S Array Counts");
+                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                     break;
                                 }
                                 data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -1214,10 +1209,9 @@ int unpackXDRFile(LOGMALLOCLIST* logmalloclist, XDR* xdrs, unsigned char* filena
 
         auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-        auto s = (SARRAY*)data;
-        if (s->count != data_block->data_n) {                // check for consistency
+        if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
             err = 999;
-            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRFile", err, "Inconsistent SARRAY Counts");
+            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRFile", err, problem);
             return err;
         }
 
@@ -1319,10 +1313,9 @@ int unpackXDRObject(LOGMALLOCLIST* logmalloclist, XDR* xdrs, unsigned char* obje
 
         auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-        auto s = (SARRAY*)data;
-        if (s->count != data_block->data_n) {                // check for consistency
+        if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
             err = 999;
-            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRObject", err, "Inconsistent SARRAY Counts");
+            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRObject", err, problem);
             return err;
         }
 

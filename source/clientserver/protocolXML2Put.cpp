@@ -1695,11 +1695,9 @@ int protocolXML2Put(XDR* xdrs, int protocol_id, int direction, int* token, LOGMA
 
                             auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                            auto s = (SARRAY*)data;
-                            if (s->count != data_block->data_n) {                // check for consistency
+                            if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                 err = 999;
-                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML2Put", err,
-                                             "Inconsistent S Array Counts");
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML2Put", err, problem);
                                 break;
                             }
 

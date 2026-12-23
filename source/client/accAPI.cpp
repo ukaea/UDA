@@ -976,7 +976,12 @@ unsigned int getIdamTotalDataBlockSize(int handle)
         auto ntree = (NTREE*)data_block.data;
         auto sarray = (SARRAY*)ntree->data;
         if (sarray != nullptr && general_block->userdefinedtypelist != nullptr) {
-            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, sarray->type, 0);
+            // The type the data was received and stored as, which is what the carrier names
+            int stored_count = 0, stored_size = 0;
+            const char* type = nullptr;
+            findMalloc(general_block->logmalloclist, (void*)&sarray->data, &stored_count, &stored_size, &type);
+            if (stored_count == 0 || type == nullptr) type = sarray->type;
+            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, type, 0);
             count += udaSizeOfUserDefinedData(general_block->logmalloclist, general_block->userdefinedtypelist,
                                               udt, sarray->data, sarray->count);
         }

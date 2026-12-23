@@ -392,3 +392,112 @@ TEST_CASE("a chain of structures as deep as is allowed is received whole", "[rec
     freeMallocLogList(&mallocs);
     freeUserDefinedTypeList(&types);
 }
+
+namespace {
+
+// A data block of `count` points, and the definitions it is sent with
+struct SentPoints
+{
+    USERDEFINEDTYPELIST* types = nullptr;
+    LOGMALLOCLIST mallocs;
+    DATA_BLOCK block;
+
+    explicit SentPoints(int count)
+    {
+        getInitialUserDefinedTypeList(&types);
+        addUserDefinedType(types, point_type());
+        initLogMallocList(&mallocs);
+        auto points = static_cast<Point*>(calloc(count, sizeof(Point)));
+        for (int i = 0; i < count; ++i) points[i].x = i;
+        addMalloc(&mallocs, points, count, sizeof(Point), "POINT");
+        initDataBlock(&block);
+        block.data_type = UDA_TYPE_COMPOUND;
+        block.data_n = count;
+        block.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+        block.opaque_count = 1;
+        block.opaque_block = findUserDefinedType(types, "POINT", 0);
+        block.data = reinterpret_cast<char*>(points);
+    }
+    ~SentPoints()
+    {
+        freeMallocLogList(&mallocs);
+        freeUserDefinedTypeList(types);
+        free(types);
+    }
+    USERDEFINEDTYPE* carrier() const { return findUserDefinedType(types, "SARRAY", 0); }
+};
+
+DATA_BLOCK announced(int count)
+{
+    DATA_BLOCK block;
+    initDataBlock(&block);
+    block.data_type = UDA_TYPE_COMPOUND;
+    block.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    block.data_n = count;
+    return block;
+}
+
+// Receive the points as the client does: each of several records is skipped to by the decoder
+int receive_points(const std::vector<char>& message, DATA_BLOCK* block, unsigned int flags = 0)
+{
+    // The first record of the reply is the data block, which the stream starts in
+    std::vector<char> with_first = {static_cast<char>(0x80), 0, 0, 4, 0, 0, 0, 0};
+    with_first.insert(with_first.end(), message.begin(), message.end());
+    Stream in(with_first);
+    return run(in, UDA_PROTOCOL_STRUCTURES, XDR_RECEIVE, block, nullptr, nullptr, flags);
+}
+
+void free_points(DATA_BLOCK* block)
+{
+    auto general = static_cast<GENERAL_BLOCK*>(block->opaque_block);
+    freeMallocLogList(general->logmalloclist);
+    free(general->logmalloclist);
+    freeUserDefinedTypeList(general->userdefinedtypelist);
+    free(general->userdefinedtypelist);
+    freeUserDefinedType(general->userdefinedtype);
+    free(general->userdefinedtype);
+    free(general);
+    udaSetFullNTree(nullptr);
+}
+
+void check_points(DATA_BLOCK* block, int count)
+{
+    REQUIRE(block->opaque_block != nullptr);
+    auto sarray = static_cast<SARRAY*>(reinterpret_cast<NTREE*>(block->data)->data);
+    REQUIRE(sarray->count == count);
+    CHECK(static_cast<Point*>(sarray->data)[count - 1].x == count - 1);
+    free_points(block);
+}
+
+} // namespace
+
+TEST_CASE("structured data is received in its carrier, and a carrier of another layout is refused", "[receive-checks]")
+{
+    const int count = GENERATE(1, 5000);
+    SentPoints sent(count);
+    REQUIRE(sent.carrier() != nullptr);
+    COMPOUNDFIELD* members = sent.carrier()->compoundfield;    // count, rank, shape, data, type
+    REQUIRE(std::strcmp(members[3].name, "data") == 0);
+    int expected = count;
+    bool valid = false;
+
+    SECTION("as every release sends it") { valid = true; }
+    SECTION("with a number of structures that was not announced") { expected = count + 1; }
+    SECTION("with a number in the place of a pointer")
+    {
+        std::strcpy(members[3].type, "long long");
+        members[3].atomictype = UDA_TYPE_LONG64;
+        members[3].pointer = 0;
+    }
+
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_STRUCTURES, XDR_SEND, &sent.block, &sent.mallocs, sent.types) == 0);
+    DATA_BLOCK received = announced(expected);
+    const int err = receive_points(out.message(), &received);
+    CHECK((err == 0) == valid);
+    if (err == 0) {
+        if (valid) check_points(&received, count);
+    } else {
+        CHECK(received.opaque_block == nullptr);
+    }
+}
