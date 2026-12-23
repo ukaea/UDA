@@ -4,6 +4,12 @@ This file lists what to check when upgrading. The client API and ABI changes are
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
 <!-- set version/date at tag -->
+## 2.10.1 (unreleased)
+
+- The client and server validate the error model in a received reply: an invalid one is refused with a protocol error.
+  Valid replies from earlier releases are unaffected.
+
+<!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
 ### Upgrading to 2.10

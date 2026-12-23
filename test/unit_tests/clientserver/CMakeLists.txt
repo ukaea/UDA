@@ -120,3 +120,9 @@ if( NOT WIN32 )
   target_link_libraries( test_dim_xdr_stride PRIVATE client-static Catch2::Catch2WithMain )
   add_test( NAME TestDimXdrStride COMMAND test_dim_xdr_stride )
 endif()
+
+# The error model of a received reply is validated, for the signal and its dimensions
+add_executable( test_error_model_reply error_model_reply.test.cpp )
+target_include_directories( test_error_model_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_error_model_reply PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestErrorModelReply COMMAND test_error_model_reply )
