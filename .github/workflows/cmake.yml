@@ -288,6 +288,22 @@ jobs:
             echo "the TLS mode test was skipped or did not run"; exit 1
           fi
 
+      # The other tests that start a real server (inetd style). ctest exits 0 when a test is not registered or skips
+      # (TlsSwitch does without the openssl tool), so this step fails itself unless every one of them ran.
+      # TlsSwitch is registered only in a build with TLS.
+      - name: Run server integration tests
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          tests=(Plugin_load_failure {SubsetParse,CompressDims,NullDims,WideDims}_server_integration)
+          if [ "${{ matrix.ssl }}" = ON ]; then tests+=(TlsSwitch_server_integration); fi
+          re="^($(IFS='|'; echo "${tests[*]}"))$"
+          n=$(ctest --test-dir build/test -N -R "$re" | sed -n 's/^Total Tests: //p')
+          [ "$n" = "${#tests[@]}" ] || { echo "expected ${#tests[@]} tests registered (${tests[*]}), found $n"; exit 1; }
+          ctest --test-dir build/test -R "$re" --output-on-failure --no-tests=error | tee server-ctest.log
+          if grep -Eq 'Skipped|Not Run' server-ctest.log; then
+            echo "a server integration test was skipped or did not run"; exit 1
+          fi
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error
