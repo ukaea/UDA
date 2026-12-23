@@ -57,7 +57,9 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 
 **Composite signals: errors of a replaced dimension.**
 - When a composite signal takes one of its dimensions from a dimension of another signal, the errors of that dimension
-  now arrive with it. They were lost before. Asymmetric errors are still not sent in this case. The fix is in the server.
+  now arrive with it. They were lost before. The fix is in the server.
+- **Known issue:** if the errors of that dimension are asymmetric, they are still dropped without an error or a warning,
+  as in earlier releases: the dimension arrives with no errors. Request the other signal itself to get them.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
