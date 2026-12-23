@@ -609,6 +609,7 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
         if (!serverWaitForClient(g_state.ssl_socket, wait_for_write, io_data)) {
             return -1;
         }
+        ERR_clear_error(); // SSL_get_error() takes an error left by other code (a plugin, say) for one of this call's
         rc = SSL_write(g_state.ssl.get(), buf, count);
         ssl_err = SSL_get_error(g_state.ssl.get(), rc);
         wait_for_write = ssl_err != SSL_ERROR_WANT_READ;
@@ -651,6 +652,7 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
             return -1;
         }
         wait_for_write = false;
+        ERR_clear_error();
         rc = SSL_read(g_state.ssl.get(), buf, count);
 
         switch (SSL_get_error(g_state.ssl.get(), rc)) {
