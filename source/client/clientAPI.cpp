@@ -12,6 +12,7 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/udaErrors.h>
 
+#include "localErrors.h"
 #include "makeClientRequestBlock.h"
 #include "startup.h"
 #include "udaClient.h"
@@ -28,6 +29,7 @@ bool source_fits(size_t length)
 int source_too_long(const char* function)
 {
     addIdamError(UDA_CODE_ERROR_TYPE, function, SOURCE_ARG_TOO_LONG, "The Data Source Argument string is too long!");
+    publishLocalErrors();
     return -SOURCE_ARG_TOO_LONG;
 }
 
@@ -36,7 +38,6 @@ int source_too_long(const char* function)
 int idamClientAPI(const char* file, const char* signal, int pass, int exp_number)
 {
     REQUEST_BLOCK request_block;
-    static short startup = 1;
     static bool reopen_logs = true;
 
     //-------------------------------------------------------------------------
@@ -54,10 +55,7 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
     //------------------------------------------------------------------------------
     // Build the Request Data Block (Version and API dependent)
 
-    if (startup) {
-        initUdaErrorStack();
-        startup = 0;
-    }
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
 
     // Create two regular arguments
 
@@ -77,11 +75,11 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
     // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
     const char* source = data_source;
     if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
-        closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         return -err;
     }
@@ -113,7 +111,6 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
 int idamClientFileAPI(const char* file, const char* signal, const char* format)
 {
     REQUEST_BLOCK request_block;
-    static short startup = 1;
     static bool reopen_logs = true;
 
     //-------------------------------------------------------------------------
@@ -131,10 +128,7 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
     //------------------------------------------------------------------------------
     // Build the Request Data Block (Version and API dependent)
 
-    if (startup) {
-        initUdaErrorStack();
-        startup = 0;
-    }
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
 
     // Create two regular arguments
 
@@ -155,11 +149,11 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
     // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
     const char* source = data_source;
     if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
-        closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         return -err;
     }

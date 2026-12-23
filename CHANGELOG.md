@@ -27,6 +27,11 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
   code, as it already did when the last item failed. The fix is in the server (and in the fat client), so it needs the
   server upgraded. Batches with an error policy (`idamGetBatchAPIEx`) already reported this correctly.
 
+**Error of a request the client refuses.**
+- When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
+  `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none.
+  The same applies to `idamClientAPI` and `idamClientFileAPI`, which the Fortran and IDL wrappers use.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 

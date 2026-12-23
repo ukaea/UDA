@@ -10,6 +10,7 @@
 
 #include <client/accAPI.h>
 #include <client/clientAPI.h>
+#include <client/udaGetAPI.h>
 
 namespace {
 
@@ -91,4 +92,54 @@ TEST_CASE("idamClientAPI and idamClientFileAPI reject an over-long signal", "[cl
     // makeClientRequestBlock() reports this as its own error code; it is the request builder's length check that matters
     CHECK(idamClientAPI("", std::string(5000, 's').c_str(), -1, 12345) < 0);
     CHECK(idamClientFileAPI("/some/file.nc", std::string(5000, 's').c_str(), "") < 0);
+}
+
+namespace {
+
+// Leaves another call's error behind, where the accessors look for the error of a call that returned no handle
+void fail_differently()
+{
+    const char* signal = "HELP::help()";
+    const char* source = "";
+    int handle = 0;
+    REQUIRE(idamGetBatchAPI(&signal, &source, -1, &handle) == -UDA_INVALID_BATCH_ARGUMENT);
+    REQUIRE(getIdamErrorCode(-1) == UDA_INVALID_BATCH_ARGUMENT);
+}
+
+void check_reported(int rc, int code, const std::string& text)
+{
+    CHECK(rc == -code);
+    CHECK(getIdamErrorCode(rc) == code);
+    CHECK(std::string(getIdamErrorMsg(rc)).find(text) != std::string::npos);
+}
+
+} // namespace
+
+// The request is refused by the client's own checks: the accessors must report that, not the error of the last reply
+TEST_CASE("a get that fails before anything is sent reports its own error", "[client][clientapi]")
+{
+    const std::string long_signal(20000, 's');
+    const std::string long_source(5000, 'a');
+    const std::string signal_text = "Signal/Data Object Argument string is too long";
+    const std::string source_text = "Data Source Argument string is too long";
+
+    SECTION("idamGetAPI") {
+        fail_differently();
+        check_reported(idamGetAPI("HELP::help()", long_source.c_str()), SOURCE_ARG_TOO_LONG, source_text);
+        check_reported(idamGetAPI(long_signal.c_str(), ""), SIGNAL_ARG_TOO_LONG, signal_text);
+    }
+
+    SECTION("idamClientAPI") {
+        fail_differently();
+        check_reported(idamClientAPI(long_source.c_str(), "HELP::help()", -1, 0), SOURCE_ARG_TOO_LONG, source_text);
+        check_reported(idamClientAPI("", long_signal.c_str(), -1, 12345), SIGNAL_ARG_TOO_LONG, signal_text);
+        check_reported(idamClientAPI(long_source.c_str(), "HELP::help()", -1, 0), SOURCE_ARG_TOO_LONG, source_text);
+    }
+
+    SECTION("idamClientFileAPI") {
+        fail_differently();
+        check_reported(idamClientFileAPI(long_source.c_str(), "HELP::help()", ""), SOURCE_ARG_TOO_LONG, source_text);
+        check_reported(idamClientFileAPI("/some/file.nc", long_signal.c_str(), ""), SIGNAL_ARG_TOO_LONG, signal_text);
+        check_reported(idamClientFileAPI(long_source.c_str(), "HELP::help()", "netcdf"), SOURCE_ARG_TOO_LONG, source_text);
+    }
 }
