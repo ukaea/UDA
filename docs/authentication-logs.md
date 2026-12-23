@@ -47,7 +47,7 @@ Fields that do not apply to a given stage are omitted rather than emitted empty.
 | --- | --- | --- |
 | `ts` | yes | ISO 8601 UTC, milliseconds |
 | `event` | yes | always `refused_request` |
-| `stage` | yes | `tls_config`, `tls_handshake`, `client_block`, `oidc_auth`, `protocol` |
+| `stage` | yes | `tls_config`, `tls_handshake`, `client_block`, `oidc_auth`, `protocol`, `server_block` |
 | `outcome` | yes | always `refused` |
 | `reason_code` | yes | see the vocabulary below |
 | `server_pid` | yes | the per-connection server process |
@@ -78,8 +78,15 @@ OIDC_TOKEN_BAD_AUDIENCE        OIDC_CLAIM_POLICY_FAILED
 OIDC_CONFIG_INVALID            OIDC_DISCOVERY_FAILED
 OIDC_JWKS_FETCH_FAILED         OIDC_IDP_UNREACHABLE
 OIDC_TOKEN_WITHOUT_TLS         CLIENT_PROTOCOL_TOO_OLD
-CLIENT_BLOCK_MALFORMED
+CLIENT_BLOCK_MALFORMED         HANDSHAKE_TIMEOUT
 ```
+
+`HANDSHAKE_TIMEOUT` means that the client had not completed the handshake within
+[`UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS`]({{ '/server_installation/configuration#uda_server_handshake_timeout_seconds' | relative_url }}).
+It can occur in the stages `tls_handshake`, `client_block`, `oidc_auth` and `server_block`, and the stage says what the
+server was waiting for. A peer that sends nothing at all, but keeps its connection open, is recorded in this way too.
+There is no record if the server was stuck in a name lookup when the time ran out and had to be ended: look for
+`handshake not completed` in the server's standard error (`server.log`).
 
 Example — an expired client certificate rejected during a mutual-TLS handshake:
 

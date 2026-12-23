@@ -27,7 +27,7 @@ struct IoData;
 
 // Wait until the client's socket is readable (or writable), up to the idle limit *io_data->server_timeout seconds. The
 // limit is for this wait alone; *io_data->server_tot_block_time is left holding how long it took (ms). False on
-// timeout or failure.
+// timeout or failure. During the handshake its deadline (server/handshake_deadline.h) applies instead of the idle limit.
 bool serverWaitForClient(int fd, bool for_write, IoData* io_data);
 
 int server_write(void* iohandle, char* buf, int count);

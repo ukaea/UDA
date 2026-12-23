@@ -1,5 +1,6 @@
 #pragma once
 
+#include <charconv>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -107,6 +108,27 @@ inline bool env_bool(std::string_view var_name, bool unset_value, bool invalid_v
     return invalid_value;
 }
 
+// A whole number from min_value to max_value, and nothing else in the text. An unset or empty value is the default,
+// silently; so is any other text, with a warning.
+inline int env_int(std::string_view var_name, int default_value, int min_value, int max_value, const WarnFn& warn = {}) {
+    const char* value = get_setting(var_name);
+    if (value == nullptr) {
+        return default_value;
+    }
+    const std::string_view text(value);
+    int parsed = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (error == std::errc() && end == text.data() + text.size() && parsed >= min_value && parsed <= max_value) {
+        return parsed;
+    }
+    if (warn) {
+        warn(invalid_setting_message(var_name, value,
+                                     "a whole number from " + std::to_string(min_value) + " to " + std::to_string(max_value),
+                                     std::to_string(default_value)));
+    }
+    return default_value;
+}
+
 // The existing spelling: an unset, empty or invalid value is the default. One path with env_bool (an invalid value
 // warns only where a sink is given, which this form does not).
 inline bool evaluate_bool_param(std::string_view var_name, bool default_value=false) {
@@ -117,6 +139,12 @@ inline bool evaluate_bool_param(std::string_view var_name, bool default_value=fa
 // turns it off, with a warning, since a site that set it meant to have a say.
 inline bool session_abort_enabled(const WarnFn& warn = {}) {
     return env_bool("UDA_SERVER_SESSION_ABORT", true, false, warn);
+}
+
+// UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS: how long a client has to complete the handshake. There is no value for "no limit":
+// 0 is invalid, so a mistake cannot turn the limit off.
+inline int handshake_timeout_seconds(const WarnFn& warn = {}) {
+    return env_int("UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS", 30, 1, 3600, warn);
 }
 
 // UDA_PLUGIN_FAIL_ON_LOAD: a plugin that cannot be loaded is an error for the request that needs it. Off when unset,

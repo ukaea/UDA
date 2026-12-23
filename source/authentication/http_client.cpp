@@ -155,6 +155,9 @@ std::string perform_request(const std::string& url, const std::string* body,
     curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, opts.connect_timeout_ms);
     curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS,        opts.total_timeout_ms);
     curl_easy_setopt(handle, CURLOPT_FAILONERROR,       1L);
+#if LIBCURL_VERSION_NUM >= 0x075700
+    curl_easy_setopt(handle, CURLOPT_QUICK_EXIT,        opts.abandon_lookup ? 1L : 0L);
+#endif
     // A POST is never redirected: its body (for the help plugin, every claim in the
     // caller's token) would be re-sent to wherever the Location header points.
     const bool follow = body == nullptr && opts.max_redirects > 0;

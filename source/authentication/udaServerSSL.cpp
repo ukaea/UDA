@@ -23,6 +23,7 @@
 
 #include <clientserver/errorLog.h>
 #include <logging/logging.h>
+#include <server/handshake_deadline.h>
 #include <server/writer.h>
 
 #include "auth_log.h"
@@ -125,7 +126,8 @@ void closeUdaServerSSL()
     if (g_state.ssl_disabled) {
         return;
     }
-    if (g_state.ssl) SSL_shutdown(g_state.ssl.get());
+    // After a handshake timeout there is nobody to say goodbye to, and nothing may be sent
+    if (g_state.ssl && !uda::server::handshakeDeadlineExpired()) SSL_shutdown(g_state.ssl.get());
 #ifdef _WIN32
     _putenv_s("UDA_SSL_INITIALISED", NULL);
 #else
@@ -381,8 +383,23 @@ static RefusalRecord tls_refusal_record(RefusalReason reason,
     throw AuthError(code, msg);
 }
 
-// True when the client closed the connection without sending a byte. Waits, as SSL_accept
-// would, for the first data or the close.
+// Wait for the client's socket during the TLS handshake; refuses the connection when the handshake deadline passes.
+static void wait_for_tls_peer(bool for_write)
+{
+    switch (uda::server::handshakeWait(g_state.ssl_socket, for_write)) {
+        case UDA_WAIT_READY:
+            return;
+        case UDA_WAIT_TIMEOUT:
+            refuse_tls(RefusalReason::HandshakeTimeout,
+                       uda::server::handshakeTimeoutMessage("waiting for the client in the TLS handshake"));
+        default:
+            refuse_tls(RefusalReason::TlsHandshakeFailed,
+                       std::string("Waiting for the client socket failed: ") + strerror(errno));
+    }
+}
+
+// True when the client closed the connection without sending a byte. Call it once the socket is readable: it has the
+// first data or the close.
 static bool client_closed_without_sending(int fd)
 {
     char byte;
@@ -400,6 +417,7 @@ static bool accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
     AUTH_LOG(UDA_LOG_DEBUG, "Auth: Initiating TLS accept (peer cert policy: %s)\n",
              policy == PeerCertPolicy::Required ? "required" : "not-required");
 
+    wait_for_tls_peer(false);
     if (client_closed_without_sending(g_state.ssl_socket)) {
         AUTH_LOG(UDA_LOG_DEBUG, "Auth: client closed the connection before the TLS handshake\n");
         return false;
@@ -414,8 +432,24 @@ static bool accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
         refuse_tls(RefusalReason::TlsHandshakeFailed, "Unable to bind socket to SSL");
     }
 
-    if ((rc = SSL_accept(g_state.ssl.get())) < 1) {
-        const int ssl_err = SSL_get_error(g_state.ssl.get(), rc);
+    // The socket is non-blocking under a handshake deadline: SSL_accept returns whenever it needs the client
+    int ssl_err = SSL_ERROR_NONE;
+    for (;;) {
+        ERR_clear_error();
+        errno = 0;
+        rc = SSL_accept(g_state.ssl.get());
+        if (rc == 1) {
+            break;
+        }
+        ssl_err = SSL_get_error(g_state.ssl.get(), rc);
+        if (ssl_err != SSL_ERROR_WANT_READ && ssl_err != SSL_ERROR_WANT_WRITE) {
+            break;
+        }
+        wait_for_tls_peer(ssl_err == SSL_ERROR_WANT_WRITE);
+    }
+
+    if (rc < 1) {
+        const int accept_errno = errno;
 
         log_openssl_errors();
 
@@ -439,8 +473,8 @@ static bool accept_tls_connection(SSL_CTX* ctx, PeerCertPolicy policy)
                 ssl_error_name(ssl_err), tlsModeStr(getServerTlsMode()));
         }
 
-        if (errno != 0) {
-            AUTH_LOG(UDA_LOG_ERROR, "Auth: system error: %s\n", strerror(errno));
+        if (accept_errno != 0) {
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: system error: %s\n", strerror(accept_errno));
         }
 
         refuse_tls((vr != X509_V_OK) ? classify_verify_result(vr)
@@ -567,13 +601,21 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
 
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
-    if (!serverWaitForClient(g_state.ssl_socket, true, io_data)) {
-        return -1;
-    }
+    // One pass on a blocking socket. During the handshake the socket is non-blocking: wait for what OpenSSL needs and
+    // repeat the call with the same arguments, as it requires.
+    bool wait_for_write = true;
+    int ssl_err;
+    do {
+        if (!serverWaitForClient(g_state.ssl_socket, wait_for_write, io_data)) {
+            return -1;
+        }
+        ERR_clear_error(); // SSL_get_error() takes an error left by other code (a plugin, say) for one of this call's
+        rc = SSL_write(g_state.ssl.get(), buf, count);
+        ssl_err = SSL_get_error(g_state.ssl.get(), rc);
+        wait_for_write = ssl_err != SSL_ERROR_WANT_READ;
+    } while (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE);
 
-    rc = SSL_write(g_state.ssl.get(), buf, count);
-
-    switch (SSL_get_error(g_state.ssl.get(), rc)) {
+    switch (ssl_err) {
         case SSL_ERROR_NONE:
             if (rc != count) {
                 UDA_LOG(UDA_LOG_DEBUG, "Incomplete write to socket!\n");
@@ -600,14 +642,17 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
 
     // Plaintext OpenSSL has already decrypted is returned without waiting: the socket may be empty while it holds
     // the rest of a record.
+    // Once SSL_read has asked for more, wait even so: what is pending is then an incomplete record.
     bool wait_for_write = false;
-    int blocked;
+    int blocked = 0;
     do {
+        const bool must_wait = blocked || !SSL_has_pending(g_state.ssl.get());
         blocked = 0;
-        if (!SSL_has_pending(g_state.ssl.get()) && !serverWaitForClient(g_state.ssl_socket, wait_for_write, io_data)) {
+        if (must_wait && !serverWaitForClient(g_state.ssl_socket, wait_for_write, io_data)) {
             return -1;
         }
         wait_for_write = false;
+        ERR_clear_error();
         rc = SSL_read(g_state.ssl.get(), buf, count);
 
         switch (SSL_get_error(g_state.ssl.get(), rc)) {

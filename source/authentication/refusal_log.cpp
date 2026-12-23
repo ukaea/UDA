@@ -130,6 +130,7 @@ const char* stage_str(RefusalStage s) noexcept
         case RefusalStage::ClientBlock:  return "client_block";
         case RefusalStage::OidcAuth:     return "oidc_auth";
         case RefusalStage::Protocol:     return "protocol";
+        case RefusalStage::ServerBlock:  return "server_block";
     }
     return "unknown";
 }
@@ -158,6 +159,7 @@ const char* reason_code_str(RefusalReason r) noexcept
         case RefusalReason::OidcTokenWithoutTls:      return "OIDC_TOKEN_WITHOUT_TLS";
         case RefusalReason::ClientProtocolTooOld:     return "CLIENT_PROTOCOL_TOO_OLD";
         case RefusalReason::ClientBlockMalformed:     return "CLIENT_BLOCK_MALFORMED";
+        case RefusalReason::HandshakeTimeout:         return "HANDSHAKE_TIMEOUT";
     }
     return "UNKNOWN";
 }
@@ -231,7 +233,8 @@ const char* token_error_str(RefusalReason r) noexcept
         case RefusalReason::TlsClientCertRevoked:
         case RefusalReason::TlsClientCertMissing:
         case RefusalReason::TlsHandshakeFailed:
-        case RefusalReason::ClientBlockMalformed:     return "";
+        case RefusalReason::ClientBlockMalformed:
+        case RefusalReason::HandshakeTimeout:         return "";
     }
     return "";
 }

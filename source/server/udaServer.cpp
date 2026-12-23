@@ -47,6 +47,7 @@
 #ifdef OIDCAUTHENTICATION
 #include "handshake_auth.h"
 #endif
+#include "handshake_deadline.h"
 #include "initPluginList.h"
 #include "landlock.h"
 #include "pluginStreamRedirect.hpp"
@@ -219,6 +220,8 @@ ENVIRONMENT environment;      // Holds local environment variable values
 
 static SOCKETLIST socket_list;
 
+extern int serverSocket; // writer.cpp
+
 // The reply to a request that asked for the batch layout (CLIENTFLAG_BATCH_REPLY, protocol version 11 and later;
 // docs/protocol/protocol-11.md). An ordinary request leaves it as it is and gets the layout it always had.
 struct BatchReply {
@@ -230,7 +233,7 @@ struct BatchReply {
     std::vector<std::ptrdiff_t> type_index;
 };
 
-static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data);
+static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data, long long accepted_ms);
 static int apply_landlock_policy(SERVER_BLOCK* server_block);
 
 static int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block,
@@ -273,6 +276,9 @@ static int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_bloc
 
 int udaServer(CLIENT_BLOCK client_block)
 {
+    // The server is started when a connection is accepted: the handshake deadline counts from here
+    const long long accepted_ms = udaMonotonicMs();
+
     uda::PluginStreamRedirect redirect;
     redirect.activate();
     int err = 0;
@@ -316,7 +322,7 @@ int udaServer(CLIENT_BLOCK client_block)
 
     static unsigned int total_datablock_size = 0;
 
-    if ((err = startupServer(&server_block, streams, &io_data)) != 0) {
+    if ((err = startupServer(&server_block, streams, &io_data, accepted_ms)) != 0) {
         return err;
     }
     if (!cache_allowed) {
@@ -328,6 +334,7 @@ int udaServer(CLIENT_BLOCK client_block)
 
 #ifdef SECURITYENABLED
     err = authenticateClient(&client_block, &server_block);
+    uda::server::endHandshakeDeadline();
     int server_closedown = 0;
 #else
     int server_closedown = 0;
@@ -1498,6 +1505,20 @@ int authenticateClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block)
 }
 #endif
 
+// Reports a handshake step that failed because the handshake deadline had passed. False if that is not why it failed.
+static bool handshake_timed_out(uda::authentication::RefusalStage stage, const char* doing, int err,
+                                const CLIENT_BLOCK& client_block)
+{
+    if (!uda::server::handshakeDeadlineExpired()) {
+        return false;
+    }
+    using namespace uda::authentication;
+    const std::string message = uda::server::handshakeTimeoutMessage(doing);
+    UDA_LOG(UDA_LOG_ERROR, "Closing the connection: %s\n", message.c_str());
+    record_refused_request(client_refusal(stage, RefusalReason::HandshakeTimeout, err, message, client_block.version));
+    return true;
+}
+
 int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int* server_closedown,
                     LOGSTRUCTLIST* log_struct_list, XDR* server_input, XDR* server_output,
                     uda::authentication::PayloadType& auth_payload, uda::authentication::AuthSession& auth_session)
@@ -1517,11 +1538,13 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     UDA_LOG(UDA_LOG_DEBUG, "Waiting for Initial Client Block\n");
 
     int err = 0;
+    constexpr const char* waiting_for_client_block = "waiting for the client block";
 
     if (!xdrrec_skiprecord(server_input)) {
         err = UDA_PROTOCOL_ERROR_5;
         UDA_LOG(UDA_LOG_DEBUG, "xdrrec_skiprecord error!\n");
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 5 Error (Client Block)");
+        handshake_timed_out(uda::authentication::RefusalStage::ClientBlock, waiting_for_client_block, err, *client_block);
     } else {
 
         int protocol_id = UDA_PROTOCOL_CLIENT_BLOCK; // Recieve Client Block
@@ -1530,6 +1553,10 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
                              protocol_version, log_struct_list, 0, malloc_source)) != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 10 Error (Client Block)");
             UDA_LOG(UDA_LOG_DEBUG, "protocol error! Client Block not received!\n");
+            if (handshake_timed_out(uda::authentication::RefusalStage::ClientBlock, waiting_for_client_block, err,
+                                    *client_block)) {
+                return err;
+            }
             if (!serverReceivedAnyBytes()) {
                 // The client connected and hung up without sending anything: a TCP health
                 // check, or a client that refused to send its token in cleartext (710). Nothing
@@ -1567,6 +1594,9 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION");
     if (auth_env != nullptr && auth_env[0] != '\0') {
         const auto gate = uda::server::check_oidc_client_auth(client_block, auth_env);
+        if (gate.failed && uda::server::handshakeDeadlineExpired()) {
+            return gate.error_code; // already recorded, and too late to tell the client
+        }
         if (gate.failed) {
             UDA_ADD_ERROR(gate.error_code, gate.message.c_str());
             concatUdaError(&server_block->idamerrorstack);
@@ -1610,13 +1640,17 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     printServerBlock(*server_block);
 
     int protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
+    constexpr const char* sending_server_block = "sending the server block";
 
     if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, nullptr, server_block,
                          protocol_version, log_struct_list, 0, malloc_source)) != 0) {
+        handshake_timed_out(uda::authentication::RefusalStage::ServerBlock, sending_server_block, err, *client_block);
         UDA_THROW_ERROR(err, "Protocol 11 Error (Server Block #1)");
     }
 
     if (!xdrrec_endofrecord(server_output, 1)) {
+        handshake_timed_out(uda::authentication::RefusalStage::ServerBlock, sending_server_block, UDA_PROTOCOL_ERROR_7,
+                            *client_block);
         UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_7, "Protocol 7 Error (Server Block)");
     }
 
@@ -1628,6 +1662,10 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
         *server_closedown = 1;
         return auth_err;
     }
+
+    // The handshake is complete: from here on the idle limit applies. Not after a refusal, above: the server only closes
+    // then, and with the socket still non-blocking the TLS shutdown cannot wait for the client.
+    uda::server::endHandshakeDeadline();
 
     // If the protocol version is legacy (<=6), then divert full control to a legacy server
 
@@ -1685,7 +1723,7 @@ int apply_landlock_policy(SERVER_BLOCK* server_block)
     return 0;
 }
 
-int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data)
+int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data, long long accepted_ms)
 {
     static int socket_list_initialised = 0;
     static int plugin_list_initialised = 0;
@@ -1710,6 +1748,9 @@ int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData*
 #if !defined(FATCLIENT)
     // Once per process, before any bytes (including the TLS handshake) are written.
     serverAdoptConnection();
+    const int handshake_seconds = uda::common::env_config::handshake_timeout_seconds(
+        [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+    uda::server::startHandshakeDeadline(serverSocket, accepted_ms, handshake_seconds);
 #endif
 
     //-------------------------------------------------------------------------

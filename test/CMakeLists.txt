@@ -55,6 +55,35 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared )
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # A peer that stalls or dawdles in the handshake is dropped at the deadline; a slow client that makes it is served.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    set( HANDSHAKE_DEADLINE_ARGS )
+    if( ENABLE_TLS )
+      list( APPEND HANDSHAKE_DEADLINE_ARGS --tls )
+    endif()
+    if( ENABLE_OIDC_AUTH )
+      list( APPEND HANDSHAKE_DEADLINE_ARGS --oidc )
+      if( NOT "$ENV{LD_PRELOAD}$ENV{DYLD_INSERT_LIBRARIES}" AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize" )
+        # Makes a name lookup stall, in the server only
+        find_package( CURL REQUIRED )
+        add_library( stalled_lookup SHARED handshake_deadline/stalled_lookup.c )
+        target_link_libraries( stalled_lookup PRIVATE CURL::libcurl ${CMAKE_DL_LIBS} )
+        list( APPEND HANDSHAKE_DEADLINE_ARGS --stalled-lookup=$<TARGET_FILE:stalled_lookup> )
+        if( CURL_VERSION_STRING VERSION_LESS 7.87 )
+          list( APPEND HANDSHAKE_DEADLINE_ARGS --no-quick-exit )
+        endif()
+      endif()
+    endif()
+    add_test( NAME HandshakeDeadline_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/handshake_deadline/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> ${HANDSHAKE_DEADLINE_ARGS} )
+    set_tests_properties( HandshakeDeadline_server_integration PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 )
+  endif()
+endif()
+
 if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_plugin )
   # $NAME in the path of a BYTES request is expanded from the server's environment; an expansion that does not fit is
   # an error, and a refusal does not name the expanded path.

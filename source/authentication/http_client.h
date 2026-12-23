@@ -27,6 +27,10 @@ struct HttpOptions {
     // REPLACES the system store for this request (CURLOPT_CAINFO, with no CAPATH), redirects included, so a
     // provider on a private CA is trusted without trusting every public CA for it, and the converse.
     std::string ca_bundle;
+    // Do not wait, after a timeout, for a name lookup that is still running: libcurl otherwise waits for its resolver
+    // thread, so a stalled DNS server holds the caller for longer than the timeouts above. The thread is left behind,
+    // so this is for a process that is about to end. No effect before libcurl 7.87.
+    bool abandon_lookup     = false;
 };
 
 // Fails on HTTP 4xx/5xx, follows redirects up to the configured limit (GET only).

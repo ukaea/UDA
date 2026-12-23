@@ -19,6 +19,24 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   - A source that is only a server-side variable, such as `$MY_FILE`, also needs the explicit form now, even if the
     variable's value has an extension, because the format is decided from the name as sent.
   - `UDA_DUMP_NETCDF` and `UDA_DUMP_IDA` are no longer read by the server itself.
+- **The server now limits how long a client may take to connect.** The whole handshake, from the start of the
+  connection's server process until the server has sent its first reply, has 30 seconds, on TLS and plain connections:
+  the TLS negotiation, the client's first message, the check of a bearer token (with its requests to the identity
+  provider) and the reply. A peer that sends nothing, stalls or sends slowly is disconnected and its server process
+  ends. Before, such a peer could hold a server process for as long as it liked.
+  - `UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS` changes the limit (1 to 3600). Any other value logs a warning and leaves it
+    at 30. It cannot be turned off.
+  - Each such disconnection is logged as an error and recorded in `refused_requests.log` (servers built with TLS or
+    OIDC) with the new `reason_code` `HANDSHAKE_TIMEOUT`. One that happens while the server is sending its reply has the
+    new `stage` `server_block`.
+  - A server that is stuck in something it cannot interrupt when the time is up, such as a name lookup while DNS is down,
+    is ended 2 seconds later. It then exits with status 142 and writes `handshake not completed` to standard error, and
+    there is no refusal record. With libcurl older than 7.87 (Rocky Linux 8 has 7.61) a stalled lookup of the identity
+    provider ends in this way.
+  - Nothing changes once a client has connected: an idle session lasts as long as before.
+- **systemd no longer keeps failed connection instances.** `uda@.service` now has `CollectMode=inactive-or-failed`, so
+  refused or timed-out connections do not pile up in `systemctl --failed`. The journal still records each one. It needs
+  systemd 236; older versions ignore the setting with a warning. If you keep your own copy of the unit, add the line.
 - The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
   happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an array,
   unless another model passes the client's check and gives exactly the same values.
@@ -315,7 +333,7 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
 
 ### Known issues in 2.10.0
 
-- **The TLS server has no handshake timeout.** A peer that connects and sends nothing, or stalls mid-handshake,
+- **The TLS server has no handshake timeout** (fixed in 2.10.1, for plain TCP as well). A peer that connects and sends nothing, or stalls mid-handshake,
   holds that connection's server process for as long as it keeps the connection open; 2.9.3 is the same. Peers
   from a few addresses can use up the 100 connections allowed as packaged (30 per address). Restrict the TLS port
   by firewall and keep the packaged limits. A server process that has logged no request for a long time may be

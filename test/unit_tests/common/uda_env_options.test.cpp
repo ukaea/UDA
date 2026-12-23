@@ -282,6 +282,29 @@ SCENARIO( "UDA_SERVER_SESSION_ABORT: on when unset, a boolean when valid, off wi
     }
 }
 
+SCENARIO( "UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS: 30 when unset, 1 to 3600 when valid, 30 with a warning when not", "[uda-env]" )
+{
+    const char* name = "UDA_SERVER_HANDSHAKE_TIMEOUT_SECONDS";
+    unsetenv(name);
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( uda_env::handshake_timeout_seconds(warn) == 30 );
+    { EnvFixture env(name, ""); REQUIRE( uda_env::handshake_timeout_seconds(warn) == 30 ); }
+    { EnvFixture env(name, "1"); REQUIRE( uda_env::handshake_timeout_seconds(warn) == 1 ); }
+    { EnvFixture env(name, "3600"); REQUIRE( uda_env::handshake_timeout_seconds(warn) == 3600 ); }
+    REQUIRE( warnings.empty() );
+    for (const std::string value : {"0", "-1", "3601", "99999999999999999999", "10s", "1.5", " 10", "+10", "banana"}) {
+        CAPTURE( value );
+        warnings.clear();
+        EnvFixture env(name, value);
+        REQUIRE( uda_env::handshake_timeout_seconds(warn) == 30 );
+        REQUIRE( warnings.size() == 1 );
+        REQUIRE( warnings[0] == std::string(name) + "=" + value + " is not a whole number from 1 to 3600: using 30" );
+        REQUIRE( uda_env::handshake_timeout_seconds() == 30 );
+    }
+}
+
 SCENARIO( "UDA_PLUGIN_FAIL_ON_LOAD warns at the first call with a sink, even if a call without one read it first", "[uda-env]" )
 {
     const char* name = "UDA_PLUGIN_FAIL_ON_LOAD";

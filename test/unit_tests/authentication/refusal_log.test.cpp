@@ -138,7 +138,7 @@ TEST_CASE("every stage and reason has a stable wire spelling", "[refusal_log]")
     // downstream rule keyed on it.
     const RefusalStage stages[] = {
         RefusalStage::TlsConfig, RefusalStage::TlsHandshake, RefusalStage::ClientBlock,
-        RefusalStage::OidcAuth,  RefusalStage::Protocol,
+        RefusalStage::OidcAuth,  RefusalStage::Protocol,     RefusalStage::ServerBlock,
     };
     for (const auto s : stages) {
         REQUIRE(std::string(stage_str(s)) != "unknown");
@@ -155,7 +155,7 @@ TEST_CASE("every stage and reason has a stable wire spelling", "[refusal_log]")
         RefusalReason::OidcConfigInvalid,        RefusalReason::OidcDiscoveryFailed,
         RefusalReason::OidcJwksFetchFailed,      RefusalReason::OidcIdpUnreachable,
         RefusalReason::OidcTokenWithoutTls,      RefusalReason::ClientProtocolTooOld,
-        RefusalReason::ClientBlockMalformed,
+        RefusalReason::ClientBlockMalformed,     RefusalReason::HandshakeTimeout,
     };
     for (const auto r : reasons) {
         REQUIRE(std::string(reason_code_str(r)) != "UNKNOWN");
@@ -192,6 +192,7 @@ TEST_CASE("every reason logs its documented token_error tag, or none", "[refusal
         {RefusalReason::OidcTokenWithoutTls,      "config"},
         {RefusalReason::ClientProtocolTooOld,     "missing"},
         {RefusalReason::ClientBlockMalformed,     nullptr},
+        {RefusalReason::HandshakeTimeout,         nullptr},
     };
     for (const auto& row : rows) {
         CAPTURE(reason_code_str(row.reason));

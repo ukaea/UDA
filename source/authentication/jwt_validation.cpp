@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 // nlohmann traits, not the jwt-cpp default picojson traits: UDA already parses
@@ -189,11 +190,21 @@ bool contains_nul(const json& value)
 // -------------------------------------------------------------------------
 // curl_http_fetcher — the OIDC discovery/JWKS policy over the shared http_get, with the provider's CA bundle
 
-HttpFetcher curl_http_fetcher(const OidcConfig& cfg)
+HttpFetcher curl_http_fetcher(const OidcConfig& cfg, std::function<long long()> remaining_ms)
 {
     HttpOptions options; // defaults are the OIDC discovery/JWKS policy
     options.ca_bundle = cfg.ca_bundle;
-    return [options](const std::string& url) { return http_get(url, options); };
+    options.abandon_lookup = true; // a server that cannot reach the provider refuses the client and ends
+    return [options, remaining_ms = std::move(remaining_ms)](const std::string& url) {
+        HttpOptions request = options;
+        if (const long long left = remaining_ms ? remaining_ms() : -1; left >= 0) {
+            if (left == 0) { // 0 would mean "no timeout" to libcurl
+                throw AuthError(AuthErrorCode::IdpUnreachable, "No time left to fetch '" + redact_url(url) + "'");
+            }
+            request.total_timeout_ms = static_cast<long>(std::min<long long>(left, request.total_timeout_ms));
+        }
+        return http_get(url, request);
+    };
 }
 
 // -------------------------------------------------------------------------

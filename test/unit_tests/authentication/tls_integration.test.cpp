@@ -27,6 +27,7 @@
 #include <openssl/x509v3.h>
 
 #ifndef _WIN32
+#include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
@@ -39,7 +40,9 @@
 #include "authentication/udaClientSSL.h"
 #include "authentication/udaServerSSL.h"
 #include "clientserver/udaErrors.h"
+#include "clientserver/socketIO.h"
 #include "server/createXDRStream.h"
+#include "server/handshake_deadline.h"
 #endif
 
 // -------------------------------------------------------------------------
@@ -811,6 +814,88 @@ TEST_CASE("readUdaServerSSL returns buffered plaintext without waiting for the s
     REQUIRE(got.size() == 4000);
     for (size_t i = 0; i < got.size(); ++i) REQUIRE(got[i] == static_cast<char>('A' + i % 23));
     REQUIRE(elapsed < 1000);    // every piece after the first is already decrypted
+}
+
+// During the handshake the socket is non-blocking, and SSL_get_error() reports "try again" as a failure if any earlier
+// error is still in OpenSSL's queue. Code that shares the process (a plugin) may leave one there.
+TEST_CASE("An error left in OpenSSL's queue does not fail the server's reads and writes", "[tls][socket_io][handshake]")
+{
+    const auto& f = fixture();
+    constexpr int REPLY = 4 * 1024 * 1024;      // more than the socket holds: the write has to wait
+    ServerTlsSession session(0);
+    session.cert_path = write_temp(f.server_cert_pem);
+    session.key_path = write_temp(f.server_key_pem);
+
+    EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
+    EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
+    EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
+    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
+
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
+
+    std::atomic<int> received{0};
+    session.client = std::thread([&] {
+        TestSslCtxPtr ctx = make_client_ctx(f.ca_pem, true);
+        TestSslPtr ssl(SSL_new(ctx.get()));
+        SSL_set_fd(ssl.get(), session.fd[1]);
+        SSL_set1_host(ssl.get(), "test-server.example.com");
+        if (SSL_connect(ssl.get()) != 1) return;
+        // One record in two halves: after the first the server has bytes to read but nothing to decrypt
+        BIO* record = BIO_new(BIO_s_mem());
+        BIO_up_ref(record);
+        SSL_set0_wbio(ssl.get(), record);
+        SSL_write(ssl.get(), "ping", 4);
+        char* data = nullptr;
+        const long size = BIO_get_mem_data(record, &data);
+        bool sent = write(session.fd[1], data, size / 2) == size / 2;
+        usleep(200000);
+        sent = sent && write(session.fd[1], data + size / 2, size - size / 2) == size - size / 2;
+        BIO_free(record);
+        usleep(200000);
+        std::vector<char> piece(65536);
+        while (sent && received < REPLY) {
+            const int n = SSL_read(ssl.get(), piece.data(), static_cast<int>(piece.size()));
+            if (n <= 0) break;
+            received += n;
+        }
+    });
+
+    const auto leave_an_error = [] {
+        BioPtr empty(BIO_new_mem_buf("", 0));
+        X509Ptr none(PEM_read_bio_X509(empty.get(), nullptr, nullptr, nullptr));
+        REQUIRE(ERR_peek_error() != 0);
+    };
+    struct Deadline {
+        ServerTlsSession& session;
+        explicit Deadline(ServerTlsSession& s) : session(s)
+        {
+            uda::server::startHandshakeDeadline(session.fd[0], udaMonotonicMs(), 20);
+        }
+        ~Deadline()
+        {
+            uda::server::endHandshakeDeadline();
+            if (session.client.joinable()) {    // the test failed, and the client is still waiting for its reply
+                signal(SIGPIPE, SIG_IGN);
+                shutdown(session.fd[0], SHUT_RDWR);
+            }
+        }
+    } deadline(session);
+
+    putUdaServerSSLSocket(session.fd[0]);
+    REQUIRE(startUdaServerSSL() == 0);
+
+    int tot_block_time = 0;
+    int timeout = 3;
+    IoData io{&tot_block_time, &timeout};
+    char piece[100];
+    leave_an_error();
+    REQUIRE(readUdaServerSSL(&io, piece, sizeof piece) == 4);
+
+    const std::vector<char> reply(REPLY, 'x');
+    leave_an_error();
+    REQUIRE(writeUdaServerSSL(&io, reply.data(), REPLY) == REPLY);
+    session.client.join();
+    REQUIRE(received == REPLY);
 }
 
 #endif // _WIN32
