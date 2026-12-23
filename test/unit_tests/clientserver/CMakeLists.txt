@@ -120,3 +120,9 @@ if( NOT WIN32 )
   target_link_libraries( test_dim_xdr_stride PRIVATE client-static Catch2::Catch2WithMain )
   add_test( NAME TestDimXdrStride COMMAND test_dim_xdr_stride )
 endif()
+
+# Native long data, error and put arrays decode to the 32 bits on the wire, whatever the memory held
+add_executable( test_long_decode long_decode.test.cpp )
+target_include_directories( test_long_decode PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_long_decode PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestLongDecode COMMAND test_long_decode )

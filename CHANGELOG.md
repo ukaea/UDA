@@ -32,6 +32,13 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none.
   The same applies to `idamClientAPI` and `idamClientFileAPI`, which the Fortran and IDL wrappers use.
 
+**Native `long` values received on macOS.**
+- Data and error arrays of type `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG` could arrive with wrong values on macOS,
+  because half of each 64-bit value was left unset. They now have the values a Linux client receives. The same applies
+  to put data received by a macOS server.
+- Unchanged: these types are sent as 32 bits, so on a 64-bit platform a negative `UDA_TYPE_LONG` data or error value
+  arrives as a positive one (-5 as 4294967291). Use `UDA_TYPE_INT` or `UDA_TYPE_LONG64` for negative values.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
