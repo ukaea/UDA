@@ -3,11 +3,14 @@
 // test/plugins (TESTPLUGIN [batch]) checks the real pair end to end.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <client/accAPI.h>
 #include <client/udaClient.h>
 #include <client/detail/batchReply.h>
+#include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
+#include <clientserver/nativeLong.h>
 #include <clientserver/protocol.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
@@ -109,7 +112,7 @@ struct Decoded {
     std::vector<int> handles;
 };
 
-Decoded decode_reply(Pipe& pipe, int num_requests, bool collect, bool get_meta)
+Decoded decode_reply(Pipe& pipe, int num_requests, bool collect, bool get_meta, int* failed_index = nullptr)
 {
     XDR x;
     make_stream(&x, &pipe, XDR_DECODE);
@@ -120,7 +123,7 @@ Decoded decode_reply(Pipe& pipe, int num_requests, bool collect, bool get_meta)
     Decoded out;
     out.handles.assign(num_requests, -1);
     out.rc = receiveBatchResults(&x, &request_block, collect, get_meta, udaClientFlags(), &log_struct_list, 0, 0, V11,
-                                 out.handles);
+                                 out.handles, failed_index);
     xdr_destroy(&x);
     return out;
 }
@@ -269,6 +272,67 @@ IndexRead read_index(const std::vector<int>& sent, int num_requests, bool collec
 }
 
 } // namespace
+
+TEST_CASE("batch reply: a result with an uncertain LONG is a failed request", "[batch_reply]")
+{
+    // Written as a server before 2.10.1 does: a negative value under the type code LONG
+    const bool get_meta = GENERATE(false, true);
+    CAPTURE(get_meta);
+    long values[3] = {11, -5, 33};
+    DATA_BLOCK blocks[3];
+    DATA_BLOCK_LIST list{};
+    list.count = 3;
+    list.data = blocks;
+    Pipe pipe;
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    REQUIRE(xdr_data_block_list(&x, &list, V11));
+    for (int i = 0; i < 3; ++i) {
+        initDataBlock(&blocks[i]);
+        blocks[i].data_type = UDA_TYPE_LONG;
+        blocks[i].data_n = 1;
+        blocks[i].data = reinterpret_cast<char*>(&values[i]);
+        REQUIRE(xdr_data_block1(&x, &blocks[i], V11));
+        REQUIRE(xdr_data_block2(&x, &blocks[i], V11));
+    }
+    for (int i = 0; get_meta && i < 3; ++i) {
+        METADATA_BLOCK meta{};
+        meta.data_source.source_id = 100 + i;
+        REQUIRE(sendBatchMetadataSlot(&x, true, &meta, nullptr, nullptr, V11, nullptr, 0) == 0);
+    }
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    xdr_destroy(&x);
+
+    SECTION("collect: only that request fails") {
+        auto d = decode_reply(pipe, 3, true, get_meta);
+        REQUIRE(d.rc == 0);
+        CHECK(getIdamErrorCode(d.handles[0]) == 0);
+        CHECK(*reinterpret_cast<long*>(getIdamData(d.handles[0])) == 11);
+        CHECK(getIdamErrorCode(d.handles[2]) == 0);
+        CHECK(*reinterpret_cast<long*>(getIdamData(d.handles[2])) == 33);
+
+        CHECK(getIdamErrorCode(d.handles[1]) == UDA_AMBIGUOUS_LONG);
+        CHECK(std::string(getIdamErrorMsg(d.handles[1])).find("server version 2.10.1 or later is required") != std::string::npos);
+        const DATA_BLOCK* refused = getIdamDataBlock(d.handles[1]);
+        CHECK(refused->data == nullptr);
+        CHECK(refused->data_n == 0);
+        CHECK(refused->data_source == nullptr);
+        if (get_meta) {
+            CHECK(getIdamDataBlock(d.handles[2])->data_source->source_id == 102);
+        }
+        release(d);
+    }
+    SECTION("raise: the call fails and names the request") {
+        int failed_index = -1;
+        initUdaErrorStack();
+        auto d = decode_reply(pipe, 3, false, get_meta, &failed_index);
+        CHECK(d.rc == UDA_AMBIGUOUS_LONG);
+        CHECK(failed_index == 1);
+        for (int h : d.handles) CHECK(h == -1);
+        CHECK(udaNumErrors() == 1);
+        initUdaErrorStack();
+    }
+}
 
 TEST_CASE("batch error reply: the failure index is validated", "[batch_reply]")
 {

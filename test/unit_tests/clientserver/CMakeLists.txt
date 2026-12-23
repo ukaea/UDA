@@ -126,3 +126,9 @@ add_executable( test_long_decode long_decode.test.cpp )
 target_include_directories( test_long_decode PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_long_decode PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestLongDecode COMMAND test_long_decode )
+
+# Native long values that 32 bits cannot carry: sent under another type, refused from an older sender
+add_executable( test_native_long native_long.test.cpp )
+target_include_directories( test_native_long PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_native_long PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestNativeLong COMMAND test_native_long )

@@ -11,6 +11,7 @@
 #define NO_SERVER_SPECIFIED         18004
 #define UDA_BATCH_UNSUPPORTED       18006
 #define UDA_INVALID_BATCH_ARGUMENT  18007
+#define UDA_AMBIGUOUS_LONG          18008   // a LONG array whose sender is too old to say what its values are
 
 //-------------------------------------------------------
 // Fatal Server Errors

@@ -507,9 +507,8 @@ bool_t xdr_putdata_block1(XDR* xdrs, PUTDATA_BLOCK* str)
 // A native long is 32 bits on the wire. Decoding it into a wider long is not the same in every XDR library: libtirpc zero
 // extends it, macOS writes only the low 32 bits and leaves the rest as it was. Clear the upper bits of data, error and
 // put arrays, so that every platform gives the value libtirpc gives.
-// Do not sign extend here (as is done for dimensions, below): a sender with a 64-bit long puts the low 32 bits of any
-// value on the wire, and does not say so. 4000000000 sent as a long has always arrived as 4000000000 on Linux; the
-// same 32 bits can also be a negative value, and nothing in the message tells the two apart.
+// A LONG with its top wire bit set is not given a meaning here: it can be negative or 2^31 and above. The protocol
+// functions refuse an array that has one (nativeLong.h).
 static bool_t xdr_native_long_vector(XDR* xdrs, char* data, u_int count, xdrproc_t proc)
 {
     if (!xdr_vector(xdrs, data, count, sizeof(unsigned long), proc)) {

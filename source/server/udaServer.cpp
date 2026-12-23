@@ -30,6 +30,7 @@
 #include <clientserver/udaDefines.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/manageSockets.h>
+#include <clientserver/nativeLong.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
 #include <clientserver/udaErrors.h>
@@ -1081,6 +1082,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             if ((err = protocol2(server_input, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_RECEIVE, nullptr, log_malloc_list,
                                  user_defined_type_list, &request->putDataBlockList, protocol_version, log_struct_list,
                                  private_flags, malloc_source)) != 0) {
+                if (err == UDA_AMBIGUOUS_LONG) {
+                    UDA_THROW_ERROR(err, uda::AMBIGUOUS_LONG_FROM_CLIENT);
+                }
                 UDA_THROW_ERROR(err, "Protocol 1 Error (Receiving Client putDataBlockList)");
             }
 

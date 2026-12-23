@@ -33,8 +33,7 @@ void decode(Decode function)
     xdr_destroy(&x);
 }
 
-// Values from 2^31 are zero extended for the signed type too: a server with a 64-bit long sends the low 32 bits of
-// whatever it holds, and a client that relies on receiving 4000000000 must go on doing so.
+// The bits only: what a signed value from 2^31 means is uncertain, and the protocol refuses it (native_long.test.cpp).
 void check(const Filled& out)
 {
     CHECK(out.values[0] == 5UL);

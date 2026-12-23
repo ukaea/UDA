@@ -21,8 +21,10 @@ int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desy
 // The success reply after the server block: the data block list, the metadata slots if get_meta, and the hierarchical
 // data, as one handle per request in `handles` (which must have num_requests elements, all -1). On error no handle
 // is left allocated.
+// A result that was read but is refused (UDA_AMBIGUOUS_LONG) is a failed request like any other: if collect, its handle
+// has the error and no data; if not, the call fails and *failed_index (optional) is set to that request.
 int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool collect, bool get_meta,
                         CLIENT_FLAGS* client_flags, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
-                        int malloc_source, int version, std::vector<int>& handles);
+                        int malloc_source, int version, std::vector<int>& handles, int* failed_index = nullptr);
 
 #endif // UDA_CLIENT_DETAIL_BATCHREPLY_H
