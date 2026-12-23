@@ -1,10 +1,11 @@
-// The uncertainties of a dimension through the C++ wrapper. The data block is filled in by hand, as a reply that carries an
+// The uncertainties of a signal and of its dimensions through the C++ wrapper. The data block is filled in by hand, as a reply that carries an
 // error model and no error arrays leaves it: no server is needed.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <typeinfo>
 #include <vector>
@@ -15,6 +16,7 @@
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaTypes.h>
 
+#include <c++/array.hpp>
 #include <c++/dim.hpp>
 #define private public    // a Result is otherwise made only by a Client, from a reply
 #include <c++/result.hpp>
@@ -63,4 +65,31 @@ TEST_CASE("a dimension without errors or a model still has null errors", "[cpp][
     const uda::Result result(block_with_dimension());
     CHECK(result.dim(0, uda::Result::ERRORS).isNull());
     CHECK(result.dim(0, uda::Result::ERRORS).isNull());
+}
+
+TEST_CASE("a signal with an error model has errors from the first request", "[cpp][errors]")
+{
+    const int handle = block_with_dimension();
+    const float values[3] = {2, 4, 6};
+    memcpy(getIdamDataBlock(handle)->data, values, sizeof(values));
+    const float params[2] = {1.0f, 0.5f};
+    putIdamErrorModel(handle, ERROR_MODEL_DEFAULT, 2, params);
+    const uda::Result result(handle);
+
+    SECTION("hasErrors") { CHECK(result.hasErrors()); }
+    SECTION("errors") {
+        const std::unique_ptr<uda::Data> errors(result.errors());
+        REQUIRE(errors != nullptr);
+        const auto* array = dynamic_cast<const uda::Array*>(errors.get());
+        REQUIRE(array != nullptr);
+        CHECK(array->as<float>() == std::vector<float>{2, 3, 4});
+    }
+}
+
+TEST_CASE("a signal without errors or a model still has none", "[cpp][errors]")
+{
+    const uda::Result result(block_with_dimension());
+    CHECK_FALSE(result.hasErrors());
+    CHECK(result.errors() == nullptr);
+    CHECK_FALSE(result.hasErrors());
 }

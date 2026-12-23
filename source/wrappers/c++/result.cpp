@@ -288,6 +288,14 @@ uda::Data* uda::Result::data() const
 
 bool uda::Result::hasErrors() const
 {
+    if (getIdamErrorType(handle_) != UDA_TYPE_UNKNOWN) {
+        return true;
+    }
+    const DATA_BLOCK* block = getIdamDataBlock(handle_);
+    if (block == nullptr || block->error_model == ERROR_MODEL_UNKNOWN) {
+        return false;
+    }
+    getIdamError(handle_); // generates the errors of the model, and with them their type
     return getIdamErrorType(handle_) != UDA_TYPE_UNKNOWN;
 }
 

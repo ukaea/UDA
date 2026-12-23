@@ -40,9 +40,11 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
 - Unchanged: these types are sent as 32 bits, so on a 64-bit platform a negative `UDA_TYPE_LONG` data or error value
   arrives as a positive one (-5 as 4294967291). Use `UDA_TYPE_INT` or `UDA_TYPE_LONG64` for negative values.
 
-**C++ wrapper: errors of a dimension with an error model.**
+**C++ wrapper: errors of data with an error model.**
 - The first `Result::dim(n, ERRORS)` returned a null dimension when the server sent an error model instead of error
   values. It now returns the errors computed from the model.
+- In the same case `Result::hasErrors()` returned false and `Result::errors()` a null pointer. They now report and return
+  the errors of the signal computed from the model.
 
 **Composite signals: errors of a replaced dimension.**
 - When a composite signal takes one of its dimensions from a dimension of another signal, the errors of that dimension
