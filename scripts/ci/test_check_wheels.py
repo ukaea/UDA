@@ -21,8 +21,8 @@ class CheckWheels(unittest.TestCase):
             self.assertIsNone(check_wheels.release_version(ref), ref)
 
     def test_full_set_passes(self):
-        self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1"), TAG), ([], []))
-        self.assertEqual(check_wheels.check(check_wheels.expected_files(DEV), BRANCH), ([], []))
+        self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1"), TAG), ([], [], "2.10.1"))
+        self.assertEqual(check_wheels.check(check_wheels.expected_files(DEV), BRANCH), ([], [], DEV))
 
     def test_missing_file_is_named(self):
         for name in ("pyuda-2.10.1-cp312-cp312-manylinux_2_28_aarch64.whl", "uda-2.10.1.tar.gz"):
@@ -32,7 +32,7 @@ class CheckWheels(unittest.TestCase):
     def test_arm64_is_required_unless_excluded(self):
         files = check_wheels.expected_files(DEV, arm64=False)
         self.assertEqual(len(check_wheels.check(files, BRANCH)[0]), len(check_wheels.PYTHONS))
-        self.assertEqual(check_wheels.check(files, BRANCH, arm64=False), ([], []))
+        self.assertEqual(check_wheels.check(files, BRANCH, arm64=False), ([], [], DEV))
 
     def test_wrong_version_fails(self):
         files = check_wheels.expected_files("2.10.0")
@@ -43,7 +43,44 @@ class CheckWheels(unittest.TestCase):
     def test_empty_fails_and_extra_is_reported(self):
         self.assertTrue(check_wheels.check([], TAG)[0])
         extra = "pyuda-2.10.1-cp316-cp316-win_amd64.whl"
-        self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1") | {extra}, TAG), ([], [extra]))
+        self.assertEqual(check_wheels.check(check_wheels.expected_files("2.10.1") | {extra}, TAG),
+                         ([], [extra], "2.10.1"))
+
+    def test_testpypi_takes_a_plain_version_only_from_its_tag(self):
+        self.assertTrue(check_wheels.upload_to_testpypi(TAG, "2.10.1"))
+        self.assertTrue(check_wheels.upload_to_testpypi(BRANCH, DEV))
+        for ref in ("refs/heads/release/2.10.1", "refs/heads/main", "refs/tags/2.10.1rc1"):
+            self.assertFalse(check_wheels.upload_to_testpypi(ref, "2.10.1"), ref)
+        self.assertFalse(check_wheels.upload_to_testpypi("refs/tags/2.10.1rc1", DEV))
+
+    def rename(self, old, new):
+        files = check_wheels.expected_files("2.10.1")
+        old = f"pyuda-2.10.1-cp312-cp312-{old}.whl"
+        self.assertIn(old, files)
+        return files - {old} | ({f"pyuda-2.10.1-cp312-cp312-{new}.whl"} if new else set())
+
+    def test_older_platform_tags_are_accepted(self):
+        for old, new in (
+                ("manylinux_2_28_x86_64", "manylinux_2_27_x86_64.manylinux_2_28_x86_64"),
+                ("manylinux_2_28_aarch64", "manylinux_2_26_aarch64.manylinux_2_28_aarch64"),
+                ("manylinux_2_28_x86_64", "manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64"),
+                ("manylinux2014_x86_64.manylinux_2_17_x86_64", "manylinux_2_17_x86_64.manylinux2014_x86_64"),
+                ("manylinux2014_x86_64.manylinux_2_17_x86_64", "manylinux2010_x86_64.manylinux_2_12_x86_64")):
+            self.assertEqual(check_wheels.check(self.rename(old, new), TAG), ([], [], "2.10.1"), new)
+
+    def test_newer_or_other_platform_is_missing(self):
+        for old, new in (("manylinux_2_28_x86_64", "manylinux_2_31_x86_64"),
+                         ("manylinux_2_28_aarch64", "manylinux_2_27_x86_64"),
+                         ("manylinux2014_x86_64.manylinux_2_17_x86_64", "manylinux_2_24_x86_64"),
+                         ("macosx_13_0_x86_64", "macosx_15_0_x86_64")):
+            self.assertEqual(check_wheels.check(self.rename(old, new), TAG)[0],
+                             [f"missing: pyuda-2.10.1-cp312-cp312-{old}.whl"], new)
+
+    def test_both_manylinux_builds_are_required(self):
+        # The remaining x86_64 wheel satisfies either expectation, or only the 2_28 one, but never both
+        for old in ("manylinux_2_28_x86_64", "manylinux2014_x86_64.manylinux_2_17_x86_64"):
+            self.assertEqual(check_wheels.check(self.rename(old, None), TAG)[0],
+                             [f"missing: pyuda-2.10.1-cp312-cp312-{old}.whl"])
 
 
 if __name__ == "__main__":

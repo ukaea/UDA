@@ -3,7 +3,7 @@ name: build and upload wheels
 # Wheels are built for PRs targeting develop and pushes to develop, main, release branches and tags.
 # check_wheels then requires every expected file (scripts/ci/check-wheels.py) before anything is uploaded:
 #  - tag X.Y.Z exactly: TestPyPI and production PyPI
-#  - push to a branch above: TestPyPI
+#  - push to a branch above: TestPyPI, unless the commit has a tag (its version is then a plain X.Y.Z)
 #  - any other tag (2.10.1rc1, v2.10.1): nothing. Its wheels carry the plain version 2.10.1 (cmake/DetermineVersion.cmake
 #    drops the suffix), so an upload would take the release's file names.
 #  - PR, or a run started by hand (a release rehearsal, every platform): nothing
@@ -348,12 +348,14 @@ jobs:
           name: uda-wheels
           path: ${{github.workspace}}/source/wrappers/python/uda/dist/*
 
-  # Every upload depends on this job. Its "release" output is true only for a tag that is exactly X.Y.Z.
+  # Every upload depends on this job. Its outputs say where the packages may go (see check-wheels.py): "release" is true
+  # only for a tag that is exactly X.Y.Z.
   check_wheels:
     needs: build_wheels
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.check.outputs.release }}
+      testpypi: ${{ steps.check.outputs.testpypi }}
     steps:
       - uses: actions/checkout@v7
 
@@ -394,8 +396,8 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   upload_test_pypi:
-    # Publish test wheels only for pushes to the configured branches and for tagged releases.
-    if: github.event_name == 'push' && (github.ref_type == 'branch' || needs.check_wheels.outputs.release == 'true')
+    # Publish test wheels only for development versions from the configured branches and for tagged releases.
+    if: github.event_name == 'push' && needs.check_wheels.outputs.testpypi == 'true'
     needs: check_wheels
     runs-on: ubuntu-latest
     environment: 
