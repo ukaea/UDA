@@ -7,8 +7,12 @@
 
 #include <clientserver/errorLog.h>
 
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -95,6 +99,127 @@ TEST_CASE("get_dimdble casts a linear dimension, including method 4, to double",
         CHECK(s.dim->dim0 == 5.0);
         CHECK(s.dim->diff == 0.25);
     }
+}
+
+namespace {
+
+template <typename T>
+char* heap_copy(const std::vector<T>& v)
+{
+    auto* p = static_cast<char*>(malloc(v.size() * sizeof(T)));
+    std::memcpy(p, v.data(), v.size() * sizeof(T));
+    return p;
+}
+
+// A rank 1 block whose dimension holds a model of the 64-bit type T, as a plugin supplies it, and the values it stands for
+template <typename T>
+struct Wide {
+    DATA_BLOCK db{};
+    std::vector<T> expected;
+
+    Wide(int type, int method, T origin)
+    {
+        auto* d = static_cast<DIMS*>(calloc(1, sizeof(DIMS)));
+        db.rank = 1;
+        db.order = 0;
+        db.dims = d;
+        d->data_type = type;
+        d->compressed = 1;
+        d->method = method;
+        switch (method) {
+            case 1:
+                d->dim_n = 5;
+                d->udoms = 2;
+                d->sams = reinterpret_cast<int*>(heap_copy<int>({3, 2}));
+                d->offs = heap_copy<T>({origin, 7});
+                d->ints = heap_copy<T>({10, 3});
+                expected = {origin, origin + 10, origin + 20, 7, 10};
+                break;
+            case 2:
+                d->dim_n = 4;
+                d->udoms = 4;
+                expected = {origin, 5, origin + 3, 0};
+                d->offs = heap_copy(expected);
+                break;
+            case 3:
+                d->dim_n = 4;
+                d->udoms = 4;
+                d->offs = heap_copy<T>({origin});
+                d->ints = heap_copy<T>({10});
+                expected = {origin, origin + 10, origin + 20, origin + 30};
+                break;
+            default:    // 0 and 4
+                d->dim_n = 4;
+                d->dim0 = static_cast<double>(origin);
+                d->diff = 10.0;
+                expected = {origin, origin + 10, origin + 20, origin + 30};
+                break;
+        }
+    }
+    ~Wide()
+    {
+        free(db.dims->dim);
+        free(db.dims->sams);
+        free(db.dims->offs);
+        free(db.dims->ints);
+        free(db.dims);
+    }
+    Wide(const Wide&) = delete;
+    Wide& operator=(const Wide&) = delete;
+};
+
+template <typename T>
+void require_cast_to_double(int type, const std::vector<T>& origins, const CLIENT_BLOCK& client_block)
+{
+    for (int method : {0, 1, 2, 3, 4}) {
+        for (T origin : origins) {
+            CAPTURE(type, method, origin);
+            // What the client gets without the cast. Models are evaluated in double, so beyond 2^53 only the explicit
+            // values of method 2 are exact.
+            Wide<T> plain(type, method, origin);
+            REQUIRE(expandDim(plain.db.dims) == 0);
+            const T* x = reinterpret_cast<const T*>(plain.db.dims->dim);
+            const std::vector<T> uncast(x, x + plain.db.dims->dim_n);
+            if (method == 2 || std::fabs(static_cast<double>(origin)) < 9007199254740992.0 - 100) {
+                REQUIRE(uncast == plain.expected);
+            }
+
+            Wide<T> s(type, method, origin);
+            REQUIRE(serverProcessing(client_block, &s.db) == 0);
+            DIMS* d = s.db.dims;
+            REQUIRE(d->data_type == UDA_TYPE_DOUBLE);
+            REQUIRE(expandDim(d) == 0);
+            REQUIRE(d->dim_n == static_cast<int>(uncast.size()));
+            const double* values = reinterpret_cast<const double*>(d->dim);
+            for (int i = 0; i < d->dim_n; ++i) {
+                CAPTURE(i);
+                REQUIRE(values[i] == static_cast<double>(uncast[i]));
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("get_dimdble and get_timedble cast 64-bit integer dimensions to double in every method", "[serverProcessing]")
+{
+    CLIENT_BLOCK client_block = {0};
+    SECTION("get_dimdble") { client_block.get_dimdble = 1; }
+    SECTION("get_timedble") { client_block.get_timedble = 1; }
+
+    require_cast_to_double<int64_t>(UDA_TYPE_LONG64, {0, -25, INT64_C(1) << 40, -(INT64_C(1) << 40), INT64_C(1764633600123456789)},
+                                    client_block);
+    require_cast_to_double<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, {0, 25, UINT64_C(1) << 40, UINT64_C(1) << 63}, client_block);
+}
+
+TEST_CASE("get_timedble leaves a 64-bit dimension that is not the time dimension alone", "[serverProcessing]")
+{
+    CLIENT_BLOCK client_block = {0};
+    client_block.get_timedble = 1;
+    Wide<int64_t> s(UDA_TYPE_LONG64, 2, 100);
+    s.db.order = -1;
+    REQUIRE(serverProcessing(client_block, &s.db) == 0);
+    REQUIRE(s.db.dims->data_type == UDA_TYPE_LONG64);
 }
 
 TEST_CASE("prepareDimsForClient rejects data that has a rank but no dimensions", "[serverProcessing]")

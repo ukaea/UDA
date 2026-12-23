@@ -1,5 +1,6 @@
 #include "serverProcessing.h"
 
+#include <cstdint>
 #include <cstdlib>
 
 #include <logging/logging.h>
@@ -208,6 +209,12 @@ int cast_data(DATA_BLOCK* data_block, const CLIENT_BLOCK* client_block)
                         break;
                     case UDA_TYPE_UNSIGNED_LONG:
                         rc = cast_dim<unsigned long>(ddim);
+                        break;
+                    case UDA_TYPE_LONG64:
+                        rc = cast_dim<int64_t>(ddim);
+                        break;
+                    case UDA_TYPE_UNSIGNED_LONG64:
+                        rc = cast_dim<uint64_t>(ddim);
                         break;
                     case UDA_TYPE_FLOAT:
                         rc = cast_dim<float>(ddim);

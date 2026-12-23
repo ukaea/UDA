@@ -15,6 +15,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
   whose `long` is 4 bytes (Windows) refused with error 44 or, before 2.10, expanded to wrong values. Clients see the
   64-bit type code for these dimensions, as they already did for irregular ones. Clients older than 2.10 are sent the
   array. Dimensions whose values fit 32 bits are sent as before.
+- `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a
+  plugin supplies as compression methods 1 to 3. The request succeeded but the type was left as it was. As documented,
+  a dimension the server holds as a plain array is not converted.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
