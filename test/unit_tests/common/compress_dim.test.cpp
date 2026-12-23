@@ -1450,6 +1450,101 @@ TEST_CASE("Method 4 and method 0 match independently computed bit patterns", "[c
     }
 }
 
+// Documented in docs/plugins/arguments-and-data.md: a plugin's model of a 64-bit integer dimension is evaluated in double,
+// so it is exact only while everything in it stays within 2^53. This pins the loss; it does not say it is wanted.
+TEST_CASE("A supplied model of a 64-bit integer dimension is rounded to double beyond 2^53", "[compressDim][int64]")
+{
+    constexpr int64_t LIMIT = INT64_C(1) << 53;
+
+    auto linear = [](int type, int method, double origin, double step, int n) {
+        Dim dim;
+        dim.d.data_type = type;
+        dim.d.compressed = 1;
+        dim.d.method = method;
+        dim.d.dim_n = n;
+        dim.d.dim0 = origin;
+        dim.d.diff = step;
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        return dim.values<int64_t>();
+    };
+    // One domain, whose start is a 64-bit integer in the model itself
+    auto domain = [](int method, int64_t origin, int64_t step, int n) {
+        Dim dim;
+        dim.d.data_type = UDA_TYPE_LONG64;
+        dim.d.compressed = 1;
+        dim.d.method = method;
+        dim.d.dim_n = n;
+        dim.d.udoms = method == 1 ? 1 : n;
+        dim.d.sams = static_cast<int*>(calloc(n, sizeof(int)));
+        dim.d.offs = static_cast<char*>(calloc(n, sizeof(int64_t)));
+        dim.d.ints = static_cast<char*>(calloc(n, sizeof(int64_t)));
+        dim.d.sams[0] = n;
+        for (int i = 0; i < n; ++i) {
+            const int64_t off = method == 2 ? origin + i * step : origin;
+            std::memcpy(dim.d.offs + i * sizeof(int64_t), &off, sizeof(off));
+            std::memcpy(dim.d.ints + i * sizeof(int64_t), &step, sizeof(step));
+        }
+        REQUIRE(uncompressDim(&dim.d) == 0);
+        return dim.values<int64_t>();
+    };
+    using V = std::vector<int64_t>;
+    const V rounded = {LIMIT, LIMIT, LIMIT + 2, LIMIT + 4};     // for LIMIT + 0, 1, 2, 3
+
+    SECTION("exact up to the limit") {
+        const V expected = {LIMIT - 3, LIMIT - 2, LIMIT - 1, LIMIT};
+        for (const int method : {0, 4}) {
+            REQUIRE(linear(UDA_TYPE_LONG64, method, LIMIT - 3, 1, 4) == expected);
+            REQUIRE(linear(UDA_TYPE_UNSIGNED_LONG64, method, LIMIT - 3, 1, 4) == expected);
+            REQUIRE(linear(UDA_TYPE_LONG64, method, -LIMIT, 1, 3) == V{-LIMIT, -LIMIT + 1, -LIMIT + 2});
+        }
+        REQUIRE(domain(1, LIMIT - 3, 1, 4) == expected);
+        REQUIRE(domain(3, LIMIT - 3, 1, 4) == expected);
+    }
+    SECTION("rounded beyond it, without an error") {
+        for (const int method : {0, 4}) {
+            REQUIRE(linear(UDA_TYPE_LONG64, method, LIMIT, 1, 4) == rounded);
+            REQUIRE(linear(UDA_TYPE_UNSIGNED_LONG64, method, LIMIT, 1, 4) == rounded);
+        }
+        REQUIRE(domain(1, LIMIT, 1, 4) == rounded);
+        REQUIRE(domain(3, LIMIT, 1, 4) == rounded);
+        REQUIRE(domain(3, LIMIT + 1, 1, 1) == V{LIMIT});        // the start alone
+        REQUIRE(linear(UDA_TYPE_LONG64, 0, 1.8e18, 1, 129).back() == INT64_C(1800000000000000000));    // spacing 256
+        REQUIRE(linear(UDA_TYPE_LONG64, 0, 1.8e18, 1, 130).back() == INT64_C(1800000000000000256));
+    }
+    SECTION("native long is the same where it is 64 bits") {
+        if constexpr (sizeof(long) == 8) {
+            REQUIRE(linear(UDA_TYPE_LONG, 0, LIMIT, 1, 4) == rounded);
+            REQUIRE(linear(UDA_TYPE_UNSIGNED_LONG, 0, LIMIT, 1, 4) == rounded);
+        }
+    }
+    SECTION("method 0 also rounds the product, method 4 does not") {
+        const double step = 3002399751580331.0;                 // 3 * step is 2^53 + 1
+        REQUIRE(linear(UDA_TYPE_LONG64, 0, -LIMIT, step, 4).back() == 0);
+        REQUIRE(linear(UDA_TYPE_LONG64, 4, -LIMIT, step, 4).back() == 1);
+    }
+    SECTION("explicit values and arrays are exact") {
+        const V exact = {LIMIT, LIMIT + 1, LIMIT + 2, LIMIT + 3};
+        REQUIRE(domain(2, LIMIT, 1, 4) == exact);
+        require_not_compressed<int64_t>(UDA_TYPE_LONG64, exact);
+    }
+    SECTION("switching compression off does not avoid it: the server expands the model the same way") {
+        Dim dim;
+        dim.d.data_type = UDA_TYPE_LONG64;
+        dim.d.compressed = 1;
+        dim.d.dim_n = 4;
+        dim.d.dim0 = static_cast<double>(LIMIT);
+        dim.d.diff = 1;
+        DATA_BLOCK block = {};
+        block.rank = 1;
+        block.dims = &dim.d;
+        block.client_block.compressDim = 0;
+        DimSendScope scope(&block, UDA_PROTOCOL_2_10);
+        REQUIRE(scope.error() == 0);
+        REQUIRE(dim.d.compressed == 0);
+        REQUIRE(dim.values<int64_t>() == rounded);
+    }
+}
+
 TEST_CASE("The compressor reproduces golden vectors as method 4 and the receiver decodes them exactly", "[compressDim][golden]")
 {
     // Build the array the way a producer using fma would, from the golden operands, and require method 4 on the way out.

@@ -17,6 +17,11 @@ When both the client and the server use protocol version 11 or later:
 - **You can switch it off.** With `NO_DIM_COMPRESSION` set, the server always sends dimension data as full arrays.
 - **Models are checked.** Some plugins supply their own compressed dimension model. The server checks it before sending and returns an error rather than bad dimension data. The client also checks a model before rebuilding it, and reports a specific error (codes 44 and 45) instead of a generic protocol error.
 
+The lossless guarantee covers arrays that the server compresses. A model supplied by a plugin for a 64-bit integer dimension
+can lose precision once its values pass 2^53, and `NO_DIM_COMPRESSION` does not avoid that, because the server expands the
+model with the same arithmetic. See
+[Arguments and returning data]({{ '/plugins/arguments-and-data/' | relative_url }}) for plugin authors.
+
 ```py
 # always receive dimension data as full arrays
 client.set_property(pyuda.Properties.NO_DIM_COMPRESSION, True)

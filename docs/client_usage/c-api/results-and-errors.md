@@ -19,7 +19,8 @@ grand_parent: Using the UDA client
    negative handle, those of the client's error stack).
 3. Read the result through the accessors below, using the handle.
 4. `udaFree(handle)` frees the result's memory; `udaFreeAll()` frees everything. Pointers returned by
-   `getIdamData` and the other pointer accessors belong to the client and are invalid after that.
+   `getIdamData` and the other pointer accessors belong to the client and are invalid after that. Some
+   become invalid sooner: see [How long pointers stay valid](#how-long-pointers-stay-valid).
 
 ```c
 int handle = idamGetAPI("nosuch::x()", "");
@@ -65,6 +66,20 @@ udaFree(h);
 The type codes are in `clientserver/udaTypes.h`: `UDA_TYPE_CHAR` 1, `SHORT` 2, `INT` 3, `UNSIGNED_INT` 4,
 `LONG` 5, `FLOAT` 6, `DOUBLE` 7, `UNSIGNED_CHAR` 8, `UNSIGNED_SHORT` 9, `UNSIGNED_LONG` 10, `LONG64` 11,
 `UNSIGNED_LONG64` 12, `COMPLEX` 13, `DCOMPLEX` 14, `STRING` 17, `COMPOUND` 18 and others.
+
+## How long pointers stay valid
+
+- **A later request can invalidate** the pointers returned by `getIdamErrorMsg`, `getIdamDataLabel`, `getIdamDataUnits`,
+  `getIdamDataDesc`, `getIdamDataBlock` and `getIdamProperties`, even if you have not freed the handle. They point into the
+  client's table of results, which moves when it grows. Copy the string or value before the next request, or call the
+  accessor again after it.
+- The arrays returned by `getIdamData` and `getIdamDimData`, and the dimension labels and units, stay where they are until
+  you free the handle. The exception is a client set to reuse its last handle (`reuseLastHandle` or `freeAndReuseLastHandle`),
+  where the next request replaces the result.
+- **None of this is safe across threads.** The accessors take no lock, so a request in one thread can move the table while
+  another thread is reading a result. Do not call an accessor, or use a pointer from the first list, while another
+  thread may be making a request or freeing results. Use your own lock around both, and copy what you need while you
+  hold it.
 
 ## Several requests
 

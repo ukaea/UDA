@@ -83,6 +83,15 @@ Every dimension these helpers create is an index axis (0, 1, 2, ...) of type uns
 rank 0. To return real dimension values, fill `data_block->dims` yourself after the call (`DIMS` in `udaStructs.h`; `source/plugins/viewport/viewport.cpp`
 sets `dims[0].dim` to an explicit array).
 
+**64-bit integer dimensions.** If you supply a dimension as a model (`compressed = 1`) rather than an array, its values are
+calculated in double precision, which holds every integer only up to 2^53 (about 9.0e15). For `UDA_TYPE_LONG64` and
+`UDA_TYPE_UNSIGNED_LONG64`, and `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG` where `long` is 64 bits, a model of integers is
+exact if the start, the step, every value and (for method 0) every `i*step` lie within ±2^53. Beyond that each is rounded to
+the nearest integer a double can hold: a multiple of 2 up to 2^54, of 4 up to 2^55, and so on. Neighbouring values can
+become equal, and no error is reported. Nanoseconds since 1970 (about 1.8e18) are rounded to multiples of 256, for example.
+Method 2, which lists the values, is exact. For large values, set `dim` to an array and leave `compressed` at 0: the server
+compresses an array only when the client will rebuild it exactly.
+
 ## Verified claims (interface version 2)
 
 With OIDC authentication enabled, `plugin_interface->auth_payload` carries the verified token claims. Read them with
