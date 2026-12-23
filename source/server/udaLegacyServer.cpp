@@ -3,6 +3,17 @@
 *
 *---------------------------------------------------------------------------------------------------------------------*/
 
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#ifndef _WIN32
+#  include <netdb.h>
+#  include <sys/socket.h>
+#else
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#endif
+
 #include <clientserver/socketIO.h>
 #include "udaLegacyServer.h"
 
@@ -13,6 +24,7 @@
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/stringUtils.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
 #include <logging/accessLog.h>
@@ -36,12 +48,38 @@ int idamLegacyServer(CLIENT_BLOCK client_block) {
 
 constexpr int server_version = 8;
 
+// One line per connection (legacyServer() serves the whole session). docs/server_installation/configuration.md tells
+// administrators to search for "DEPRECATED CLIENT PROTOCOL": keep that text.
+static void warn_deprecated_protocol(const CLIENT_BLOCK& client_block)
+{
+    const int saved_errno = errno;
+    char address[NI_MAXHOST] = "-";
+    sockaddr_storage peer = {};
+    socklen_t length = sizeof(peer);
+    if (getpeername(0, reinterpret_cast<sockaddr*>(&peer), &length) == 0 && // fd 0 is the client's connection
+        getnameinfo(reinterpret_cast<sockaddr*>(&peer), length, address, sizeof(address), nullptr, 0, NI_NUMERICHOST) != 0) {
+        strcpy(address, "-");
+    }
+    // The user name is whatever the client sent: keep it from starting a new log line
+    char user[STRING_LENGTH];
+    snprintf(user, sizeof(user), "%s", client_block.uid);
+    convertNonPrintable2(user);
+
+    UDA_LOG(UDA_LOG_WARN,
+            "DEPRECATED CLIENT PROTOCOL: client %s (user %s) uses protocol version %d. Support for versions 6 and older is "
+            "deprecated and will be removed in UDA 3.0: rebuild the client with a current UDA release\n",
+            address, user, client_block.version);
+    errno = saved_errno;
+}
+
 // Legacy Server Entry point
 
 int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
                  USERDEFINEDTYPELIST* userdefinedtypelist, SOCKETLIST* socket_list, int protocolVersion,
                  XDR* server_input, XDR* server_output, unsigned int private_flags, int malloc_source)
 {
+
+    warn_deprecated_protocol(client_block);
 
     int rc, err = 0, depth, fatal = 0;
     int protocol_id, next_protocol;
