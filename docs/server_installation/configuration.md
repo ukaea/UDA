@@ -107,6 +107,10 @@ hides warnings: set it to `WARN` while you look for them. A server that requires
 instead, and records them as `CLIENT_PROTOCOL_TOO_OLD` in
 [`refused_requests.log`]({{ '/authentication-logs' | relative_url }}).
 
+### UDA_PROVENANCE_PLUGIN and UDA_PROVENANCE_EXEC_METHOD
+These settings have no effect: the server never calls the provenance function that reads them, so no provenance is
+recorded and there is no warning. Remove them from your configuration.
+
 ## Linux filesystem restrictions with Landlock
 
 UDA supports optional kernel-enforced filesystem restrictions through Landlock.
