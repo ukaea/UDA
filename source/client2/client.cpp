@@ -310,6 +310,13 @@ int uda::client::Client::get_server_error_stack_record_code(int record)
 
 int uda::client::Client::get_requests(RequestBlock& request_block, int* indices)
 {
+    // A cancel while idle left the session aborted: only this thread closes
+    // it and destroys the XDR streams.
+    if (connection_.cancelled()) {
+        closedown(ClosedownType::CLOSE_SOCKETS, &connection_, client_input_, client_output_,
+                  &reopen_logs_, &env_host_, &env_port_);
+    }
+
     initServerBlock(&server_block_, 0);
     initUdaErrorStack();
 
@@ -829,6 +836,11 @@ int uda::client::Client::receive_server_block()
     return 0;
 }
 
+bool uda::client::Client::cancel()
+{
+    return connection_.cancel();
+}
+
 void uda::client::Client::clear()
 {
     data_blocks_.clear();
@@ -852,9 +864,9 @@ void uda::client::Client::set_flag(unsigned int flag, bool private_flag)
 void uda::client::Client::reset_flag(unsigned int flag, bool private_flag)
 {
     if (private_flag) {
-        private_flags_ &= !flag;
+        private_flags_ &= ~flag;
     } else {
-        client_flags_.flags &= !flag;
+        client_flags_.flags &= ~flag;
     }
 }
 
@@ -963,13 +975,13 @@ void uda::client::Client::reset_property(const char* property)
     } else {
         if (STR_IEQUALS(property, "verbose")) udaSetLogLevel(UDA_LOG_NONE);
         if (STR_IEQUALS(property, "debug")) udaSetLogLevel(UDA_LOG_NONE);
-        if (STR_IEQUALS(property, "altData")) client_flags_.flags &= !CLIENTFLAG_ALTDATA;
+        if (STR_IEQUALS(property, "altData")) client_flags_.flags &= ~CLIENTFLAG_ALTDATA;
         if (STR_IEQUALS(property, "altRank")) client_flags_.alt_rank = 0;
-        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags_.flags &= !CLIENTFLAG_REUSELASTHANDLE;
+        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags_.flags &= ~CLIENTFLAG_REUSELASTHANDLE;
         if (STR_IEQUALS(property, "freeAndReuseLastHandle")) {
-            client_flags_.flags &= !CLIENTFLAG_FREEREUSELASTHANDLE;
+            client_flags_.flags &= ~CLIENTFLAG_FREEREUSELASTHANDLE;
         }
-        if (STR_IEQUALS(property, "fileCache")) client_flags_.flags &= !CLIENTFLAG_FILECACHE;
+        if (STR_IEQUALS(property, "fileCache")) client_flags_.flags &= ~CLIENTFLAG_FILECACHE;
     }
 }
 

@@ -13,13 +13,45 @@ from six import with_metaclass
 import logging
 import math
 from progress.bar import Bar
+from collections import deque, namedtuple
 from collections.abc import Iterable
+import json
+import os
+import queue
+import socket
+import subprocess
 import sys
+import threading
+import time
 try:
     from enum import Enum
 except ImportError:
     Enum = object
 from warnings import warn
+
+
+# The outcome of one request of get_batch(errors="collect"): exactly one of data and error is not None.
+# The request's metadata, if the get_meta property is set, is data.meta.
+BatchItem = namedtuple("BatchItem", "data error")
+
+# Client.test_connection: the longest to wait for the helper interpreter to start and import pyuda
+_TEST_CONNECTION_START_TIMEOUT = 60
+
+# The program run by Client.test_connection in a fresh interpreter (argv: sys.path as JSON, host, port). It runs with -I
+# (no current directory or user site on the path, no PYTHON* variables), so the path is set from the caller's before
+# anything is imported.
+_TEST_CONNECTION_SCRIPT = (
+    "import json, sys\n"
+    "sys.path[:] = json.loads(sys.argv[1])\n"
+    "import cpyuda, pyuda\n"
+    "pyuda.Client.server = sys.argv[2]\n"
+    "pyuda.Client.port = int(sys.argv[3])\n"
+    "print('ready', flush=True)\n"
+    "try:\n"
+    "    print('answer', bool(cpyuda.get_data('help::help()', '').is_string()), flush=True)\n"
+    "except BaseException:\n"
+    "    print('answer', False, flush=True)\n"
+)
 
 
 class ClientMeta(type):
@@ -38,22 +70,25 @@ class ClientMeta(type):
         cpyuda.set_server_port(value)
 
     @property
+    def interruptible(cls):
+        """
+        When Ctrl-C aborts a blocked request: False (default) never, "main" when Ctrl-C would
+        raise KeyboardInterrupt in the requesting thread, True on any thread.
+        See cpyuda.set_interrupt_cancel; PYUDA_INTERRUPT_CANCEL sets the initial mode.
+        """
+        return cpyuda.get_interrupt_cancel()
+
+    @interruptible.setter
+    def interruptible(cls, value):
+        cpyuda.set_interrupt_cancel(value)
+
+    @property
     def server(cls):
         return cpyuda.get_server_host_name()
 
     @server.setter
     def server(cls, value):
         cpyuda.set_server_host_name(value)
-
-
-def _target(server, port, queue):
-    Client.port = port
-    Client.server = server
-    try:
-        result = cpyuda.get_data("help::help()", "")
-        queue.put(result.is_string())
-    except cpyuda.ServerException as ex:
-        print("cpyuda.ServerException: %s" % ex)
 
 
 class Client(with_metaclass(ClientMeta, object)):
@@ -149,7 +184,7 @@ class Client(with_metaclass(ClientMeta, object)):
         result = cpyuda.get_data("bytes::read(path=%s)" % source_file, "")
 
         if sys.version_info[0] <= 2:
-            result_str = result.data().tostring()
+            result_str = result.data().tobytes()
         else:
             result_str = result.data().tobytes().decode('utf-8')
         return result_str
@@ -182,7 +217,28 @@ class Client(with_metaclass(ClientMeta, object)):
 
         return signal
 
-    def get_batch(self, signals, sources, time_first=False, time_last=False, **kwargs):
+    def get_batch(self, signals, sources, time_first=False, time_last=False, cancellable=False, errors=None,
+                  **kwargs):
+        """
+        Get several signals in a single request to the server.
+
+        :param errors: what to do when a request fails; applies to this call only
+            None (default): the original all-or-nothing batch, unchanged: the same reply layout, results and exceptions
+            as before, with any server. With get_meta, every result has the metadata of the last request.
+            "raise": all or nothing, as None, but a failed request raises a BatchServerError or BatchClientError, a
+            ServerException or ClientException (as get() would raise for it) that also says which request failed: its
+            index, signal and source; and with get_meta each result has its own request's metadata. Without get_meta
+            it works with older servers, as None does; with get_meta and more than one request it needs protocol
+            version 11 on client and server, and otherwise raises ServerException with code UDA_BATCH_UNSUPPORTED
+            (18006).
+            "collect": returns a BatchItem(data, error) for every request, in order; a failed request has the
+            exception it would have raised, not raised, in error. Needs protocol version 11 or later on client and
+            server, and otherwise raises ServerException with code UDA_BATCH_UNSUPPORTED (18006).
+        :param cancellable: see get(); cancel() aborts the whole batch, whichever the policy
+        :raises CancelledException: if the batch was aborted with Client.cancel()
+        """
+        if errors not in (None, "raise", "collect"):
+            raise ValueError("errors must be None, 'raise' or 'collect'")
         if not isinstance(signals, Iterable) or isinstance(signals, str):
             raise ValueError("first argument must be a non-string iterable collection")
         if isinstance(sources, str):
@@ -194,23 +250,33 @@ class Client(with_metaclass(ClientMeta, object)):
                 sources = [str(sources)] * len(signals)
         if len(signals) != len(sources):
             raise ValueError("arguments must have the same number of elements")
-        results = cpyuda.get_data_batch(signals, sources)
-        signals = []
+        results = cpyuda.get_data_batch(signals, sources, collect=None if errors is None else errors == "collect",
+                                         cancellable=cancellable)
+        if errors != "collect":
+            return [self._unpack(result, time_first, time_last) for result in results]
+        batch = []
         for result in results:
-            signals.append(self._unpack(result, time_first, time_last))
-        return signals
+            if isinstance(result, cpyuda.BatchError):
+                batch.append(BatchItem(None, result))
+            else:
+                data = self._unpack(result, time_first, time_last)
+                batch.append(BatchItem(data, None))
+        return batch
 
-    def get(self, signal, source="", time_first=False, time_last=False, **kwargs):
+    def get(self, signal, source="", time_first=False, time_last=False, cancellable=False, **kwargs):
         """
         UDA get data method.
 
         :param signal: the name of the signal to get
         :param source: the source of the signal
+        :param cancellable: allow another thread to abort this request with Client.cancel();
+            while it runs, other threads must not use pyuda except to call Client.cancel()
         :param kwargs: additional optional keywords for geometry data
         :return: a subclass of pyuda.Data
+        :raises CancelledException: if the request was aborted with Client.cancel()
         """
         # Standard signal
-        result = cpyuda.get_data(str(signal), str(source))
+        result = cpyuda.get_data(str(signal), str(source), cancellable=cancellable)
         return self._unpack(result, time_first, time_last)
 
     def __getattr__(self, item):
@@ -228,6 +294,22 @@ class Client(with_metaclass(ClientMeta, object)):
         cpyuda.set_property(prop, value)
 
     @classmethod
+    def cancel(cls):
+        """
+        Abort the server session that a cancellable get() in another thread is using.
+
+        That get() raises CancelledException and the next request reconnects. The
+        whole session is aborted, including every request of a batch. The server
+        is stopped promptly when it runs per connection (xinetd or systemd), but
+        not through SSH tunnels or proxies that drop TCP urgent data.
+
+        A request whose reply had already been read when the cancel arrived returns its data.
+
+        :return: True if an abort was initiated, False if there was nothing to abort
+        """
+        return cpyuda.cancel() == 1
+
+    @classmethod
     def close_connection(cls):
         cpyuda.close_connection()
 
@@ -237,19 +319,102 @@ class Client(with_metaclass(ClientMeta, object)):
 
     @classmethod
     def test_connection(cls, timeout=1):
-        import multiprocessing
-        queue = multiprocessing.Queue()
-        p = multiprocessing.Process(target=_target, args=(cls.server, cls.port, queue))
-        p.start()
-        p.join(timeout)
-        if p.is_alive():
-            p.terminate()
-            p.join()
-            raise TimeoutError("Connection test timed out after %1.2f seconds"
-                               % timeout)
-        if queue.empty():
+        """Check that the configured server answers a UDA request (``help::help()``) within ``timeout`` seconds.
+
+        The request is made by a fresh Python interpreter, so this neither uses nor changes the native client of the
+        calling process and is safe before or after forking. The time it takes to start that interpreter and import
+        pyuda is not counted against ``timeout`` (starting is limited separately to 60 seconds); ``timeout`` covers
+        connecting to the server and its reply, which includes TLS and authentication if the server needs them.
+        Returns True if the server answered and False if the request failed (protocol or authentication failure, a
+        server without the HELP plugin). Raises TimeoutError if there was no reply in time. The native client keeps
+        retrying a refused connection for several seconds, so a server that is down normally shows as a TimeoutError
+        here: use test_tcp_connection() for a quick reachability check.
+
+        Needs a Python interpreter to run: in a frozen application (PyInstaller and the like) or an embedded host
+        where sys.executable is not Python it returns False with a warning (embedded hosts such as uWSGI or
+        mod_wsgi are not supported). The helper runs isolated (-I), so user-site .pth hooks such as those of
+        ``pip install --user -e`` are not processed; the caller's sys.path is passed to it instead.
+        """
+        if getattr(sys, "frozen", False):
+            warn("Client.test_connection is not supported in a frozen application (sys.executable is the application)")
             return False
-        return queue.get()
+        if not sys.executable:
+            warn("Client.test_connection needs a Python interpreter to run (sys.executable is empty)")
+            return False
+        # The helper's sys.path is the caller's, so a pyuda made importable at run time (sys.path.insert) is found; an
+        # empty entry means the caller's current directory. It is not reordered: a directory moved ahead of the
+        # standard library could let a file there shadow a stdlib module in the helper but not here.
+        path = [entry or os.getcwd() for entry in sys.path]
+        # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
+        # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
+        # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
+        try:
+            proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
+                                     str(cls.server), str(cls.port)],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, env=dict(os.environ))
+        except OSError as ex:
+            warn("Client.test_connection could not start %r: %s" % (sys.executable, ex))
+            return False
+        tail = deque(maxlen=20)
+        lines = queue.Queue()
+
+        def pump():
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith(("ready", "answer")):
+                    lines.put(line)
+                else:
+                    tail.append(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+
+        def wait_for(expected, limit):
+            deadline = time.monotonic() + limit
+            while True:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if line is None:
+                    return None
+                if line.startswith(expected):
+                    return line
+
+        try:
+            try:
+                if wait_for("ready", _TEST_CONNECTION_START_TIMEOUT) is None:
+                    # the interpreter could not start or import pyuda
+                    warn("Client.test_connection: the helper interpreter exited before connecting: %s"
+                         % " | ".join(tail))
+                    return False
+            except queue.Empty:
+                raise TimeoutError("Connection test could not start a Python interpreter in %d seconds"
+                                   % _TEST_CONNECTION_START_TIMEOUT) from None
+            try:
+                answer = wait_for("answer", timeout)
+            except queue.Empty:
+                raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+            return answer == "answer True"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+
+    @classmethod
+    def test_tcp_connection(cls, timeout=1):
+        """Check that the configured server accepts TCP connections within ``timeout`` seconds.
+
+        This only tests that the server is reachable: it does not exercise the UDA protocol, TLS or
+        authentication, and it does not use the native client. Returns False if the connection fails and raises
+        TimeoutError if it times out. See also test_connection().
+        """
+        try:
+            with socket.create_connection((cls.server, cls.port), timeout=timeout):
+                return True
+        except socket.timeout:
+            raise TimeoutError("Connection test timed out after %1.2f seconds" % timeout) from None
+        except OSError:
+            return False
 
     @classmethod
     def query_server_version(cls):

@@ -8,6 +8,11 @@
 #include <structures/genStructs.h>
 #include <clientserver/export.h>
 
+#if defined(__cplusplus) && !defined(FATCLIENT)
+int idamClientBatch(REQUEST_BLOCK* request_block, int* handles, bool collect, int* failed_index);
+int udaGetNewDataHandleWithoutReuse();
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -29,6 +34,7 @@ extern "C" {
 #define SERVER_SIDE_ERROR               (-14001)
 #define DATA_BLOCK_RECEIPT_ERROR        (-15000)
 #define ERROR_CONDITION_UNKNOWN         (-16000)
+#define UDA_REQUEST_CANCELLED           (-19000)    // The session was aborted by udaCancelAPI()
 
 #define NO_EXP_NUMBER_SPECIFIED         (-18005)
 
@@ -55,7 +61,10 @@ typedef struct ClientFlags {
 
     int user_timeout;
     int alt_rank;
+
+    int no_dim_compression;  // (Server Side) Send dimension arrays uncompressed: CLIENT_BLOCK::compressDim = 0
 } CLIENT_FLAGS;
+
 
 LIBRARY_API int idamClient(REQUEST_BLOCK* request_block, int* indices);
 

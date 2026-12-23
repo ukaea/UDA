@@ -89,17 +89,7 @@ int allocData(DATA_BLOCK* data_block)
         return UNKNOWN_DATA_TYPE;
     }
 
-    UDA_LOG(UDA_LOG_DEBUG, "allocData :\n");
-    UDA_LOG(UDA_LOG_DEBUG, "rank      : %d\n", data_block->rank);
-    UDA_LOG(UDA_LOG_DEBUG, "count     : %d\n", data_block->data_n);
-    UDA_LOG(UDA_LOG_DEBUG, "data_type : %d\n", data_block->data_type);
-    UDA_LOG(UDA_LOG_DEBUG, "error_type: %d\n", data_block->error_type);
-    UDA_LOG(UDA_LOG_DEBUG, "data  != nullptr: %d\n", db != nullptr);
-    UDA_LOG(UDA_LOG_DEBUG, "errhi != nullptr: %d\n", ebh != nullptr);
-    UDA_LOG(UDA_LOG_DEBUG, "errlo != nullptr: %d\n", ebl != nullptr);
-
     if (db == nullptr && data_block->data_type != UDA_TYPE_COMPOUND) {
-        UDA_LOG(UDA_LOG_DEBUG, "allocData: Unable to Allocate Heap Memory for Data \n");
         return ERROR_ALLOCATING_HEAP;
     }
 
@@ -189,6 +179,18 @@ int allocDim(DATA_BLOCK* data_block)
                     data_block->dims[i].ints = (char*)malloc(data_size);
                     break;
             }
+
+            // The domain counts came off the wire: an allocation that fails must not be decoded into.
+            const DIMS& dim = data_block->dims[i];
+            // (malloc(0) may legitimately return null, so a model with no domains needs nothing.)
+            const bool domains = dim.method == 3 || dim.udoms > 0;
+            const bool need_sams = domains && dim.method == 1;
+            const bool need_offs = domains && dim.method >= 1 && dim.method <= 3;
+            const bool need_ints = domains && (dim.method == 1 || dim.method == 3);
+            if ((need_sams && dim.sams == nullptr) || (need_offs && dim.offs == nullptr) ||
+                (need_ints && dim.ints == nullptr)) {
+                return ERROR_ALLOCATING_HEAP;
+            }
         }
     }
 
@@ -217,14 +219,7 @@ int allocPutData(PUTDATA_BLOCK* putData)
         return UNKNOWN_DATA_TYPE;
     }
 
-    UDA_LOG(UDA_LOG_DEBUG, "allocPutData :\n");
-    UDA_LOG(UDA_LOG_DEBUG, "rank      : %d\n", putData->rank);
-    UDA_LOG(UDA_LOG_DEBUG, "count     : %d\n", putData->count);
-    UDA_LOG(UDA_LOG_DEBUG, "data_type : %d\n", putData->data_type);
-    UDA_LOG(UDA_LOG_DEBUG, "data  != nullptr: %d\n", db != nullptr);
-
     if (db == nullptr && putData->data_type != UDA_TYPE_COMPOUND) {
-        UDA_LOG(UDA_LOG_DEBUG, "allocPutData: Unable to Allocate Heap Memory for Data \n");
         return ERROR_ALLOCATING_HEAP;
     }
 

@@ -1,4 +1,9 @@
+#include <server/pluginInterface.h>
 #include "get_data.hpp"
+
+#include <cstring>
+#include <string>
+
 #include "clientserver/stringUtils.h"
 #include "clientserver/errorLog.h"
 #include "logging/logging.h"
@@ -1026,7 +1031,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
     // Test for known File formats and Server protocols
 
     {
-        IDAM_PLUGIN_INTERFACE plugin_interface;
+        IDAM_PLUGIN_INTERFACE plugin_interface = {};
 
         UDA_LOG(UDA_LOG_DEBUG, "creating the plugin interface structure\n");
 
@@ -1035,7 +1040,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         initDataBlock(data_block);
 
         auto plugin_list = plugins_.as_plugin_list();
-        plugin_interface.interfaceVersion = 1;
+        udaInitHostPluginInterface(&plugin_interface);
         plugin_interface.pluginVersion = 0;
         plugin_interface.sqlConnectionType = 0;
         plugin_interface.data_block = data_block;
@@ -1051,7 +1056,6 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         plugin_interface.pluginList = &plugin_list;
         plugin_interface.userdefinedtypelist = user_defined_type_list_;
         plugin_interface.logmalloclist = log_malloc_list_;
-        plugin_interface.error_stack.nerrors = 0;
 
         int plugin_request = REQUEST_READ_UNKNOWN;
 
@@ -1098,12 +1102,7 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
 #endif
 
                 // Call the plugin
-                int err = maybe_plugin.get().idamPlugin(&plugin_interface);
-                for (unsigned int i = 0; i < plugin_interface.error_stack.nerrors; ++i) {
-                    auto error = &plugin_interface.error_stack.idamerror[i];
-                    addIdamError(error->type, error->location, error->code, error->msg);
-                }
-                freeIdamErrorStack(&plugin_interface.error_stack);
+                int err = udaInvokePlugin(&plugin_interface, &maybe_plugin.get());
 
 #ifndef FATCLIENT
                 // Reset Redirected Output
@@ -1160,12 +1159,13 @@ int uda::Server::read_data(RequestData* request, DATA_BLOCK* data_block)
         // Don't append the file name to the path - if it's already present!
 
         if (strstr(metadata_block_.data_source.path, metadata_block_.data_source.filename) == nullptr) {
-            if (strlen(metadata_block_.data_source.path) + strlen(metadata_block_.data_source.filename) + 1 < MAXPATH) {
-                strcat(metadata_block_.data_source.path, "/");
-                strcat(metadata_block_.data_source.path, metadata_block_.data_source.filename);
-            } else {
+            // Build the joined path in a separate string rather than strcat-ing two members of the same
+            // struct: GCC 15 at -O3 reports a false -Werror=restrict overlap for that pattern.
+            std::string full_path = std::string(metadata_block_.data_source.path) + "/" + metadata_block_.data_source.filename;
+            if (full_path.size() + 1 > sizeof(metadata_block_.data_source.path)) {
                 UDA_THROW_ERROR(999, "Path + Filename too long");
             }
+            std::memcpy(metadata_block_.data_source.path, full_path.c_str(), full_path.size() + 1);
         }
 
         if (maybe_plugin) {

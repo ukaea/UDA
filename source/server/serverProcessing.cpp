@@ -3,6 +3,9 @@
 #include <cstdlib>
 
 #include <logging/logging.h>
+#include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/udaTypes.h>
 
 template <typename T>
@@ -12,7 +15,7 @@ bool reduce_dim(DIMS* ddim)
     switch (ddim->method) {
         case 1:
             for (unsigned int i = 0; i < ddim->udoms; i++) {
-                for (int j = 0; j < *((long*)ddim->sams + i); j++) {
+                for (int j = 0; j < ddim->sams[i]; j++) {
                     sf = sf + *((T*)ddim->offs + i) + (T)j * *((T*)ddim->ints + i);
                     if (sf != (T)0.0) {
                         return false;
@@ -52,8 +55,10 @@ int reduce_data(DATA_BLOCK* data_block)
     auto ddim = data_block->dims;
     if (ddim->compressed) {
         bool reduce = true;
-        if (ddim->method == 0) {
-            if (ddim->dim0 != (double)0.0 || ddim->diff == (double)0.0) {
+        if (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA) {
+            // All values zero: the origin is zero and the step is zero or never used (a 1-element axis). A zero-start
+            // axis with a step, such as 0...9, is not all zero.
+            if (ddim->dim0 != (double)0.0 || (ddim->diff != (double)0.0 && ddim->dim_n > 1)) {
                 reduce = false;
             }
         } else {
@@ -176,7 +181,7 @@ int cast_data(DATA_BLOCK* data_block, const CLIENT_BLOCK* client_block)
         UDA_LOG(UDA_LOG_DEBUG, "Processing Dimension %d\n", k);
         DIMS* ddim = &data_block->dims[k];
         if (ddim->compressed) {
-            if (ddim->method == 0) {
+            if (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA) {
                 ddim->data_type = UDA_TYPE_DOUBLE;
             } else {
                 switch (ddim->data_type) {
@@ -238,4 +243,17 @@ int serverProcessing(CLIENT_BLOCK client_block, DATA_BLOCK* data_block)
     }
 
     return rc;
+}
+
+int checkDimsBeforeProcessing(DATA_BLOCK* data_block)
+{
+    const bool dims_missing = data_block != nullptr && data_block->rank > 0 && data_block->dims == nullptr &&
+                              data_block->data_n > 0;
+    const int err = prepareDimsForClient(data_block);
+    if (err != 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
+                     dims_missing ? "The data source returned data without its dimensions"
+                                  : "Invalid compressed dimension model supplied by the data source");
+    }
+    return err;
 }

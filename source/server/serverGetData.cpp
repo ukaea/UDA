@@ -1,4 +1,5 @@
 #include "serverGetData.h"
+#include "pluginInterface.h"
 
 #include <cerrno>
 #if defined(__GNUC__)
@@ -15,10 +16,17 @@
 #include <structures/struct.h>
 
 #include "applyXML.h"
+#include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
 #include "getServerEnvironment.h"
 #include "makeServerRequestBlock.h"
 #include "serverPlugin.h"
 #include "serverSubsetData.h"
+#include "serverParseServerSide.h"
+
+#ifndef FATCLIENT
+#  include "pluginStreamRedirect.hpp"
+#endif
 
 static int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
 static int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
@@ -27,13 +35,13 @@ static int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_blo
 static int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block, DATA_BLOCK* data_block,
                      DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                      const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
-                     USERDEFINEDTYPELIST* userdefinedtypelist);
+                     USERDEFINEDTYPELIST* userdefinedtypelist, const AUTH_PAYLOAD* auth_payload);
 
 int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block,
                DATA_BLOCK* data_block, DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                ACTIONS* actions_desc, ACTIONS* actions_sig, const PLUGINLIST* pluginlist,
                LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist, SOCKETLIST* socket_list,
-               int protocolVersion)
+               int protocolVersion, const AUTH_PAYLOAD* auth_payload)
 {
     int isDerived = 0, compId = -1, serverside = 0;
 
@@ -111,7 +119,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     // Read the Data (Returns rc < 0 if the signal is a derived type or is defined in an XML document)
 
     int rc = read_data(request_data, client_block, data_block, data_source, signal_rec, signal_desc,
-                       pluginlist, logmalloclist, userdefinedtypelist);
+                       pluginlist, logmalloclist, userdefinedtypelist, auth_payload);
 
     UDA_LOG(UDA_LOG_DEBUG, "After read_data rc = %d\n", rc);
     UDA_LOG(UDA_LOG_DEBUG, "Is the Signal a Composite? %d\n", signal_desc->type == 'C');
@@ -287,7 +295,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
                     rc = udaGetData(depth, &request_block2, client_block, data_block, data_source, signal_rec, signal_desc,
                                     actions_desc, actions_sig, pluginlist, logmalloclist, userdefinedtypelist, socket_list,
-                                    protocolVersion);
+                                    protocolVersion, auth_payload);
 
                     freeActions(actions_desc);        // Added 06Nov2008
                     freeActions(actions_sig);
@@ -384,7 +392,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
             rc = udaGetData(depth, &request_block2, client_block, &data_block2, &data_source2,
                             &signal_rec2, &signal_desc2, &actions_comp_desc2, &actions_comp_sig2, pluginlist,
-                            logmalloclist, userdefinedtypelist, socket_list, protocolVersion);
+                            logmalloclist, userdefinedtypelist, socket_list, protocolVersion, auth_payload);
 
             freeActions(&actions_comp_desc2);
             freeActions(&actions_comp_sig2);
@@ -430,7 +438,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
             rc = udaGetData(depth, &request_block2, client_block, &data_block2, &data_source2,
                             &signal_rec2, &signal_desc2, &actions_comp_desc2, &actions_comp_sig2, pluginlist,
-                            logmalloclist, userdefinedtypelist, socket_list, protocolVersion);
+                            logmalloclist, userdefinedtypelist, socket_list, protocolVersion, auth_payload);
 
             freeActions(&actions_comp_desc2);
             freeActions(&actions_comp_sig2);
@@ -531,7 +539,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
                     rc = udaGetData(depth, &request_block2, client_block, &data_block2, &data_source2,
                                     &signal_rec2, &signal_desc2, &actions_comp_desc2, &actions_comp_sig2,
-                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion);
+                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion, auth_payload);
 
                     freeActions(&actions_comp_desc2);
                     freeActions(&actions_comp_sig2);
@@ -579,7 +587,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
                     rc = udaGetData(depth, &request_block2, client_block, &data_block2, &data_source2,
                                     &signal_rec2, &signal_desc2, &actions_comp_desc2, &actions_comp_sig2,
-                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion);
+                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion, auth_payload);
 
                     freeActions(&actions_comp_desc2);
                     freeActions(&actions_comp_sig2);
@@ -627,7 +635,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
                     rc = udaGetData(depth, &request_block2, client_block, &data_block2, &data_source2,
                                     &signal_rec2, &signal_desc2, &actions_comp_desc2, &actions_comp_sig2,
-                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion);
+                                    pluginlist, logmalloclist, userdefinedtypelist, socket_list, protocolVersion, auth_payload);
 
                     freeActions(&actions_comp_desc2);
                     freeActions(&actions_comp_sig2);
@@ -908,7 +916,7 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
 int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
               DATA_BLOCK* data_block, DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
               const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
-              USERDEFINEDTYPELIST* userdefinedtypelist)
+              USERDEFINEDTYPELIST* userdefinedtypelist, const AUTH_PAYLOAD* auth_payload)
 {
     // If err = 0 then standard signal data read
     // If err > 0 then an error occured
@@ -1064,7 +1072,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
     // Test for known File formats and Server protocols
 
     {
-        IDAM_PLUGIN_INTERFACE idam_plugin_interface;
+        IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
 
         UDA_LOG(UDA_LOG_DEBUG, "creating the plugin interface structure\n");
 
@@ -1072,7 +1080,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         initDataBlock(data_block);
 
-        idam_plugin_interface.interfaceVersion = 1;
+        udaInitHostPluginInterface(&idam_plugin_interface);
         idam_plugin_interface.pluginVersion = 0;
         idam_plugin_interface.sqlConnectionType = 0;
         idam_plugin_interface.data_block = data_block;
@@ -1088,7 +1096,7 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
         idam_plugin_interface.pluginList = pluginlist;
         idam_plugin_interface.userdefinedtypelist = userdefinedtypelist;
         idam_plugin_interface.logmalloclist = logmalloclist;
-        idam_plugin_interface.error_stack.nerrors = 0;
+        idam_plugin_interface.auth_payload = auth_payload;
 
         int plugin_id;
 
@@ -1115,34 +1123,43 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
                 UDA_THROW_ERROR(999, "Access to this data class is not available.");
             }
 #endif
-            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL &&
-                pluginlist->plugin[id].status == UDA_PLUGIN_OPERATIONAL &&
-                pluginlist->plugin[id].pluginHandle != nullptr &&
-                pluginlist->plugin[id].idamPlugin != nullptr) {
-
-                UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
+            if (pluginlist->plugin[id].external == UDA_PLUGIN_EXTERNAL) {
 
 #ifndef FATCLIENT
                 // Redirect Output to temporary file if no file handles passed
-                bool reset = false;
-                int rc;
-                if ((rc = udaServerRedirectStdStreams(reset)) != 0) {
+                uda::PluginOutputCapture capture;
+                if (const int rc = capture.status(); rc != 0) {
                     UDA_THROW_ERROR(rc, "Error Redirecting Plugin Message Output");
                 }
 #endif
 
-                // Call the plugin
-                int err = pluginlist->plugin[id].idamPlugin(&idam_plugin_interface);
-                for (unsigned int i = 0; i < idam_plugin_interface.error_stack.nerrors; ++i) {
-                    auto error = &idam_plugin_interface.error_stack.idamerror[i];
-                    addIdamError(error->type, error->location, error->code, error->msg);
+                // With lazy loading (UDA_PLUGIN_LAZY_LOAD) this is the plugin's first use: load it, inside the capture so
+                // that its libraries' constructors do not write to the protocol stream
+                {
+                    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+                    if (udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(pluginlist)->plugin[id], &diag, __func__) != 0) {
+                        return 999;
+                    }
                 }
-                freeIdamErrorStack(&idam_plugin_interface.error_stack);
+
+                // A registered plugin whose library or entry point failed to load (e.g. blocked by Landlock) must be
+                // reported: falling through would send the client an empty data block as a success.
+                if (pluginlist->plugin[id].status != UDA_PLUGIN_OPERATIONAL ||
+                    pluginlist->plugin[id].idamPlugin == nullptr) {
+                    UDA_LOG(UDA_LOG_ERROR, "Plugin %s requested but not loaded (library %s, symbol %s)\n",
+                            pluginlist->plugin[id].format, pluginlist->plugin[id].library,
+                            pluginlist->plugin[id].symbol);
+                    UDA_THROW_ERROR(999, pluginLoadFailure(&pluginlist->plugin[id]).c_str());
+                }
+
+                UDA_LOG(UDA_LOG_DEBUG, "[%d] %s Plugin Selected\n", plugin_id, data_source->format);
+
+                // Call the plugin
+                int err = udaInvokePlugin(&idam_plugin_interface, &pluginlist->plugin[id]);
 
 #ifndef FATCLIENT
                 // Reset Redirected Output
-                reset = true;
-                if ((rc = udaServerRedirectStdStreams(reset)) != 0) {
+                if (const int rc = capture.restore(); rc != 0) {
                     UDA_THROW_ERROR(rc, "Error Resetting Redirected Plugin Message Output");
                 }
 #endif

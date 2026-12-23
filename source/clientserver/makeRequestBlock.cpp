@@ -1,6 +1,11 @@
 #include "makeRequestBlock.h"
 
 #include <cerrno>
+#include <climits>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 #include <boost/algorithm/string.hpp>
 
@@ -17,9 +22,11 @@
 #include <fmt/format.h>
 
 #include "errorLog.h"
+#include "udaDiagnostics.h"
 #include "stringUtils.h"
 #include "udaErrors.h"
 #include "udaStructs.h"
+#include "unique_resource.hpp"
 
 #if !defined(__GNUC__) && defined(_WIN32)
 #  include <direct.h>
@@ -32,16 +39,16 @@
 #define MAXMAPDEPTH     10  // Maximum number of chained signal name mappings (Recursive depth)
 #define MAXREQDEPTH     4   // Maximum number of Device Name to Server Protocol and Host substitution
 
-static void extract_function_name(const char* str, REQUEST_DATA* request);
+static int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request);
 
-static int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
+static int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
                                    const ENVIRONMENT* environment);
 
-static int extract_archive(REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* environment);
+static int extract_archive(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* environment);
 
-static int generic_request_test(const char* source, REQUEST_DATA* request);
+static int generic_request_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request);
 
-static int extract_subset(REQUEST_DATA* request);
+static int extract_subset(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request);
 
 static int find_plugin_id_by_format(const char* format, const PLUGINLIST* plugin_list)
 {
@@ -53,7 +60,7 @@ static int find_plugin_id_by_format(const char* format, const PLUGINLIST* plugin
     return -1;
 }
 
-int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment)
+int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment)
 {
     int ldelim;
     int err = 0;
@@ -61,7 +68,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
     char work2[MAXMETA];
     unsigned short strip = 1;        // Remove enclosing quotes from name value pairs
 
-    UDA_LOG(UDA_LOG_DEBUG, "Source Argument\n");
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Source Argument\n");
 
     //------------------------------------------------------------------------------
     // Always use the client's delimiting string if provided, otherwise use the default delimiter
@@ -92,7 +99,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                      STR_IEQUALS(request->source, work2));            // default device name + delimiting string
 
     if ((request->signal[0] == '\0' || STR_IEQUALS(request->signal, work)) && noSource) {
-        UDA_THROW_ERROR(999, "Neither Data Object nor Source specified!");
+        UDA_DIAG_THROW_ERROR(diag, 999, "Neither Data Object nor Source specified!");
     }
 
     //------------------------------------------------------------------------------
@@ -205,13 +212,13 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
         if (test == nullptr ||
             STR_IEQUALS(work2, environment->api_device)) {    // No delimiter present or default device?
 
-            UDA_LOG(UDA_LOG_DEBUG, "No device name or format or protocol or library is present\n");
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No device name or format or protocol or library is present\n");
 
             strcpy(request->device_name, environment->api_device);            // Default Device Name
 
             // Regular request: pulse or pulse/pass ==> Generic request
 
-            if (generic_request_test(work, request)) break;
+            if (generic_request_test(diag, work, request)) break;
 
             // Not a Server Side Function?         Note: /a/b/fun(aaa) is a (bad!)file path and fun(a/b/c) is a function
 
@@ -225,16 +232,16 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 
                 if ((p0 != nullptr || p1 != nullptr) && (p != nullptr || p2 != nullptr)) {
                     err = 999;
-                    addIdamError(UDA_CODE_ERROR_TYPE, "makeServerRequestBlock", err,
+                    udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, "makeServerRequestBlock", err,
                                  "Source syntax: path with parenthesis () is incorrect!");
                     return err;
                 }
 
                 // Request must be a private file format. It cannot be a local/remote server protocol.
 
-                UDA_LOG(UDA_LOG_DEBUG, "No File Format has been specified. Selecting ....\n");
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No File Format has been specified. Selecting ....\n");
 
-                int rc = source_file_format_test(request->source, request, pluginList, environment);
+                int rc = source_file_format_test(diag, request->source, request, pluginList, environment);
 
 #ifdef JETSERVER
                 if (rc < 0) {
@@ -252,14 +259,16 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 #endif
 
                 if (rc <= 0) {
-                    UDA_LOG(UDA_LOG_DEBUG, "File Format NOT identified from name extension!\n");
-                    UDA_THROW_ERROR(999, "No File Format identified: Please specify.");
+                    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format NOT identified from name extension!\n");
+                    UDA_DIAG_THROW_ERROR(diag, 999, "No File Format identified: Please specify.");
                 }
 
                 // Resolve any Serverside environment variables
-                expand_environment_variables(request->path);
+                if (int rc_expand = udaExpandEnvironmentVariablesBounded(diag, request->path, sizeof(request->path))) {
+                    return rc_expand;
+                }
 
-                UDA_LOG(UDA_LOG_DEBUG, "File Format identified from name extension!\n");
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format identified from name extension!\n");
                 break;
 
             } else {
@@ -274,20 +283,22 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                     TrimString(work2);
 
                     request->request = REQUEST_READ_SERVERSIDE;
-                    extract_function_name(work, request);
+                    if (int rc_name = extract_function_name(diag, work, request)) {
+                        return rc_name;
+                    }
 
-                    UDA_LOG(UDA_LOG_DEBUG, "**** Server Side Function ??? ****\n");
+                    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "**** Server Side Function ??? ****\n");
 
                     // Extract Name Value pairs
 
-                    if (name_value_pairs(work2, &request->nameValueList, strip) == -1) {
-                        UDA_THROW_ERROR(999, "Name Value pair syntax is incorrect!");
+                    if (udaNameValuePairs(diag, work2, &request->nameValueList, strip) == -1) {
+                        UDA_DIAG_THROW_ERROR(diag, 999, "Name Value pair syntax is incorrect!");
                     }
 
                     // Test for external library functions using the Archive name as the library name identifier
 
                     reduceSignal = false;
-                    extract_archive(request, reduceSignal, environment);
+                    extract_archive(diag, request, reduceSignal, environment);
 
                     for (int i = 0; i < pluginList.count; i++) {
                         if (STR_IEQUALS(request->archive, pluginList.plugin[i].format)) {
@@ -299,7 +310,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                     break;
 
                 } else {
-                    UDA_THROW_ERROR(999, "No Data Access Plugin Identified!");
+                    UDA_DIAG_THROW_ERROR(diag, 999, "No Data Access Plugin Identified!");
                 }
             }
 
@@ -308,7 +319,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
             //---------------------------------------------------------------------------------------------------------------------
             // Scenario #2: A foreign device name or format or protocol or library is present
 
-            UDA_LOG(UDA_LOG_DEBUG, "A device name or format or protocol or library is present.\n");
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "A device name or format or protocol or library is present.\n");
 
             // Test for known File formats, Server protocols or Libraries or Devices
 
@@ -324,7 +335,9 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                             strcpy(request->file, "");                // Clean the filename
                             if (pluginList.plugin[i].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
                                 isFunction = true;
-                                extract_function_name(work, request);
+                                if (int rc_name = extract_function_name(diag, work, request)) {
+                                    return rc_name;
+                                }
                             }
                         } else {
 #ifndef __GNUC__
@@ -351,32 +364,35 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 
                             snprintf(work, MAXMETA, "%s%s%s", pluginList.plugin[i].deviceProtocol, request->api_delim,
                                     pluginList.plugin[i].deviceHost);
-                            UDA_LOG(UDA_LOG_DEBUG, "work#1: %s\n", work);
+                            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#1: %s\n", work);
 
                             if (pluginList.plugin[i].devicePort[0] != '\0') {
                                 strcat(work, ":");
                                 strcat(work, pluginList.plugin[i].devicePort);
                             }
-                            UDA_LOG(UDA_LOG_DEBUG, "work#2: %s\n", work);
-                            UDA_LOG(UDA_LOG_DEBUG, "test: %s\n", test);
-                            UDA_LOG(UDA_LOG_DEBUG, "test+ldelim: %s\n", test + ldelim);
+                            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#2: %s\n", work);
+                            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "test: %s\n", test);
+                            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "test+ldelim: %s\n", test + ldelim);
 
                             if ((test + ldelim)[0] != '/') {
                                 if ((test + ldelim)[0] != '\0') {
                                     strcat(work, "/");
                                     strcat(work, test + ldelim);
                                 }
-                                UDA_LOG(UDA_LOG_DEBUG, "work#3: %s\n", work);
+                                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#3: %s\n", work);
                             } else {
                                 strcat(work, test + ldelim);
                             }
-                            UDA_LOG(UDA_LOG_DEBUG, "work#4: %s\n", work);
+                            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "work#4: %s\n", work);
 
+                            if (strlen(work) >= sizeof(request->source)) {
+                                UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The source is too long after substituting the device name!");
+                            }
                             strcpy(request->source, work);
                             if (depth++ > MAXREQDEPTH) {
-                                UDA_THROW_ERROR(999, "Too many chained Device Name to Server Protocol Host subtitutions!");
+                                UDA_DIAG_THROW_ERROR(diag, 999, "Too many chained Device Name to Server Protocol Host subtitutions!");
                             }
-                            err = makeRequestData(request, pluginList, environment);
+                            err = udaMakeRequestData(diag, request, pluginList, environment);
                             depth--;
                             return err;
                         }
@@ -389,7 +405,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
             // The external server providing access to the foreign device's data will interpret the arguments
 
             if (request->request == REQUEST_READ_UNKNOWN) {
-                UDA_LOG(UDA_LOG_DEBUG, "No plugin was identified for the format: %s\n", work2);
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No plugin was identified for the format: %s\n", work2);
                 isForeign = true;
                 strcpy(request->device_name, work2);                // Copy the DEVICE prefix
                 request->request = REQUEST_READ_GENERIC;            // The database will identify the target
@@ -402,13 +418,15 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
             strcpy(request->device_name, environment->api_device);            // Default Device Name
 
             if (isFile) {                                    // Resolve any Serverside environment variables
-                UDA_LOG(UDA_LOG_DEBUG, "File Format has been specified.\n");
-                expand_environment_variables(request->path);
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format has been specified.\n");
+                if (int rc_expand = udaExpandEnvironmentVariablesBounded(diag, request->path, sizeof(request->path))) {
+                    return rc_expand;
+                }
                 break;
             }
 
             if (!isFile && !isFunction) {        // Server Protocol
-                UDA_LOG(UDA_LOG_DEBUG, "Server Protocol\n");
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Server Protocol\n");
                 break;
             }
 
@@ -422,7 +440,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 
             if (p == nullptr || p2 == nullptr || (p != nullptr && p2 == nullptr) || (p == nullptr && p2 != nullptr) ||
                 (p0 != nullptr && p != nullptr && p0 < p) || (p1 != nullptr && p2 != nullptr && p1 > p2)) {
-                UDA_THROW_ERROR(999, "Not a function when one is expected! - A Library plugin has been specified.");
+                UDA_DIAG_THROW_ERROR(diag, 999, "Not a function when one is expected! - A Library plugin has been specified.");
             }
 
             // ToDo: Extract Data subset operations specified within the source argument
@@ -438,19 +456,19 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 
                 // Extract Name Value pairs
 
-                if (name_value_pairs(work, &request->nameValueList, strip) == -1) {
-                    UDA_THROW_ERROR(999, "Name Value pair syntax is incorrect!");
+                if (udaNameValuePairs(diag, work, &request->nameValueList, strip) == -1) {
+                    UDA_DIAG_THROW_ERROR(diag, 999, "Name Value pair syntax is incorrect!");
                 }
 
                 // ToDo: Extract Data subset operations specified as a named value pair, tagged 'subset'
 
             } else {
-                UDA_THROW_ERROR(999, "Function syntax error - please correct");
+                UDA_DIAG_THROW_ERROR(diag, 999, "Function syntax error - please correct");
             }
         }
     } while (0);
 
-    UDA_LOG(UDA_LOG_DEBUG, "Signal Argument\n");
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Signal Argument\n");
 
     //==============================================================================
     // Check the data object (Signal) has one of these forms:
@@ -485,8 +503,8 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
     // Extract Data subset operations from the data object (signal) string
 
     int rc = 0;
-    if ((rc = extract_subset(request)) == -1) {
-        UDA_THROW_ERROR(999, "Subset operation is incorrect!");
+    if ((rc = extract_subset(diag, request)) == -1) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Subset operation is incorrect!");
     }
 
     // as at 19Apr2011 no signals recorded in the UDA database use either [ or { characters
@@ -507,10 +525,10 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
 
     if (request->request == REQUEST_READ_IDAM) {
         reduceSignal = false;
-        err = extract_archive(request, reduceSignal, environment);
+        err = extract_archive(diag, request, reduceSignal, environment);
     } else {
         reduceSignal = !isForeign;                // Don't detach if a foreign device
-        err = extract_archive(request, reduceSignal, environment);
+        err = extract_archive(diag, request, reduceSignal, environment);
     }
     if (request->archive[0] == '\0') {
         strcpy(request->archive, environment->api_archive);
@@ -533,10 +551,12 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
             LeftTrimString(work);
             TrimString(work);
             isFunction = true;
-            if (name_value_pairs(work, &request->nameValueList, strip) == -1) {
-                UDA_THROW_ERROR(999, "Name Value pair syntax is incorrect!");
+            if (udaNameValuePairs(diag, work, &request->nameValueList, strip) == -1) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Name Value pair syntax is incorrect!");
             }
-            extract_function_name(request->signal, request);
+            if (int rc_name = extract_function_name(diag, request->signal, request)) {
+                return rc_name;
+            }
         }
     }
 
@@ -544,8 +564,8 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
     // If No Source was Specified: All requirements are contained in the signal string
 
     if (noSource) {
-        UDA_LOG(UDA_LOG_DEBUG, "Signal Argument - No Source\n");
-        UDA_LOG(UDA_LOG_DEBUG, "request: %d\n", request->request);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Signal Argument - No Source\n");
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "request: %d\n", request->request);
 
         // If the signal could be a function call, check the archive name against the function library plugins
 
@@ -561,8 +581,8 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                 }
             }
 
-            UDA_LOG(UDA_LOG_DEBUG, "A request: %d\n", request->request);
-            UDA_LOG(UDA_LOG_DEBUG, "isFunction: %d\n", isFunction);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "A request: %d\n", request->request);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "isFunction: %d\n", isFunction);
 
             if (!isFunction) {                // Must be a default server-side function
                 for (int i = 0; i < pluginList.count; i++) {
@@ -577,12 +597,12 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                 if (!isFunction) request->function[0] = '\0';
             }
 
-            UDA_LOG(UDA_LOG_DEBUG, "B request: %d\n", request->request);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "B request: %d\n", request->request);
 
         } else {
             // Select the Generic plugin: No source => no format or protocol or library was specified.
             request->request = REQUEST_READ_GENERIC;
-            UDA_LOG(UDA_LOG_DEBUG, "C request: %d\n", request->request);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "C request: %d\n", request->request);
         }
 
     } else {
@@ -598,17 +618,17 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
                     request->request == REQUEST_READ_UNKNOWN) {
                     request->request = pluginList.plugin[id].request;    // Found
                     strcpy(request->format, pluginList.plugin[id].format);
-                    UDA_LOG(UDA_LOG_DEBUG, "D request: %d\n", request->request);
+                    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "D request: %d\n", request->request);
                 } else {
                     if (request->request != pluginList.plugin[id].request) {    // Inconsistent
                         // Let Source have priority over the Signal?
-                        UDA_LOG(UDA_LOG_DEBUG, "Inconsistent Plugin Libraries: Source selected over Signal\n");
+                        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Inconsistent Plugin Libraries: Source selected over Signal\n");
                     }
                 }
             }
         }
     }
-    UDA_LOG(UDA_LOG_DEBUG, "E request: %d\n", request->request);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "E request: %d\n", request->request);
 
     //---------------------------------------------------------------------------------------------------------------------
     // MDS+ Servers ...
@@ -659,7 +679,7 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
         }
 
         if (err != 0) {
-            UDA_THROW_ERROR(NO_SERVER_SPECIFIED,
+            UDA_DIAG_THROW_ERROR(diag, NO_SERVER_SPECIFIED,
                             "The MDSPlus Data Source does not comply with the naming models: server/tree/number or server/path/to/data/tree/number");
         }
     }
@@ -691,8 +711,8 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
             }
         }
 
-        UDA_LOG(UDA_LOG_DEBUG, "Server: %s\n", request->server);
-        UDA_LOG(UDA_LOG_DEBUG, "Source: %s\n", request->file);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Server: %s\n", request->server);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Source: %s\n", request->file);
     }
 
     //---------------------------------------------------------------------------------------------------------------------
@@ -711,13 +731,13 @@ int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONM
     return 0;
 }
 
-int make_request_block(REQUEST_BLOCK* request_block, PLUGINLIST pluginList, const ENVIRONMENT* environment)
+int udaMakeRequestBlock(const UDA_DIAGNOSTICS* diag, REQUEST_BLOCK* request_block, PLUGINLIST pluginList, const ENVIRONMENT* environment)
 {
     int rc = 0;
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[0];
-        rc = makeRequestData(request, pluginList, environment);
+        rc = udaMakeRequestData(diag, request, pluginList, environment);
         if (rc != 0) {
             break;
         }
@@ -726,38 +746,74 @@ int make_request_block(REQUEST_BLOCK* request_block, PLUGINLIST pluginList, cons
     return rc;
 }
 
-void extract_function_name(const char* str, REQUEST_DATA* request)
+// The name is copied to the fixed function field of the request: one that does not fit is an error, not truncated
+int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_DATA* request)
 {
     int lstr;
     char* p;
     if (str[0] == '\0') {
-        return;
+        return 0;
     }
-    char* work = (char*)malloc((strlen(str) + 1) * sizeof(char));
-    strcpy(work, str);
-    if ((p = strchr(work, '(')) == nullptr) {
-        return;
+    std::string work(str);
+    if ((p = strchr(work.data(), '(')) == nullptr) {
+        return 0;
     }
     p[0] = '\0';
-    p = strstr(work, request->api_delim);
+    p = strstr(work.data(), request->api_delim);
     if (p != nullptr) {
         do {
-            lstr = (int)(p - work) + (int)strlen(request->api_delim);
+            lstr = (int)(p - work.data()) + (int)strlen(request->api_delim);
             for (int i = 0; i < lstr; i++) {
                 work[i] = ' ';
             }
-            TrimString(work);
-            LeftTrimString(work);
-        } while ((p = strstr(work, request->api_delim)) != nullptr);
+            TrimString(work.data());
+            LeftTrimString(work.data());
+        } while ((p = strstr(work.data(), request->api_delim)) != nullptr);
     }
-    strcpy(request->function, work);
-    free(work);
+    // strlen, not work.size(): the text was trimmed in place, which leaves the string's size unchanged
+    if (strlen(work.c_str()) >= sizeof(request->function)) {
+        UDA_DIAG_ADD_ERROR(diag, SIGNAL_ARG_TOO_LONG, "The Signal/Data Object Argument, the function name, is too long!");
+        return SIGNAL_ARG_TOO_LONG;
+    }
+    strcpy(request->function, work.c_str());
+    return 0;
 }
+
+#ifndef _WIN32
+static int command_lines(const UDA_DIAGNOSTICS* diag, const std::string& command, size_t limit,
+                         std::vector<std::string>& lines)
+{
+    errno = 0;
+    uda::UniquePipe pipe{::popen(command.c_str(), "r")};
+    if (!pipe) {
+        const int error = errno;
+        if (error != 0) {
+            udaDiagAddError(diag, UDA_SYSTEM_ERROR_TYPE, "sourceFileFormatTest", error, "");
+        }
+        udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", 999, "Unable to Identify the File's Format");
+        return -999;
+    }
+
+    lines.clear();
+    char buffer[STRING_LENGTH];
+    while (lines.size() < limit && std::fgets(buffer, sizeof buffer, pipe.get()) != nullptr) {
+        convertNonPrintable2(buffer);
+        LeftTrimString(buffer);
+        TrimString(buffer);
+        lines.emplace_back(buffer);
+    }
+    if (std::ferror(pipe.get())) {
+        udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", -999, "failed to read command output");
+        return -999;
+    }
+    return 0;
+}
+#endif
 
 /**
  * returns true if a format was identified, false otherwise.
  */
-int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
+int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request, PLUGINLIST pluginList,
                             const ENVIRONMENT* environment)
 {
     int rc = 0;
@@ -794,120 +850,40 @@ int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIS
         // No extension => test the first line of file, e.g. head -c10 <file>, but both netcdf and hdf5 use the same label HDF!
 
 #ifndef _WIN32
-        const char* nc = " nc";
-        const char* hf = " hf";
-        const char* ida = " 99";
-        const char* blank = "   ";
-        FILE* ph = nullptr;
-        int lstr = STRING_LENGTH;
-        std::string cmd;
-        cmd = fmt::format("head -c10 {} 2>/dev/null", source);
-        errno = 0;
-        if ((ph = popen(cmd.c_str(), "r")) == nullptr) {
-            if (errno != 0) addIdamError(UDA_SYSTEM_ERROR_TYPE, "sourceFileFormatTest", errno, "");
-            addIdamError(UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", 999,
-                         "Unable to Identify the File's Format");
-            return -999;
-        }
+        std::vector<std::string> lines;
+        rc = command_lines(diag, fmt::format("head -c10 {} 2>/dev/null", source), 1, lines);
+        if (rc != 0) return rc;
 
-        char buffer[STRING_LENGTH];
-        if (!feof(ph)) {
-            if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                UDA_THROW_ERROR(-999, "failed to read command");
-            }
-        }
-        pclose(ph);
+        test = "   ";
+        const std::string header = lines.empty() ? "" : lines.front();
+        if (header == "CDF") {
+            test = " nc";    // Legacy netCDF file
+        } else if (header == "HDF") {
+            // Both netCDF-4 and plain HDF5 use the HDF signature.
+            const char* dump_netcdf = getenv("UDA_DUMP_NETCDF");
+            if (dump_netcdf != nullptr && dump_netcdf[0] != '\0') {
+                rc = command_lines(diag, fmt::format("{} -h {} 2>/dev/null | head -c10 2>/dev/null",
+                                              dump_netcdf, source), 1, lines);
+                if (rc != 0) return rc;
 
-        test = blank;
-        convertNonPrintable2(buffer);
-        LeftTrimString(buffer);
-        TrimString(buffer);
-
-        if (STR_EQUALS(buffer, "CDF")) {    // Legacy netCDF file
-            test = nc;
-        } else {
-            if (STR_EQUALS(buffer, "HDF")) {    // Either a netCDF or a HDF5 file: use utility programs to reveal!
-                char* env = getenv("UDA_DUMP_NETCDF");
-                if (env != nullptr) {
-                    cmd = fmt::format("{} -h {} 2>/dev/null | head -c10 2>/dev/null", env, source);
-                    errno = 0;
-                    if ((ph = popen(cmd.c_str(), "r")) == nullptr) {
-                        if (errno != 0) {
-                            addIdamError(UDA_SYSTEM_ERROR_TYPE, "sourceFileFormatTest", errno, "");
-                        }
-                        addIdamError(UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", 999,
-                                     "Unable to Identify the File's Format");
-                        return -999;
-                    }
-
-                    buffer[0] = '\0';
-                    if (!feof(ph)) {
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command");
-                        }
-                    }
-                    pclose(ph);
-                    convertNonPrintable2(buffer);
-                    LeftTrimString(buffer);
-                    TrimString(buffer);
-
-                    if (STR_EQUALS(buffer, "netcdf")) {        // netCDF file written to an HDF5 file
-                        test = nc;
-                    } else {
-                        if (cmd[0] == '\0') test = hf;        // HDF5 file
-                    }
+                if (lines.empty() || lines.front().empty()) {
+                    test = " hf";
+                } else if (lines.front() == "netcdf" || lines.front().compare(0, 7, "netcdf ") == 0) {
+                    test = " nc";
                 }
-            } else {                    // an IDA File?
-                char* env = getenv("UDA_DUMP_IDA");
-                if (env != nullptr) {
-                    cmd = fmt::format("{} -h {} 2>/dev/null 2>/dev/null", env, source);
-                    errno = 0;
-                    if ((ph = popen(cmd.c_str(), "r")) == nullptr) {
-                        if (errno != 0) {
-                            UDA_ADD_SYS_ERROR("");
-                        }
-                        UDA_ADD_ERROR(999, "Unable to Identify the File's Format");
-                        return -999;
-                    }
+            }
+        } else if (!header.empty()) {
+            const char* dump_ida = getenv("UDA_DUMP_IDA");
+            if (dump_ida != nullptr && dump_ida[0] != '\0') {
+                constexpr size_t ida_header_lines = 5;
+                rc = command_lines(diag, fmt::format("{} -h {} 2>/dev/null", dump_ida, source),
+                                   ida_header_lines, lines);
+                if (rc != 0) return rc;
 
-                    buffer[0] = '\0';
-                    if (!feof(ph)) {
-                        // IDA3 interface version V3.13 with file structure IDA3.1
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command output");
-                        }
-                    }
-                    if (!feof(ph)) {
-                        // Build JW Jan 25 2007 09:08:47
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command output");
-                        }
-                    }
-                    if (!feof(ph)) {
-                        // Compiled without high level read/write CUTS
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command output");
-                        }
-                    }
-                    if (!feof(ph)) {
-                        // Opening ida file
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command output");
-                        }
-                    }
-                    if (!feof(ph)) {
-                        // ida_open error ?
-                        if (fgets(buffer, lstr - 1, ph) == nullptr) {
-                            UDA_THROW_ERROR(-999, "failed to read command output");
-                        }
-                    }
-                    pclose(ph);
-                    convertNonPrintable2(buffer);
-                    LeftTrimString(buffer);
-                    TrimString(buffer);
-                    if (strncmp(buffer, "ida_open error", 14) != 0) {
-                        test = ida;    // Legacy IDA file
-                    }
+                // The IDA tool reports the result of opening the file on line five.
+                if (lines.size() == ida_header_lines && !lines.back().empty() &&
+                    lines.back().compare(0, 14, "ida_open error") != 0) {
+                    test = " 99";
                 }
             }
         }
@@ -970,7 +946,7 @@ int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIS
         }
 
         if (source[0] == '/' && source[1] != '\0' && isdigit(source[1])) {        // Default File Format?
-            if (generic_request_test(&source[1], request)) {        // Matches 99999/999
+            if (generic_request_test(diag, &source[1], request)) {        // Matches 99999/999
                 request->request = REQUEST_READ_UNKNOWN;
                 strcpy(request->format, environment->api_format);        // the default Server File Format
                 break;
@@ -986,7 +962,7 @@ int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIS
     for (int i = 0; i < pluginList.count; i++) {
         if (STR_IEQUALS(request->format, pluginList.plugin[i].format)) {
             rc = 1;
-            UDA_LOG(UDA_LOG_DEBUG, "Format identified, selecting specific plugin for %s\n", request->format);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Format identified, selecting specific plugin for %s\n", request->format);
             request->request = pluginList.plugin[i].request;            // Found
             if (pluginList.plugin[i].plugin_class !=
                 UDA_PLUGIN_CLASS_FILE) {                // The full file path fully resolved by the client
@@ -1010,7 +986,7 @@ int source_file_format_test(const char* source, REQUEST_DATA* request, PLUGINLIS
 /**
  * Return true if the Generic plugin was selected, false otherwise
  */
-int generic_request_test(const char* source, REQUEST_DATA* request)
+int generic_request_test(const UDA_DIAGNOSTICS* diag, const char* source, REQUEST_DATA* request)
 {
     int rc = 0;
     char* token = nullptr;
@@ -1037,7 +1013,7 @@ int generic_request_test(const char* source, REQUEST_DATA* request)
         request->request = REQUEST_READ_GENERIC;
         strcpy(request->path, "");                    // Clean the path
         request->exp_number = (int)strtol(source, nullptr, 10);                // Plasma Shot Number
-        UDA_LOG(UDA_LOG_DEBUG, "exp number identified, selecting GENERIC plugin.\n");
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "exp number identified, selecting GENERIC plugin.\n");
     } else {
         strcpy(work, source);
         if ((token = strtok(work, "/")) != nullptr) {                // Tokenise the remaining string
@@ -1053,7 +1029,7 @@ int generic_request_test(const char* source, REQUEST_DATA* request)
                         strcpy(request->tpass, token);            // capture anything else
                     }
                 }
-                UDA_LOG(UDA_LOG_DEBUG, "exp number and pass id identified, selecting GENERIC plugin.\n");
+                UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "exp number and pass id identified, selecting GENERIC plugin.\n");
             }
         }
     }
@@ -1073,7 +1049,7 @@ int generic_request_test(const char* source, REQUEST_DATA* request)
 // Input Argument: reduceSignal - If TRUE (1) then extract the archive name and return the data object name
 //                                without the prefixed archive name.
 
-int extract_archive(REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* environment)
+int extract_archive(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* environment)
 {
     int err = 0, test1, test2;
     int ldelim = (int)strlen(request->api_delim);
@@ -1083,12 +1059,12 @@ int extract_archive(REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* 
 
     if (request->signal[0] != '\0' && environment->server_proxy[0] == '\0') {
 
-        UDA_LOG(UDA_LOG_DEBUG, "Testing for ARCHIVE::Signal\n");
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Testing for ARCHIVE::Signal\n");
 
         if ((test = strstr(request->signal, request->api_delim)) != nullptr) {
 
             if (test - request->signal >= STRING_LENGTH - 1 || strlen(test + ldelim) >= MAXMETA - 1) {
-                UDA_ADD_ERROR(ARCHIVE_NAME_TOO_LONG, "The ARCHIVE Name is too long!");
+                UDA_DIAG_ADD_ERROR(diag, ARCHIVE_NAME_TOO_LONG, "The ARCHIVE Name is too long!");
                 return err;
             }
             strncpy(request->archive, request->signal, test - request->signal);
@@ -1099,7 +1075,7 @@ int extract_archive(REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* 
             if (reduceSignal && !strcasecmp(request->archive, environment->api_archive)) {
                 request->archive[0] = '\0';
                 strcpy(request->signal, &test[ldelim]);
-                return extract_archive(request, reduceSignal, environment);
+                return extract_archive(diag, request, reduceSignal, environment);
             }
 
             if (!IsLegalFilePath(request->archive)) {
@@ -1138,121 +1114,146 @@ int extract_archive(REQUEST_DATA* request, int reduceSignal, const ENVIRONMENT* 
                 request->archive[0] = '\0';            // Reset Archive
             }
 
-            UDA_LOG(UDA_LOG_DEBUG, "Archive %s\n", request->archive);
-            UDA_LOG(UDA_LOG_DEBUG, "Signal  %s\n", request->signal);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Archive %s\n", request->archive);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Signal  %s\n", request->signal);
         }
     }
     return err;
 }
 
 //------------------------------------------------------------------------------
-// Does the Path contain with an Environment variable
+// Does the Path contain an Environment variable
 
-void expand_environment_variables(char* path)
+// Appends the value of an environment variable to the expanded path. At the start of the path a relative value is made
+// absolute. After other text an absolute value loses its leading slash, as in 2.9.3: "/mnt/$V/x" and "/mnt$V/x" with
+// V=/data give "/mnt/data/x" and "/mntdata/x"
+static void append_variable_value(std::string& expanded, const char* value)
 {
-    size_t lcwd = STRING_LENGTH - 1;
-    char work[STRING_LENGTH];
-    char cwd[STRING_LENGTH];
-    char ocwd[STRING_LENGTH];
+    std::string_view text{value};
+    if (expanded.empty()) {
+        if (text.empty() || text.front() != '/') {
+            expanded += '/';
+        }
+    } else if (!text.empty() && text.front() == '/') {
+        text.remove_prefix(1);
+    }
+    expanded.append(text);
+}
 
-    if (strchr(path, '$') == nullptr) {
-        UDA_LOG(UDA_LOG_DEBUG, "No embedded environment variables detected\n");
-        return;
+int udaExpandEnvironmentVariablesBounded(const UDA_DIAGNOSTICS* diag, char* path, size_t capacity)
+{
+    if (path == nullptr || capacity == 0) {
+        return 0;
     }
 
-    if (getcwd(ocwd, lcwd) == nullptr) {    // Current Working Directory
-        UDA_LOG(UDA_LOG_DEBUG, "Unable to identify PWD!\n");
-        return;
+    // A path with no '$' in it is not looked at, as in 2.9.3, so it is never refused for its length
+    const size_t length = strnlen(path, capacity);
+    if (memchr(path, '$', length) == nullptr) {
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "No embedded environment variables detected\n");
+        return 0;
+    }
+
+    if (length == capacity) {
+        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
+    }
+
+    char ocwd[STRING_LENGTH];
+    if (getcwd(ocwd, STRING_LENGTH - 1) == nullptr) {    // Current Working Directory
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Unable to identify PWD!\n");
+        return 0;
     }
 
     if (chdir(path) == 0) {            // Change to path directory
         // The Current Working Directory is now the resolved directory name
-        char* pcwd = getcwd(cwd, lcwd);
+        char cwd[STRING_LENGTH];
+        const bool resolved = getcwd(cwd, STRING_LENGTH - 1) != nullptr;
 
-        UDA_LOG(UDA_LOG_DEBUG, "Expanding embedded environment variable:\n");
-        UDA_LOG(UDA_LOG_DEBUG, "from: %s\n", path);
-        UDA_LOG(UDA_LOG_DEBUG, "to: %s\n", cwd);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Expanding embedded environment variable:\n");
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "from: %s\n", path);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "to: %s\n", resolved ? cwd : "");
 
-        if (pcwd != nullptr) {
-            strcpy(path, cwd);    // The expanded path
-        }
         if (chdir(ocwd) != 0) {
             // Return to the Original WD
-            UDA_LOG(UDA_LOG_ERROR, "failed to reset working directory\n");
+            UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "failed to reset working directory\n");
         }
-    } else {
-        UDA_LOG(UDA_LOG_DEBUG, "expandEnvironmentvariables: Direct substitution! \n");
-
-        char* fp = nullptr, * env, * fp1;
-        char work1[STRING_LENGTH];
-
-        if (path[0] == '$' ||
-            (fp = strchr(&path[1], '$')) != nullptr) {    // Search for a $ character
-
-            if (fp != nullptr) {
-                strncpy(work, path, fp - path);
-                work[fp - path] = '\0';
-
-                if ((fp1 = strchr(fp, '/')) != nullptr) {
-                    strncpy(work1, fp + 1, fp1 - fp - 1);
-                    work1[fp1 - fp - 1] = '\0';
-                } else { strcpy(work1, fp + 1); }
-
-                if ((env = getenv(work1)) != nullptr) {
-                    if (env[0] == '/') {
-                        strcpy(work1, env + 1);
-                    } else {
-                        strcat(work1, env);
-                    }
-                }
-
-                strcat(work, work1);
-                strcat(work, fp1);
-                strcpy(path, work);
+        if (resolved) {
+            if (strlen(cwd) >= capacity) {
+                UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long!");
             }
-
-            if (path[0] == '$') {
-                work1[0] = '\0';
-                if ((fp = strchr(path, '/')) != nullptr) {
-                    strncpy(work, path + 1, fp - path - 1);
-                    work[fp - path - 1] = '\0';
-                    strcpy(work1, fp);
-                } else { strcpy(work, path + 1); }
-
-                if ((env = getenv(work)) != nullptr) {    // Check for Environment Variable
-                    if (env[0] == '/') {
-                        strcpy(work, env);
-                    } else {
-                        strcpy(work, "/");
-                        strcat(work, env);
-                    }
-                }
-                strcat(work, work1);
-                strcpy(path, work);
-            }
+            strcpy(path, cwd);    // The expanded path
         }
-
-        UDA_LOG(UDA_LOG_DEBUG, "Expanding to: %s\n", path);
+        return 0;
     }
+
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "expandEnvironmentvariables: Direct substitution! \n");
+
+    // Each '$' starts a variable name, which runs to the next '/' (or the end). A name that is empty or not set in the
+    // server's environment is left as it was written
+    std::string expanded;
+    for (size_t i = 0; i < length;) {
+        if (path[i] != '$') {
+            expanded += path[i++];
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < length && path[end] != '/') {
+            ++end;
+        }
+        const std::string name(path + i + 1, end - i - 1);
+        const char* value = name.empty() ? nullptr : getenv(name.c_str());
+        if (value != nullptr) {
+            append_variable_value(expanded, value);
+        } else {
+            expanded.append(path + i, end - i);
+        }
+        i = end;
+    }
+
+    // A result that does not fit is an error, never a truncated path: that could name a different file
+    if (expanded.size() >= capacity) {
+        UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Path of %lu characters does not fit in %lu after expansion\n",
+                     static_cast<unsigned long>(expanded.size()), static_cast<unsigned long>(capacity - 1));
+        UDA_DIAG_THROW_ERROR(diag, SOURCE_ARG_TOO_LONG, "The path is too long after expanding environment variables!");
+    }
+    memcpy(path, expanded.c_str(), expanded.size() + 1);
+
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Expanding to: %s\n", path);
+    return 0;
 }
 
-OPTIONAL_LONG parse_integer(const std::string& value)
+// For callers that have no error return: the buffer is a STRING_LENGTH one. A path that would not fit is left as it was,
+// and a path with no '$' in it is not looked at, so a caller that ignores errors never gets one for it
+void udaExpandEnvironmentVariables(const UDA_DIAGNOSTICS* diag, char* path)
 {
-    if (value.empty()) {
+    udaExpandEnvironmentVariablesBounded(diag, path, STRING_LENGTH);
+}
+
+// An empty or '*' value means the bound is not given. Otherwise throws std::invalid_argument or std::out_of_range
+// if the value is not a whole integer; parse_element() reports the error with the whole subset element.
+OPTIONAL_LONG parse_integer(const std::string& token)
+{
+    std::string value = boost::trim_copy(token);
+    if (value.empty() || value == "*") {
         return { .init = false, .value = 0 };
     }
     size_t idx;
     long num = std::stol(value, &idx, 10);
     if (idx != value.size()) {
-        throw std::runtime_error("Invalid integer");
+        throw std::invalid_argument("not a whole integer");
     }
     return { .init = true, .value = num };
 }
 
-int parse_element(SUBSET& subset, const std::string& element)
+int parse_element(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string& element)
 {
     std::vector<std::string> tokens;
     boost::split(tokens, element, boost::is_any_of(":"), boost::token_compress_off);
+
+    // The arrays of the subset hold one entry per dimension: refuse a component that has no entry before writing any
+    if (subset.nbound < 0 || subset.nbound >= UDA_MAX_DATA_RANK) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "Too many elements in subset operation");
+        return 999;
+    }
 
     int index = subset.nbound;
     strcpy(subset.operation[index], ":");
@@ -1267,7 +1268,17 @@ int parse_element(SUBSET& subset, const std::string& element)
                 break;
             case 1:
                 // TODO: handle non-slice operations? i.e. [>=4], etc.
+                if (boost::trim_copy(tokens[0]) == "*") {
+                    // all items: the same as [:]
+                    subset.lbindex[index] = { .init = false, .value = 0 };
+                    subset.ubindex[index] = { .init = false, .value = 0 };
+                    subset.stride[index] = { .init = false, .value = 0 };
+                    break;
+                }
                 subset.lbindex[index] = parse_integer(tokens[0]);
+                if (subset.lbindex[index].value == LONG_MAX) {
+                    throw std::out_of_range("index has no successor");
+                }
                 subset.ubindex[index] = { .init = true, .value = (subset.lbindex[index].value + 1) };
                 subset.stride[index] = { .init = false, .value = 0 };
                 break;
@@ -1282,11 +1293,14 @@ int parse_element(SUBSET& subset, const std::string& element)
                 subset.stride[index] = parse_integer(tokens[2]);
                 break;
             default:
-                UDA_ADD_ERROR(999, "Invalid number of elements in subset operation");
+                UDA_DIAG_ADD_ERROR(diag, 999, "Invalid number of elements in subset operation");
                 return 999;
         }
-    } catch (std::runtime_error& ex) {
-        UDA_ADD_ERROR(999, ex.what());
+    } catch (const std::invalid_argument&) {
+        UDA_DIAG_ADD_ERROR(diag, 999, ("Invalid integer in subset operation: " + boost::trim_copy(element)).c_str());
+        return 999;
+    } catch (const std::out_of_range&) {
+        UDA_DIAG_ADD_ERROR(diag, 999, ("Integer out of range in subset operation: " + boost::trim_copy(element)).c_str());
         return 999;
     }
 
@@ -1295,7 +1309,7 @@ int parse_element(SUBSET& subset, const std::string& element)
     return 0;
 }
 
-int parse_operation(SUBSET& subset, const std::string& operation)
+int parse_operation(const UDA_DIAGNOSTICS* diag, SUBSET& subset, const std::string& operation)
 {
     //----------------------------------------------------------------------------------------------------------------------------
     // Split instructions using syntax [a:b:c, d:e:f] where [startIndex:stopIndex:stride]
@@ -1317,7 +1331,7 @@ int parse_operation(SUBSET& subset, const std::string& operation)
     boost::split(tokens, operation, boost::is_any_of(","), boost::token_compress_off);
 
     for (const auto& token : tokens) {
-        int rc = parse_element(subset, token);
+        int rc = parse_element(diag, subset, token);
         if (rc != 0) {
             return rc;
         }
@@ -1332,7 +1346,7 @@ int parse_operation(SUBSET& subset, const std::string& operation)
 //
 // Signal should avoid using subset like components in their name
 
-int extract_subset(REQUEST_DATA* request)
+int extract_subset(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request)
 {
     // Return codes:
     //
@@ -1377,13 +1391,16 @@ int extract_subset(REQUEST_DATA* request)
     }
 
     for (const auto& operation : operations) {
-        int rc = parse_operation(request->datasubset, operation);
-        if (rc != 0) {
-            return rc;
+        if (parse_operation(diag, request->datasubset, operation) != 0) {
+            return -1;      // parse_element has recorded the cause
         }
     }
 
     std::string subset = boost::join(subsets, "");
+    if (subset.size() >= sizeof(request->subset)) {
+        UDA_DIAG_ADD_ERROR(diag, 999, "The subset is too long");
+        return -1;
+    }
     strcpy(request->subset, subset.c_str());
     return 1;
 }
@@ -1412,7 +1429,7 @@ void freeNameValueList(NAMEVALUELIST* nameValueList)
     nameValueList->nameValue = nullptr;
 }
 
-void parse_name_value(const char* pair, NAMEVALUE* nameValue, unsigned short strip)
+void parse_name_value(const UDA_DIAGNOSTICS* diag, const char* pair, NAMEVALUE* nameValue, unsigned short strip)
 {
     int lstr;
     char* p, * copy;
@@ -1424,7 +1441,7 @@ void parse_name_value(const char* pair, NAMEVALUE* nameValue, unsigned short str
     nameValue->pair = (char*)malloc(lstr * sizeof(char));
     strcpy(nameValue->pair, copy);
     LeftTrimString(nameValue->pair);
-    UDA_LOG(UDA_LOG_DEBUG, "Pair: %s\n", pair);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Pair: %s\n", pair);
     if ((p = strchr(copy, '=')) != nullptr) {
         *p = '\0';
         lstr = (int)strlen(copy) + 1;
@@ -1434,7 +1451,7 @@ void parse_name_value(const char* pair, NAMEVALUE* nameValue, unsigned short str
         nameValue->value = (char*)malloc(lstr * sizeof(char));
         strcpy(nameValue->value, &p[1]);
     } else {                    // Mimic IDL keyword passing or stand alone values for placeholder substitution
-        UDA_LOG(UDA_LOG_DEBUG, "Keyword or placeholder value: %s\n", copy);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Keyword or placeholder value: %s\n", copy);
         lstr = (int)strlen(copy) + 1;
         nameValue->name = (char*)malloc(lstr * sizeof(char));
         if (copy[0] == '/') {
@@ -1442,52 +1459,52 @@ void parse_name_value(const char* pair, NAMEVALUE* nameValue, unsigned short str
             lstr = 5;
             nameValue->value = (char*)malloc(lstr * sizeof(char));
             strcpy(nameValue->value, "true");
-            UDA_LOG(UDA_LOG_DEBUG, "Placeholder name: %s, value: %s\n", nameValue->name, nameValue->value);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Placeholder name: %s, value: %s\n", nameValue->name, nameValue->value);
         } else {
             strcpy(nameValue->name, copy);
             nameValue->value = (char*)malloc(lstr * sizeof(char));
             strcpy(nameValue->value, copy);
-            UDA_LOG(UDA_LOG_DEBUG, "Placeholder value: %s\n", nameValue->name);
+            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Placeholder value: %s\n", nameValue->name);
         }
     }
     LeftTrimString(nameValue->name);
     LeftTrimString(nameValue->value);
     TrimString(nameValue->name);
     TrimString(nameValue->value);
-    UDA_LOG(UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
 
     // Regardless of whether or not the Value is not enclosed in quotes, strip out a possible closing parenthesis character (seen in placeholder value substitution)
     // This would not be a valid value unless at the end of a string enclosed in quotes!
     lstr = (int)strlen(nameValue->value);
-    if (nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
+    if (lstr > 0 && nameValue->value[lstr - 1] == ')' && strchr(nameValue->value, '(') == nullptr) {
         nameValue->value[lstr - 1] = '\0';
     }
-    UDA_LOG(UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
 
     if (strip) {            // remove enclosing single or double quotes
         lstr = (int)strlen(nameValue->name);
-        if ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
-            (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->name[0] == '\'' && nameValue->name[lstr - 1] == '\'') ||
+                         (nameValue->name[0] == '"' && nameValue->name[lstr - 1] == '"'))) {
             nameValue->name[0] = ' ';
             nameValue->name[lstr - 1] = ' ';
             LeftTrimString(nameValue->name);
             TrimString(nameValue->name);
         }
         lstr = (int)strlen(nameValue->value);
-        if ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
-            (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"')) {
+        if (lstr > 0 && ((nameValue->value[0] == '\'' && nameValue->value[lstr - 1] == '\'') ||
+                         (nameValue->value[0] == '"' && nameValue->value[lstr - 1] == '"'))) {
             nameValue->value[0] = ' ';
             nameValue->value[lstr - 1] = ' ';
             LeftTrimString(nameValue->value);
             TrimString(nameValue->value);
         }
-        UDA_LOG(UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name: %s     Value: %s\n", nameValue->name, nameValue->value);
     }
 
     free(copy);
 }
 
-int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip)
+int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip)
 {
     // Ignore delimiter in anything enclosed in single or double quotes
     // Recognise /name as name=TRUE
@@ -1514,7 +1531,7 @@ int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigne
 
     strcpy(copy, pairList);        // working copy
 
-    UDA_LOG(UDA_LOG_DEBUG, "Parsing name values from argument: %s\n", pairList);
+    UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Parsing name values from argument: %s\n", pairList);
 
     // Locate the delimiter name value pair if present - use default character ',' if not
 
@@ -1531,20 +1548,20 @@ int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigne
                 if (lstr == 0) {            // delimiter name value pair coincident with start of list
                     delimiter = proposal;        // new delimiter
                     p3 = strchr(&p[9], delimiter);    // change delimiter to avert incorrect parse
-                    *p3 = '#';
+                    if (p3 != nullptr) *p3 = '#';
                 } else {
                     strncpy(buffer, copy, lstr);    // check 'delimiter' is not part of another name value pair
                     buffer[lstr] = '\0';
                     TrimString(buffer);
                     lstr = (int)strlen(buffer);
-                    if (buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
+                    if (lstr > 0 && buffer[lstr - 1] == proposal) {        // must be an immediately preceeding delimiter character
                         delimiter = proposal;            // new delimiter accepted
                         p3 = strchr(&p[9], delimiter);        // change delimiter temporarily to avert incorrect parse
-                        *p3 = '#';
+                        if (p3 != nullptr) *p3 = '#';
                     } else {
                         TrimString(buffer);            // Check for non alpha-numeric character
                         lstr = (int)strlen(buffer);
-                        if (!isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
+                        if (lstr > 0 && !isalpha(buffer[lstr - 1]) && !isdigit(buffer[lstr - 1])) {    // Probable syntax error!
                             free(buffer);
                             free(copy);
                             return -1;                // Flag an Error
@@ -1588,9 +1605,9 @@ int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigne
             strcpy(buffer, p);
         }
 
-        UDA_LOG(UDA_LOG_DEBUG, "Parsing name value: %s\n", buffer);
-        parse_name_value(buffer, &nameValue, strip);
-        UDA_LOG(UDA_LOG_DEBUG, "Name %s, Value: %s\n", nameValue.name, nameValue.value);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Parsing name value: %s\n", buffer);
+        parse_name_value(diag, buffer, &nameValue, strip);
+        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Name %s, Value: %s\n", nameValue.name, nameValue.value);
 
         //if (nameValue.name != nullptr && nameValue.value != nullptr) {
         if (nameValue.name !=
@@ -1613,10 +1630,11 @@ int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigne
 
     for (int i = 0; i < nameValueList->pairCount; i++) {
         if (STR_IEQUALS(nameValueList->nameValue[i].name, "delimiter")) {        // replace with correct delimiter value
+            // a declaration that was not accepted as the delimiter has no '#' to replace
             p = strchr(nameValueList->nameValue[i].value, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             p = strrchr(nameValueList->nameValue[i].pair, '#');
-            *p = delimiter;
+            if (p != nullptr) *p = delimiter;
             break;
         }
     }
@@ -1640,3 +1658,33 @@ int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigne
 
     return pairCount;
 }
+
+#ifndef UDA_COMMON_BUILD
+
+// Legacy entry points: report through this library's own error stack and logger
+
+int makeRequestData(REQUEST_DATA* request, PLUGINLIST pluginList, const ENVIRONMENT* environment)
+{
+    UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    return udaMakeRequestData(&diag, request, pluginList, environment);
+}
+
+int make_request_block(REQUEST_BLOCK* request_block, PLUGINLIST pluginList, const ENVIRONMENT* environment)
+{
+    UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    return udaMakeRequestBlock(&diag, request_block, pluginList, environment);
+}
+
+int name_value_pairs(const char* pairList, NAMEVALUELIST* nameValueList, unsigned short strip)
+{
+    UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    return udaNameValuePairs(&diag, pairList, nameValueList, strip);
+}
+
+void expand_environment_variables(char* path)
+{
+    UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    udaExpandEnvironmentVariables(&diag, path);
+}
+
+#endif // UDA_COMMON_BUILD

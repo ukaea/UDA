@@ -2,128 +2,109 @@
 layout: default
 title: Creating a UDA plugin
 nav_order: 8
+has_children: true
 ---
 
-## UDA plugin
+# Creating a UDA plugin
 
-A UDA plugin is shared library that is loaded dynamically by the
-UDA server to enable extra functionality. The plugin makes available
-a number of functions which can be called by the UDA client by specifying
-the plugin name and function along with any number of arguments.
+A UDA plugin is a shared library the server loads to provide extra functions. A client calls them by plugin name,
+function and arguments, and the plugin returns a `DATA_BLOCK`:
 
-For example, if we have a plugin which is called `TEST` we might have
-functions:
-- `TEST::help()`
-- `TEST::readData(filename=foo)`
-- `TEST::process(signal=foo,operation=bar,flag)`
-
-These functions read the arguments, do some processing, and return a
-UDA `DataBlock` containing the data to be passed to the client.
-
-## Structure of a plugin
-
-The internals of a plugin is up to the plugin author. It can written in any
-language that can be compiled to a shared library (.so on Linux, .dylib on MacOS,
-.dll on Windows) but must provide a C style entry function which is
-called by the UDA server.
-
-The entry function must look like:
-
-`int entryFunction(IDAM_PLUGIN_INTERFACE*)`
-
-Then function can have any name — the name is specified in the plugin configuration
-file, see below. The `IDAM_PLUGIN_INTERFACE` is a structure defined in `uda/plugins.h`
-and provides a mechanism for the plugin to interact with the UDA server — reading the
-function arguments, returning the resultant data, etc. The returned `int` value specifies
-the return state of the plugin call — zero for success or non-zero for an error state
-(the actual error is returned via the `IDAM_PLUGIN_INTERFACE`).
-
-## Accessing function name and arguments
-
-The function being called is provided in the `IDAM_PLUGIN_INTERFACE` structure passed into
-entry function as a C-string (`const char*`) via:
-
-`plugin_interface->request->function`
-
-The arguments that where passed to the plugin function is passed a list of name-value pairs
-via:
-
-`plugin_interface->request->nameValueList`
-
-You can the provided helper functions to find the argument in the list and return the value:
-
-`bool find<TYPE>Value(NAMEVALUELIST* nvl, TYPE* value, const char* name)`
-
-where `<TYPE>` is the name of type being expected, i.e. `Int` or `Double`, `name` is the name of the argument
-being read and `value` is where the found value is stored. If the argument is not found the function will return
-`false`, otherwise it will return `true` and populate `data` with the found value.
-
-Help macros are also available when the name of the variable being read into is the same as the
-name of the argument being read, i.e. to read a function argument called `arg1` we can used:
-
-```c
-int arg1;
-bool found = FIND_INT_VALUE(nvl, arg1);
+```
+DEMO::add(a=2,b=40)        →  42
+DEMO::ramp(n=4)            →  [0, 0.5, 1, 1.5]
 ```
 
-If the function argument is required you can use another helper macro which will set an error message
-and return from the function with a non-zero value, if the argument is not found:
+The plugin that serves those two calls is about 50 lines: see [Your first plugin]({{ '/plugins/quickstart/' | relative_url }}).
 
-```c
-int arg1;
-FIND_REQUIRED_INT_VALUE(nvl, arg1);
+## The entry function
+
+A plugin may be written in any language that builds a shared library, but must export one C function that the server
+calls for every request to the plugin. Its name is set in the registration line.
+
+```cpp
+extern "C" UDA_PLUGIN_API int demoPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface);
 ```
 
-## Returning data from a plugin
+The function reads the request from `plugin_interface->request_data`, puts the result in
+`plugin_interface->data_block`, and returns `0` for success. A non-zero return is an error, and the error records on
+`plugin_interface->error_stack` go to the client. `IDAM_PLUGIN_INTERFACE` is defined in
+`plugins/pluginStructs.h`, and the helper functions are in `plugins/udaPlugin.h`; both are installed with UDA.
 
-To return
+| Step | Where |
+|---|---|
+| Write the entry function, build and register it | [Your first plugin]({{ '/plugins/quickstart/' | relative_url }}) |
+| Start a server and call the plugin | [Run and call the plugin]({{ '/plugins/run-and-call/' | relative_url }}) |
+| Read arguments, return scalars, arrays and strings | [Arguments and returning data]({{ '/plugins/arguments-and-data/' | relative_url }}) |
+| Report errors, log, call other plugins | [Errors, logging and calling other plugins]({{ '/plugins/errors-and-logging/' | relative_url }}) |
+| The registration line, interface versions, lazy loading | [Registering a plugin]({{ '/plugins/registration/' | relative_url }}) |
+| `uda_plugin()`, linking, pkg-config | [uda_plugin() and linking]({{ '/plugins/cmake-reference/' | relative_url }}) |
+| Rebuild for 2.10, leave the deprecated API | [Migrating a plugin to 2.10]({{ '/plugins/migrating/' | relative_url }}) |
+| It does not load or does not answer | [Troubleshooting plugins]({{ '/plugins/troubleshooting/' | relative_url }}) |
 
-## Plugin configuration file
+## Interface versions and the ABI stamp
 
-The UDA server has a plugin configuration file that specifies how to load and use
-the plugins available to the server. The plugin configuration file is a comman separated
-text file with each line defined as:
+Two numbers decide whether a server will run a plugin.
 
-`NAME, TYPE, ENTRY_FUNC, LIBRARY, *, 1, 1, 1, DESC`
+* **Interface version** (1 or 2): which fields of `IDAM_PLUGIN_INTERFACE` the plugin may read. Version 2 adds verified
+  claims and host logging. It is set per plugin in the registration line
+  ([details]({{ '/plugins/registration/' | relative_url }}#interface-version)).
+* **ABI stamp** (`udaPluginAbiVersion`): the layout of the structures the plugin shares with the server. The server
+  loads only a library whose stamp is that of its own release, because a plugin built for another layout would corrupt
+  the server's memory. Including `plugins/pluginStructs.h` (which `plugins/udaPlugin.h` does) provides it in C and C++;
+  nothing needs to be written. The stamp must be in the library that defines the entry function, not one it links.
+  A plugin built for 2.9 is refused with a message saying it must be rebuilt, see
+  [API changes]({{ '/api_changes/plugin-interface-2.10/' | relative_url }}).
 
-Where:
+## Starting from the template
 
-- `NAME`: the name of the plugin — this is the name by which the client can call the call the plugin.
-- `TYPE`: the type of the plugin — should be `function` for the plugins defined here.
-- `ENTRY_FUNC`: the name of the plugin entry function.
-- `LIBRARY`: the file name of the compile shared library, including extension.
-- `DESC`: a short description of the plugin which is used by UDA when listing the plugins available. 
+`source/plugins/template` in the UDA repository holds `templatePlugin.cpp`, `templatePlugin.h` and a `CMakeLists.txt`
+that registers it as `TEMPLATEPLUGIN` (a test plugin, so a default server does not run it). Its `CMakeLists.txt` is for the UDA source tree (it uses `include( plugins )` and needs LibXml2): out of tree, copy the two
+sources and use the `CMakeLists.txt` of [Your first plugin]({{ '/plugins/quickstart/' | relative_url }}) instead. In the tree, copy the directory, rename
+the files and entry function, and drop `TEST_PLUGIN` from the `uda_plugin()` call so the plugin is registered. It is
+C++ with one static `TemplatePlugin` object, so state such as open file handles is kept between calls, and the
+`reset` request (and `plugin_interface->housekeeping`) frees it. It also answers the standard functions
+`help`, `version`, `builddate`, `defaultmethod` and `maxinterfaceversion`.
 
-Note:
+## Building against an installed UDA
 
-The other elements (`*, 1, 1, 1`) are not applicable to the `function` type plugins are should always be set
-to these values.
+Set `CMAKE_PREFIX_PATH` to a UDA installation that has the development headers, the client runtime and the plugin
+libraries (the `Plugin` component), and use the installed `uda_plugin()` helper:
 
-For example:
+```cmake
+find_package(UDA CONFIG REQUIRED COMPONENTS Plugin)
+uda_plugin(NAME DEMO LIBNAME demo_plugin ENTRY_FUNC demoPlugin INTERFACE_VERSION 2 SOURCES demo.cpp)
+```
 
-`HELP, function, helpPlugin, libhelp_plugin.dylib, *, 1, 1, 1, Service Discovery: list the details on all registered services, HELP::services()`
+The complete worked example is [Your first plugin]({{ '/plugins/quickstart/' | relative_url }}); every argument is in
+[uda_plugin() and linking]({{ '/plugins/cmake-reference/' | relative_url }}). Without CMake, `pkg-config --cflags --libs uda-plugins` (with `PKG_CONFIG_PATH` set to the `pkgconfig` directory under the UDA library directory: `lib/pkgconfig` in the `LEGACY` layout, `<libdir>/pkgconfig` in others). `INTERFACE_VERSION` defaults to 1.
 
-## Copying the template plugin
+## The deprecated plugin API
 
-The easies way to create a new plugin is to copy the `templatePlugin` from the UDA repository.
-Copy the template plugin directory `source/plugin/template` and rename as required. The directory contains
-the following files:
+Plugins written before interface version 2 report errors and log through library-global state (`RAISE_PLUGIN_ERROR`,
+`addIdamError()`, `UDA_LOG`, ...). They keep working until 3.0 through `libuda_plugins_legacy`. The replacements are
+in [Migrating a plugin to 2.10]({{ '/plugins/migrating/' | relative_url }}).
 
-- `CMakeLists.txt`: the CMake configuration file specifying how to build the plugin
-- `templatePlugin.h`: the plugin header file
-- `templatePlugin.cpp`: the plugin source file
+## Plugins shipped with UDA
 
-Now update the plugin:
+They are in `source/plugins`: `bytes`, `help`, `uda` (forwards requests to another server) and the test plugins.
+The installed SDK is exercised by `test/plugin_consumer`, which builds plugins outside the tree with
+`find_package(UDA CONFIG REQUIRED COMPONENTS Plugin)`.
 
-1. Rename the `templatePlugin.*` files to something that makes sense for your plugin and update
-the `CMakeLists.txt` file as appropriate.
-2. Change the entry function name in the source and header files from `templatePlugin(...)` to
-something that corresponds to your plugin, and update `CMakeLists.txt` accordingly.
-3. Implement the functionality required in the plugin.
+## Where each old section went
 
-The template plugin is written in C++ and uses a TemplatePlugin object to handle any of the function
-requests. The plugin object is static as data can be cached between calls to avoid having to repeat work,
-for example holding onto file handles to avoid re-opening files.
-
-You can use the structure as provided or implement the functionality however you desire as long as each call
-to the entry function handles the function requested and returns an error code accordingly.
+| Old section | Now |
+|---|---|
+| <span id="uda-plugin"></span>UDA plugin | [Creating a UDA plugin](#creating-a-uda-plugin) (the start of this page) |
+| <span id="structure-of-a-plugin"></span>Structure of a plugin | [The entry function](#the-entry-function) |
+| <span id="the-plugin-abi-stamp"></span>The plugin ABI stamp | [Interface versions and the ABI stamp](#interface-versions-and-the-abi-stamp) |
+| <span id="accessing-function-name-and-arguments"></span>Accessing function name and arguments | [Arguments and returning data]({{ '/plugins/arguments-and-data/' | relative_url }}) |
+| <span id="reporting-errors"></span>Reporting errors | [Errors, logging and calling other plugins]({{ '/plugins/errors-and-logging/' | relative_url }}#reporting-errors) |
+| <span id="using-the-shared-helpers"></span>Using the shared helpers | [Shared helpers]({{ '/plugins/errors-and-logging/' | relative_url }}#shared-helpers) |
+| <span id="linking"></span>Linking | [uda_plugin() and linking]({{ '/plugins/cmake-reference/' | relative_url }}#what-a-plugin-links) |
+| <span id="calling-other-plugins"></span>Calling other plugins | [Calling other plugins]({{ '/plugins/errors-and-logging/' | relative_url }}#calling-other-plugins) |
+| <span id="logging"></span>Logging | [Logging]({{ '/plugins/errors-and-logging/' | relative_url }}#logging) |
+| <span id="interface-versions"></span>Interface versions | [Registering a plugin]({{ '/plugins/registration/' | relative_url }}#interface-version) |
+| <span id="returning-data-from-a-plugin"></span>Returning data from a plugin | [Returning data]({{ '/plugins/arguments-and-data/' | relative_url }}#returning-data) |
+| <span id="plugin-configuration-file"></span>Plugin configuration file | [Registering a plugin]({{ '/plugins/registration/' | relative_url }}) |
+| <span id="copying-the-template-plugin"></span>Copying the template plugin | [Starting from the template](#starting-from-the-template) |

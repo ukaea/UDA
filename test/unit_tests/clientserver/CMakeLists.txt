@@ -1,0 +1,122 @@
+add_executable( test_manage_sockets manage_sockets.test.cpp )
+target_include_directories( test_manage_sockets PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_manage_sockets PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestManageSockets COMMAND test_manage_sockets )
+
+# CLIENT_BLOCK / SERVER_BLOCK layout across protocol versions (docs/protocol/protocol-11.md)
+add_executable( test_protocol_layout protocol_layout.test.cpp )
+target_include_directories( test_protocol_layout PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_protocol_layout PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestProtocolLayout COMMAND test_protocol_layout )
+
+add_executable( test_capnp_fallback capnp_fallback.test.cpp )
+target_include_directories( test_capnp_fallback PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_capnp_fallback PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCapnpFallback COMMAND test_capnp_fallback )
+
+add_executable( test_free_all free_all.test.cpp )
+target_include_directories( test_free_all PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_free_all PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestFreeAll COMMAND test_free_all )
+
+# udaResetProperty must clear only the named flag
+add_executable( test_client_properties client_properties.test.cpp )
+target_include_directories( test_client_properties PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_client_properties PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestClientProperties COMMAND test_client_properties )
+
+# A cache entry stores dimensions expanded, never as compression models
+add_executable( test_cache_dims cache_dims.test.cpp )
+target_include_directories( test_cache_dims PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_dims PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCacheDims COMMAND test_cache_dims )
+
+# Printing a data block whose rank is set but whose dimensions were never allocated
+add_executable( test_print_structs print_structs.test.cpp )
+target_include_directories( test_print_structs PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_print_structs PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestPrintStructs COMMAND test_print_structs )
+
+# A failed cache write does not fail the request
+add_executable( test_cache_write_failure cache_write_failure.test.cpp )
+target_include_directories( test_cache_write_failure PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_cache_write_failure PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestCacheWriteFailure COMMAND test_cache_write_failure )
+
+add_executable( test_batch_reply batch_reply.test.cpp )
+target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_batch_reply PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestBatchReply COMMAND test_batch_reply )
+
+# The installed client headers must stay includable from C (the java and idl wrappers are C): compile-only check
+add_library( test_c_headers OBJECT c_headers.c )
+target_include_directories( test_c_headers PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver ${CMAKE_BINARY_DIR}/source )
+target_link_libraries( test_c_headers PRIVATE client-static )
+
+# A write to a peer that has closed must neither raise SIGPIPE nor change the application's SIGPIPE handling.
+# The cases for the client's own write (clientWriteout) are always built; the one for client2's write function only where
+# client2 is (not in 2.10).
+add_executable( test_sigpipe_write sigpipe_write.test.cpp )
+target_include_directories( test_sigpipe_write PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_sigpipe_write PRIVATE client-static Catch2::Catch2WithMain )
+if( TARGET client2-static )
+  target_compile_definitions( test_sigpipe_write PRIVATE UDA_TEST_CLIENT2 )
+  target_link_libraries( test_sigpipe_write PRIVATE client2-static )
+endif()
+add_test( NAME TestSigpipeWrite COMMAND test_sigpipe_write )
+
+# The error stack length read from the wire is bounded by the array that holds the records
+add_executable( test_server_block_errors server_block_errors.test.cpp )
+target_include_directories( test_server_block_errors PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_server_block_errors PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestServerBlockErrors COMMAND test_server_block_errors )
+
+# Server-side expansion of environment variables in a request path (makeRequestBlock.cpp)
+add_executable( test_expand_environment expand_environment.test.cpp )
+target_include_directories( test_expand_environment PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_expand_environment PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestExpandEnvironment COMMAND test_expand_environment )
+
+# A string as long as the array it is decoded into is refused, not stored one byte past the end
+add_executable( test_xdr_string_limit xdr_string_limit.test.cpp )
+target_include_directories( test_xdr_string_limit PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_xdr_string_limit PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestXdrStringLimit COMMAND test_xdr_string_limit )
+
+# Structured data received from a peer is checked before it is used
+add_executable( test_structured_data_receive structured_data_receive.test.cpp )
+target_include_directories( test_structured_data_receive PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_structured_data_receive PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestStructuredDataReceive COMMAND test_structured_data_receive )
+
+# The operations of a server-side subset are converted without throwing: an unsupported or out of range one is an error
+add_executable( test_parse_operation parse_operation.test.cpp )
+target_include_directories( test_parse_operation PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_parse_operation PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestParseOperation COMMAND test_parse_operation )
+
+# Text of a request that does not fit the fixed fields it is copied to is refused (makeRequestBlock.cpp)
+add_executable( test_request_limits request_limits.test.cpp )
+target_include_directories( test_request_limits PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_request_limits PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestRequestLimits COMMAND test_request_limits )
+
+# A native long dimension decodes to the 32 bits that were on the wire, whatever the XDR library does with the rest
+add_executable( test_dim_decode dim_decode.test.cpp )
+target_include_directories( test_dim_decode PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_dim_decode PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestDimDecode COMMAND test_dim_decode )
+
+# A native long dimension with a value beyond 32 bits is sent as the 64-bit type, through the protocol
+add_executable( test_dim_wide dim_wide.test.cpp )
+target_include_directories( test_dim_wide PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_dim_wide PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestDimWide COMMAND test_dim_wide )
+
+# The dimension codec steps through every array by the width of its element (its own executable: it replaces xdr_vector)
+if( NOT WIN32 )
+  add_executable( test_dim_xdr_stride dim_xdr_stride.test.cpp )
+  target_include_directories( test_dim_xdr_stride PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_dim_xdr_stride PRIVATE client-static Catch2::Catch2WithMain )
+  add_test( NAME TestDimXdrStride COMMAND test_dim_xdr_stride )
+endif()

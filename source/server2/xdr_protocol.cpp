@@ -3,6 +3,7 @@
 #include "clientserver/xdrlib.h"
 #include "clientserver/protocol.h"
 #include "clientserver/errorLog.h"
+#include "clientserver/socketIO.h"
 #include "clientserver/udaErrors.h"
 #include "clientserver/udaTypes.h"
 #include "structures/struct.h"
@@ -11,6 +12,8 @@
 #endif
 
 #include <cerrno>
+#include <climits>
+#include <cstring>
 #include <unistd.h>
 
 #include <logging/logging.h>
@@ -25,15 +28,53 @@
 #endif
 
 #ifndef _WIN32
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
 #  include <sys/select.h>
+#  include <sys/socket.h>
 #else
-#  include <winsock.h>
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
 #endif
 
 constexpr int MinBlockTime = 1000;
 constexpr int MaxBlockTime = 10000;
 
 int serverSocket = 0;
+
+// Best effort: an fd that is not a TCP socket is left alone; errno and the error stack are untouched.
+static void set_nodelay(int fd)
+{
+    const int saved_errno = errno;
+    int on = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    errno = saved_errno;
+}
+
+// Called by the shared TLS reader (udaServerSSL.cpp); server2 does not use it.
+void serverNoteBytesReceived() {}
+
+// Called by the shared TLS reader and writer (udaServerSSL.cpp), which server2 shares with the server; the server's own
+// version is in server/writer.cpp, which server2 does not link. Same semantics: wait for the client's socket for up to
+// the idle limit (the client-supplied lifetime, clamped), record the time this wait took in server_tot_block_time (strictly
+// more than the limit on a timeout), and return true if the socket is ready.
+bool serverWaitForClient(int fd, bool for_write, IoData* io_data)
+{
+    const long long limit = udaIdleLimitMs(*io_data->server_timeout);
+    const long long start = udaMonotonicMs();
+    const int status = for_write ? udaWaitWritable(fd, limit) : udaWaitReadable(fd, limit);
+    const long long waited = udaMonotonicMs() - start;
+    const long long total = status == UDA_WAIT_TIMEOUT && waited <= limit ? limit + 1 : waited;
+    *io_data->server_tot_block_time = total > INT_MAX ? INT_MAX : static_cast<int>(total);
+
+    if (status == UDA_WAIT_TIMEOUT) {
+        UDA_LOG(UDA_LOG_DEBUG, "Total %s Wait Time Exceeds Lifetime Limit = %lld (ms). Closing server down.\n",
+                for_write ? "Write" : "Read", limit);
+    } else if (status == UDA_WAIT_ERROR) {
+        UDA_LOG(UDA_LOG_DEBUG, "Waiting for the client socket failed: %s. Closing server down.\n", strerror(errno));
+    }
+    return status == UDA_WAIT_READY;
+}
 
 void setSelectParms(int fd, fd_set* rfds, struct timeval* tv, int* server_tot_block_time)
 {
@@ -103,8 +144,6 @@ int server_write(void* iohandle, char* buf, int count)
     // This routine is only called when there is something to write back to the Client
 
     int rc = 0;
-    int BytesSent = 0;
-
     fd_set wfds;        // File Descriptor Set for Writing to the Socket
     timeval tv = {};
 
@@ -125,11 +164,7 @@ int server_write(void* iohandle, char* buf, int count)
 
     // Write to socket, checking for EINTR, as happens if called from IDL
 
-    while (BytesSent < count) {
-        while (((rc = (int)write(serverSocket, buf, count)) == -1) && (errno == EINTR)) {}
-        BytesSent += rc;
-        buf += rc;
-    }
+    rc = udaWriteAll(serverSocket, buf, count);    // continues after a short write
 
     return rc;
 }
@@ -154,6 +189,8 @@ void uda::XdrProtocol::create_streams()
 {
     server_output_.x_ops = nullptr;
     server_input_.x_ops = nullptr;
+    // Replies are several small writes; without NODELAY Nagle holds them for the client's delayed ACK.
+    set_nodelay(serverSocket);
 
 #if defined(SSLAUTHENTICATION)
     if (getUdaServerSSLDisabled()) {

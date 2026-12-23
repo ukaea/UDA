@@ -1,21 +1,72 @@
 #include "initPluginList.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstdlib>
+#include <limits>
 
 #include <cache/memcache.hpp>
 #include <clientserver/stringUtils.h>
+#include <clientserver/unique_resource.hpp>
 #include <server/serverPlugin.h>
 #include <fmt/format.h>
 
 #include "getPluginAddress.h"
+#include "pluginLoaderCore.h"
+
+#include <common/uda_env_options.hpp>
+#include <plugins/pluginAbiCheck.h>
+
+namespace {
+constexpr std::size_t initial_plugin_capacity = 8;
+}
+
+bool reservePluginList(PLUGINLIST* plugin_list, std::size_t required)
+{
+    const auto current = static_cast<std::size_t>(plugin_list->mcount);
+    if (required <= current) {
+        return true;
+    }
+
+    constexpr auto max_capacity = std::min<std::size_t>(
+            std::numeric_limits<int>::max(), std::numeric_limits<std::size_t>::max() / sizeof(PLUGIN_DATA));
+    if (required > max_capacity) {
+        return false;
+    }
+
+    const auto capacity = std::max({initial_plugin_capacity, required, std::min(current * 2, max_capacity)});
+    auto* entries = static_cast<PLUGIN_DATA*>(std::realloc(plugin_list->plugin, capacity * sizeof(PLUGIN_DATA)));
+    if (entries == nullptr) {
+        return false;
+    }
+    plugin_list->plugin = entries;
+    plugin_list->mcount = static_cast<int>(capacity);
+    return true;
+}
+
+// UDA_PLUGIN_LAZY_LOAD: register external plugins at start and load each at its first use (udaEnsurePluginLoaded).
+// A true value is 1, true, yes or on; unset, empty or false (0, false, no, off) loads at start. An unrecognised value
+// loads at start and is logged. Called once, as the list is initialised.
+static bool lazy_load_enabled()
+{
+    const bool lazy = uda::common::env_config::env_bool(
+        "UDA_PLUGIN_LAZY_LOAD", false, false,
+        [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); });
+    if (lazy && uda::common::env_config::plugin_fail_on_load(
+                    [](const std::string& message) { UDA_LOG(UDA_LOG_WARN, "%s\n", message.c_str()); })) {
+        UDA_LOG(UDA_LOG_WARN, "UDA_PLUGIN_FAIL_ON_LOAD has no effect at start with UDA_PLUGIN_LAZY_LOAD: a plugin "
+                              "that cannot be loaded is reported when it is first used\n");
+    }
+    return lazy;
+}
 
 void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
 {
-    // initialise the Plugin List and Allocate heap for the list
-
-    plugin_list->count = 0;
-    plugin_list->plugin = (PLUGIN_DATA*)malloc(REQUEST_PLUGIN_MCOUNT * sizeof(PLUGIN_DATA));
-    plugin_list->mcount = REQUEST_PLUGIN_MCOUNT;
+    *plugin_list = {};
+    if (!reservePluginList(plugin_list, initial_plugin_capacity)) {
+        UDA_ADD_ERROR(999, "Unable to allocate the server plugin list");
+        return;
+    }
 
     for (int i = 0; i < plugin_list->mcount; i++) {
         initPluginData(&plugin_list->plugin[i]);
@@ -33,7 +84,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
     strcpy(plugin_list->plugin[plugin_list->count].desc,
            "Generic Data Access request - no file format or server name specified, only the shot number");
     strcpy(plugin_list->plugin[plugin_list->count].example, R"(udaGetAPI("signal name", "12345"))");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     //----------------------------------------------------------------------------------------------------------------------
     // Complete Common Registration
@@ -50,13 +101,13 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
     int pluginCount = plugin_list->count;        // Number of internal plugins before adding server-side
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SERVERSIDE");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SSIDE");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     strcpy(plugin_list->plugin[plugin_list->count].format, "SS");
-    allocPluginList(plugin_list->count++, plugin_list);
+    ++plugin_list->count;
 
     for (int i = pluginCount; i < plugin_list->count; i++) {
         plugin_list->plugin[i].request = REQUEST_READ_GENERIC;
@@ -81,7 +132,6 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         char buffer[STRING_LENGTH];
         char* root;
         char* config = getenv("UDA_PLUGIN_CONFIG");            // Server plugin configuration file
-        FILE* conf = nullptr;
         const char* filename = "udaPlugins.conf";                // Default name
         std::string work;
 
@@ -101,12 +151,10 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         // Read the registration file
 
         errno = 0;
-        if ((conf = fopen(work.c_str(), "r")) == nullptr || errno != 0) {
+        uda::UniqueFile conf{fopen(work.c_str(), "r")};
+        if (!conf || errno != 0) {
             UDA_ADD_SYS_ERROR(strerror(errno));
             UDA_ADD_ERROR(999, "No Server Plugin Configuration File found!");
-            if (conf != nullptr) {
-                fclose(conf);
-            }
             return;
         }
 
@@ -131,12 +179,18 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
         cachePermission and publicUse may use one of the following values: "Y|N,1|0,T|F,True|False"
         */
 
-        while (fgets(buffer, STRING_LENGTH - 1, conf) != nullptr) {
+        const bool lazy_load = lazy_load_enabled();
+
+        while (fgets(buffer, STRING_LENGTH - 1, conf.get()) != nullptr) {
             convertNonPrintable2(buffer);
             LeftTrimString(TrimString(buffer));
             do {
                 if (buffer[0] == '#') break;
                 if (strlen(buffer) == 0) break;
+                if (!reservePluginList(plugin_list, static_cast<std::size_t>(plugin_list->count) + 1)) {
+                    UDA_ADD_ERROR(999, "Unable to grow the server plugin list");
+                    return;
+                }
                 char* next = buffer;
                 initPluginData(&plugin_list->plugin[plugin_list->count]);
                 for (int i = 0; i < 10; i++) {
@@ -209,7 +263,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                             }
                             break;
 
-                        case 5:    // Minimum Plugin Interface Version
+                        case 5:    // Maximum Plugin Interface Version supported by the plugin (default 1)
                             if (strlen(next) > 0) {
                                 plugin_list->plugin[plugin_list->count].interfaceVersion = (unsigned short)atoi(next);
                             }
@@ -274,6 +328,7 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                 plugin_list->plugin[plugin_list->count].request = REQUEST_READ_START + offset++;
                 plugin_list->plugin[plugin_list->count].pluginHandle = nullptr;            // Library handle: Not opened
                 plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_NOT_OPERATIONAL;  // Not yet available
+                rc = 0;    // A failure loading the previous entry must not mark this one as not operational
 
                 // Internal Serverside function ?
 
@@ -284,6 +339,17 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     plugin_list->plugin[plugin_list->count].request = REQUEST_READ_GENERIC;
                     plugin_list->plugin[plugin_list->count].external = UDA_PLUGIN_INTERNAL;
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
+                }
+
+                // Lazy loading (UDA_PLUGIN_LAZY_LOAD): register an external plugin as operational and open its library at
+                // its first use (udaEnsurePluginLoaded), so a server that never calls it never pays for loading it
+                {
+                    PLUGIN_DATA& entry = plugin_list->plugin[plugin_list->count];
+                    if (lazy_load && udaIsExternalLoadable(&entry)) {
+                        entry.status = UDA_PLUGIN_OPERATIONAL;
+                        ++plugin_list->count;
+                        break;
+                    }
                 }
 
                 // Check this library has not already been opened: Preserve the library handle for use if already opened.
@@ -336,15 +402,17 @@ void initPluginList(PLUGINLIST* plugin_list, ENVIRONMENT* environment)
                     }
                 }
 
+                // Operational, or refused for its plugin ABI (kept distinct so the client is told to rebuild it)
                 if (rc == 0) {
                     plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_OPERATIONAL;
+                } else if (rc == UDA_PLUGIN_ABI_REFUSED) {
+                    plugin_list->plugin[plugin_list->count].status = UDA_PLUGIN_ABI_REFUSED;
                 }
 
-                allocPluginList(plugin_list->count++, plugin_list);
+                ++plugin_list->count;
 
             } while (0);
         }
 
-        fclose(conf);
     }
 }

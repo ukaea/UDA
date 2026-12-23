@@ -1,0 +1,26 @@
+# Per-generator CPack settings, read by cpack once for each generator it runs (CPACK_GENERATOR is
+# the one running).
+
+if( CPACK_GENERATOR STREQUAL "DEB" OR CPACK_GENERATOR STREQUAL "RPM" )
+  # Install under the configured prefix, not the generator default (/usr), so the package contents
+  # match the UDA_INSTALL_FULL_* paths used for conffiles and baked into the configuration files.
+  set( CPACK_PACKAGING_INSTALL_PREFIX "@CMAKE_INSTALL_PREFIX@" )
+
+  if( CPACK_GENERATOR STREQUAL "DEB" )
+    # dpkg-shlibdeps must find UDA's own libraries (libuda_client.so.2.10 and so on): they are in the package, not on the
+    # system. CPackDeb runs it in the staging root and passes each CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS entry as -l,
+    # so the entry is the library directory as staged (the packaging prefix plus the library directory, or an absolute
+    # library directory under the root), without the leading slash. CPack before 3.20 ignores the variable, so there a DEB
+    # build still stops with "cannot find library libuda_*"; use CMake 3.20 or later.
+    set( _UDA_STAGED_LIBDIR "@UDA_INSTALL_LIBDIR@" )
+    if( NOT IS_ABSOLUTE "${_UDA_STAGED_LIBDIR}" )
+      set( _UDA_STAGED_LIBDIR "${CPACK_PACKAGING_INSTALL_PREFIX}/${_UDA_STAGED_LIBDIR}" )
+    endif()
+    string( REGEX REPLACE "^/+" "" _UDA_STAGED_LIBDIR "${_UDA_STAGED_LIBDIR}" )
+    set( CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${_UDA_STAGED_LIBDIR}" )
+  endif()
+elseif( CPACK_GENERATOR STREQUAL "TGZ" AND "@UDA_INSTALL_LAYOUT@" STREQUAL "SYSTEM" )
+  # The SYSTEM layout installs configuration to absolute destinations (e.g. /etc/uda). Archive
+  # generators only capture those through DESTDIR; the archive then holds paths from the root.
+  set( CPACK_SET_DESTDIR ON )
+endif()

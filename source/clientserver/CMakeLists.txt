@@ -21,6 +21,9 @@ include_directories(
   ${CMAKE_SOURCE_DIR}/source
 )
 
+include( UDAStrictFloat )
+uda_pin_floating_point( compressDim.cpp )
+
 set( SRC_FILES
   version.cpp
   allocData.cpp
@@ -31,6 +34,7 @@ set( SRC_FILES
   initStructs.cpp
   makeRequestBlock.cpp
   manageSockets.cpp
+  socketIO.cpp
   parseOperation.cpp
   parseXML.cpp
   printStructs.cpp
@@ -47,7 +51,24 @@ set( SRC_FILES
   xdrlib.cpp
   nameValueSubstitution.cpp
   udaStructs.cpp
+  udaDiagnostics.cpp
+  actionStructs.cpp
 #  utils.c
+)
+
+# Stateless helpers built into libuda_plugins (see the common objects below). Built with UDA_COMMON_BUILD: they must
+# report through an explicit UDA_DIAGNOSTICS context, as libuda_plugins has no error stack or logger of its own.
+set( COMMON_SRC_FILES
+  udaDiagnostics.cpp
+  actionStructs.cpp
+  allocData.cpp
+  compressDim.cpp
+  initStructs.cpp
+  makeRequestBlock.cpp
+  printStructs.cpp
+  stringUtils.cpp
+  udaStructs.cpp
+  udaTypes.cpp
 )
 
 set( HIERARCHICAL_SRC_FILES
@@ -88,6 +109,8 @@ set( HEADER_FILES
   xmlStructs.h
   export.h
   nameValueSubstitution.h
+  udaDiagnostics.h
+  actionStructs.h
 )
 
 if( APPLE )
@@ -118,20 +141,68 @@ elseif( TIRPC_FOUND )
 endif()
 
 add_library( clientserver-client-objects OBJECT ${SRC_FILES} ${HEADER_FILES} )
-target_link_libraries( clientserver-client-objects PUBLIC fmt::fmt )
+target_link_libraries( clientserver-client-objects PRIVATE fmt::fmt )
 
 if( NOT CLIENT_ONLY )
   add_library( clientserver-server-objects OBJECT ${SRC_FILES} )
   target_compile_definitions( clientserver-server-objects PUBLIC -DSERVERBUILD )
-  target_link_libraries( clientserver-server-objects PUBLIC fmt::fmt )
+  target_link_libraries( clientserver-server-objects PRIVATE fmt::fmt )
 
   add_library( fatclientserver-objects OBJECT ${SRC_FILES} )
   target_compile_definitions( fatclientserver-objects PUBLIC -DFATCLIENT )
-  target_link_libraries( fatclientserver-objects PUBLIC fmt::fmt )
+  target_link_libraries( fatclientserver-objects PRIVATE fmt::fmt )
 endif()
 
-file( GLOB HEADER_FILES "*.h" )
+########################################################################################################################
+# Common objects: the stateless subset of clientserver/ and structures/ that plugins need. They are built into the
+# plugin support library (libuda_plugins) and hold no error or log state, so plugins can use them without linking
+# the client or server libraries.
 
-install( FILES ${HEADER_FILES}
-  DESTINATION include/uda/clientserver
+if( NOT CLIENT_ONLY )
+  add_library( clientserver-common-objects OBJECT ${COMMON_SRC_FILES} )
+  target_compile_definitions( clientserver-common-objects PRIVATE UDA_COMMON_BUILD )
+  target_link_libraries( clientserver-common-objects PUBLIC fmt::fmt )
+endif()
+
+# The installed (public) headers, listed explicitly so that an internal header is never
+# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h.
+set( INSTALL_HEADER_FILES
+  allocData.h
+  allocXMLData.h
+  compressDim.h
+  copyStructs.h
+  errorLog.h
+  expand_path.h
+  export.h
+  initStructs.h
+  initXMLStructs.h
+  makeRequestBlock.h
+  manageSockets.h
+  memstream.h
+  mkstemp.h
+  nameValueSubstitution.h
+  parseOperation.h
+  parseXML.h
+  printStructs.h
+  protocol.h
+  protocolXML.h
+  protocolXML2.h
+  protocolXML2Put.h
+  readXDRFile.h
+  socketStructs.h
+  stringUtils.h
+  udaDefines.h
+  udaDiagnostics.h
+  udaErrors.h
+  udaStructs.h
+  udaTypes.h
+  userid.h
+  xdrHData.h
+  xdrlib.h
+  xmlStructs.h
+)
+
+install( FILES ${INSTALL_HEADER_FILES}
+  DESTINATION ${UDA_INSTALL_INCLUDEDIR}/clientserver
+  COMPONENT development
 )

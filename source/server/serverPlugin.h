@@ -12,6 +12,7 @@
 extern "C" {
 #endif
 
+// ABI compatibility only: nothing in UDA calls this; the list grows through reservePluginList().
 LIBRARY_API void allocPluginList(int count, PLUGINLIST* plugin_list);
 LIBRARY_API void freePluginList(PLUGINLIST* plugin_list);
 LIBRARY_API void initPluginData(PLUGIN_DATA* plugin);

@@ -25,12 +25,14 @@
 #include <clientserver/xdrlib.h>
 #include <structures/struct.h>
 #include <structures/accessors.h>
+#include <structures/sizeUserDefinedData.h>
 #include <cache/memcache.hpp>
 #include <version.h>
 
 #include "generateErrors.h"
 #include "getEnvironment.h"
 #include "udaClient.h"
+#include "connection.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -150,10 +152,20 @@ void udaLockThread()
     // Assign State for the current thread if previously registered
 
     if (id >= 0) {
-        putIdamServerSocket(idamState[id].socket);
+        // The socket this thread last used may be gone: closed since (a cancel, a closedown, a server that
+        // exited) while another thread opened a new one. Do not ask for it back: the environment then keeps
+        // the connection that is open, or a new one is made if none is.
+        if (isOpenSocket(idamState[id].socket)) {
+            putIdamServerSocket(idamState[id].socket);
+        }
         //putIdamClientEnvironment(&idamState[id].environment);
-        putIdamThreadClientBlock(&idamState[id].client_block);
-        putIdamThreadServerBlock(&idamState[id].server_block);
+        // The blocks hold real connection state (protocol versions) only once this thread has been through a
+        // handshake, so client_block.version > 0. A thread whose calls never connected keeps the current state,
+        // as a thread seen for the first time does; restoring its empty blocks would override the live versions.
+        if (idamState[id].client_block.version > 0) {
+            putIdamThreadClientBlock(&idamState[id].client_block);
+            putIdamThreadServerBlock(&idamState[id].server_block);
+        }
         // client_flags->flags = idamState[id].client_block.clientFlags;
         putIdamThreadLastHandle(idamState[id].lastHandle);
     } else {
@@ -293,12 +305,12 @@ static int findNewHandleIndex()
     return -1;
 }
 
-int udaGetNewDataHandle()
+static int newDataHandle(bool allow_reuse)
 {
     CLIENT_FLAGS* client_flags = udaClientFlags();
     int newHandleIndex = -1;
 
-    if ((client_flags->flags & CLIENTFLAG_REUSELASTHANDLE || client_flags->flags & CLIENTFLAG_FREEREUSELASTHANDLE) &&
+    if (allow_reuse && (client_flags->flags & (CLIENTFLAG_REUSELASTHANDLE | CLIENTFLAG_FREEREUSELASTHANDLE)) &&
         (newHandleIndex = getIdamThreadLastHandle()) >= 0) {
         if (client_flags->flags & CLIENTFLAG_FREEREUSELASTHANDLE) {
             udaFree(newHandleIndex);
@@ -323,6 +335,18 @@ int udaGetNewDataHandle()
     putIdamThreadLastHandle(newHandleIndex);
     return newHandleIndex;
 }
+
+int udaGetNewDataHandle()
+{
+    return newDataHandle(true);
+}
+
+#ifndef FATCLIENT
+int udaGetNewDataHandleWithoutReuse()
+{
+    return newDataHandle(false);
+}
+#endif
 
 //--------------------------------------------------------------
 /* Notes:
@@ -369,7 +393,7 @@ void setIdamPrivateFlag(unsigned int flag)
 void resetIdamPrivateFlag(unsigned int flag)
 {
     unsigned int* private_flags = udaPrivateFlags();
-    *private_flags &= !flag;
+    *private_flags &= ~flag;
 }
 
 //--------------------------------------------------------------
@@ -398,7 +422,7 @@ void udaSetClientFlag(unsigned int flag)
 void udaResetClientFlag(unsigned int flag)
 {
     CLIENT_FLAGS* client_flags = udaClientFlags();
-    client_flags->flags &= !flag;
+    client_flags->flags &= ~flag;
 }
 
 //--------------------------------------------------------------
@@ -484,6 +508,7 @@ void udaSetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) client_flags->flags |= CLIENTFLAG_FILECACHE;
         if (STR_IEQUALS(property, "dbOnly")) client_flags->flags |= CLIENTFLAG_DB_ONLY;
         if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags |= CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 1;
     }
 }
 
@@ -521,6 +546,7 @@ int udaGetProperty(const char* property)
         if (STR_IEQUALS(property, "fileCache")) return (int)(client_flags->flags & CLIENTFLAG_FILECACHE);
         if (STR_IEQUALS(property, "dbOnly")) return (int)(client_flags->flags & CLIENTFLAG_DB_ONLY);
         if (STR_IEQUALS(property, "idleTimeout")) return (int)(client_flags->flags & CLIENTFLAG_IDLE_TIMEOUT);
+        if (STR_IEQUALS(property, "noDimCompression")) return client_flags->no_dim_compression;
     }
     return 0;
 }
@@ -552,15 +578,16 @@ void udaResetProperty(const char* property)
     } else {
         if (STR_IEQUALS(property, "verbose")) udaSetLogLevel(UDA_LOG_NONE);
         if (STR_IEQUALS(property, "debug")) udaSetLogLevel(UDA_LOG_NONE);
-        if (STR_IEQUALS(property, "altData")) client_flags->flags &= !CLIENTFLAG_ALTDATA;
+        if (STR_IEQUALS(property, "altData")) client_flags->flags &= ~CLIENTFLAG_ALTDATA;
         if (STR_IEQUALS(property, "altRank")) client_flags->alt_rank = 0;
-        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= !CLIENTFLAG_REUSELASTHANDLE;
+        if (STR_IEQUALS(property, "reuseLastHandle")) client_flags->flags &= ~CLIENTFLAG_REUSELASTHANDLE;
         if (STR_IEQUALS(property, "freeAndReuseLastHandle")) {
-            client_flags->flags &= !CLIENTFLAG_FREEREUSELASTHANDLE;
+            client_flags->flags &= ~CLIENTFLAG_FREEREUSELASTHANDLE;
         }
-        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= !CLIENTFLAG_FILECACHE;
-        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= !CLIENTFLAG_DB_ONLY;
-        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= !CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "fileCache")) client_flags->flags &= ~CLIENTFLAG_FILECACHE;
+        if (STR_IEQUALS(property, "dbOnly")) client_flags->flags &= ~CLIENTFLAG_DB_ONLY;
+        if (STR_IEQUALS(property, "idleTimeout")) client_flags->flags &= ~CLIENTFLAG_IDLE_TIMEOUT;
+        if (STR_IEQUALS(property, "noDimCompression")) client_flags->no_dim_compression = 0;
     }
 }
 
@@ -592,6 +619,7 @@ void udaResetProperties()
     }
     client_flags->flags = 0;
     client_flags->alt_rank = 0;
+    client_flags->no_dim_compression = 0;
 }
 
 //! Return the client state associated with a specific data item
@@ -938,7 +966,23 @@ unsigned int getIdamTotalDataBlockSize(int handle)
     if (handle < 0 || (unsigned int)handle >= data_blocks.size()) return 0;
     // return data_blocks[handle].totalDataBlockSize;
     auto data_block = data_blocks[handle];
-    return countDataBlockSize(&data_block, &data_block.client_block);
+    unsigned long long count = countDataBlockSize64(&data_block, &data_block.client_block, nullptr, nullptr);
+
+    // Received structured data: data is the root tree node holding the SARRAY carrier, and the opaque block is a
+    // GENERAL_BLOCK with the client side malloc log and type list. Size the carried data, not the carrier.
+    if (data_block.opaque_type == UDA_OPAQUE_TYPE_STRUCTURES && data_block.opaque_block != nullptr &&
+            data_block.data != nullptr) {
+        auto general_block = (GENERAL_BLOCK*)data_block.opaque_block;
+        auto ntree = (NTREE*)data_block.data;
+        auto sarray = (SARRAY*)ntree->data;
+        if (sarray != nullptr && general_block->userdefinedtypelist != nullptr) {
+            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, sarray->type, 0);
+            count += udaSizeOfUserDefinedData(general_block->logmalloclist, general_block->userdefinedtypelist,
+                                              udt, sarray->data, sarray->count);
+        }
+    }
+
+    return uda_saturate_uint(count);
 }
 
 //!  returns the atomic or structure type id of the data object

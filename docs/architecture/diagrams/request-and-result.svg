@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="558" viewBox="0 0 840 558" role="img" aria-labelledby="title description">
+  <title id="title">UDA request, response, and native handle structures</title>
+  <desc id="description">A client block carries the request options and, from protocol 11, an optional bearer token. A request block contains one or more request entries. A server block carries status and errors. A data block list contains data blocks, each with axes. A client-owned result can be accessed through its handle until the handle is freed or reused.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8z" fill="#475569"/>
+    </marker>
+  </defs>
+  <style>
+    text { font: 15px system-ui, sans-serif; fill: #1e293b; }
+    .heading { font-size: 21px; font-weight: 700; }
+    .type { font: bold 16px ui-monospace, monospace; fill: #153c66; }
+    .label { font-size: 13px; fill: #475569; }
+    .box { fill: #eff6ff; stroke: #93b7df; }
+    .link { fill: none; stroke: #475569; stroke-width: 1.5px; marker-end: url(#arrow); }
+  </style>
+  <rect width="840" height="558" fill="#fff"/>
+  <text x="28" y="36" class="heading">Request</text>
+  <text x="442" y="36" class="heading">Response</text>
+
+  <rect x="28" y="57" width="366" height="79" rx="8" class="box"/>
+  <text x="46" y="84" class="type">CLIENT_BLOCK</text>
+  <text x="46" y="111">Client options; from v11 the bearer token</text>
+  <rect x="28" y="161" width="366" height="79" rx="8" class="box"/>
+  <text x="46" y="188" class="type">REQUEST_BLOCK</text>
+  <text x="46" y="215">Request entry count and array</text>
+  <path d="M206 240V282" class="link"/>
+  <text x="218" y="266" class="label">Contains one or more entries</text>
+  <rect x="28" y="282" width="366" height="83" rx="8" class="box"/>
+  <text x="46" y="311" class="type">REQUEST_DATA</text>
+  <text x="46" y="337">Signal, source, routing, and optional PUT blocks</text>
+
+  <rect x="442" y="57" width="370" height="79" rx="8" class="box"/>
+  <text x="460" y="84" class="type">SERVER_BLOCK</text>
+  <text x="460" y="111">Server status and error stack</text>
+  <rect x="442" y="161" width="370" height="79" rx="8" class="box"/>
+  <text x="460" y="188" class="type">DATA_BLOCK_LIST</text>
+  <text x="460" y="215">Result count and array on success</text>
+  <path d="M622 240V282" class="link"/>
+  <text x="634" y="266" class="label">Contains result blocks</text>
+  <rect x="442" y="282" width="370" height="83" rx="8" class="box"/>
+  <text x="460" y="311" class="type">DATA_BLOCK</text>
+  <text x="460" y="337">Typed payload, rank, dimensions, and errors</text>
+  <path d="M622 365V438" class="link"/>
+  <text x="634" y="405" class="label">One entry per axis</text>
+  <rect x="442" y="438" width="370" height="88" rx="8" class="box"/>
+  <text x="460" y="468" class="type">DIMS</text>
+  <text x="460" y="496">Axis length, coordinates, and coordinate errors</text>
+
+  <rect x="28" y="438" width="366" height="88" rx="8" class="box"/>
+  <text x="46" y="468" class="type">CLIENT DATA HANDLE</text>
+  <text x="46" y="496">Valid until the handle is freed or reused</text>
+  <path d="M206 438V399H490V365" class="link"/>
+  <text x="217" y="389" class="label">Refers to a decoded result</text>
+</svg>

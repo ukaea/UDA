@@ -33,3 +33,7 @@ extlib/portablexdr-4.9.1/configure
 /.idea/uda.iml
 /.vscode
 /.devcontainer
+__pycache__/
+/docs/architecture/.structurizr/
+/docs/architecture/workspace.json
+/docs/_site/

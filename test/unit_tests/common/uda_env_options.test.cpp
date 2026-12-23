@@ -132,3 +132,170 @@ SCENARIO( "uda options stored in env vars can be interpreted", "[uda-env]" )
 
     }
 }
+
+SCENARIO( "parse_bool separates true, false and not-a-boolean", "[uda-env]" )
+{
+    for (const char* text : {"1", "true", "yes", "on", "ON", "TRUE", "YeS"}) {
+        INFO( text );
+        REQUIRE( uda_env::parse_bool(text) == std::optional<bool>(true) );
+    }
+    for (const char* text : {"0", "false", "no", "off", "OFF", "FALSE", "FaLSe"}) {
+        INFO( text );
+        REQUIRE( uda_env::parse_bool(text) == std::optional<bool>(false) );
+    }
+    for (const char* text : {"", " ", "2", "fake", "TYPO", " on", "on ", "of"}) {
+        INFO( text );
+        REQUIRE( ! uda_env::parse_bool(text).has_value() );
+    }
+}
+
+SCENARIO( "env_bool gives each state of a setting one defined meaning", "[uda-env]" )
+{
+    const std::string name = "UDA_ENV_TEST_ENV_BOOL";
+    unsetenv(name.c_str());
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    GIVEN( "the variable is unset" )
+    {
+        THEN( "the unset value applies, without a warning" )
+        {
+            REQUIRE( uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( ! uda_env::env_bool(name, false, true, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is empty" )
+    {
+        EnvFixture env(name, "");
+        THEN( "it counts as unset" )
+        {
+            REQUIRE( uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is a recognised boolean" )
+    {
+        EnvFixture env(name, "Off");
+        THEN( "its value applies whatever the defaults are" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, true, warn) );
+            REQUIRE( warnings.empty() );
+        }
+    }
+    GIVEN( "the variable is not a boolean" )
+    {
+        EnvFixture env(name, "banana");
+        THEN( "the invalid value applies and one warning names the variable, the text and the value applied" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, false, warn) );
+            REQUIRE( warnings.size() == 1 );
+            REQUIRE( warnings[0].find(name) != std::string::npos );
+            REQUIRE( warnings[0].find("banana") != std::string::npos );
+            REQUIRE( warnings[0].find("using off") != std::string::npos );
+
+            REQUIRE( uda_env::env_bool(name, false, true, warn) );
+            REQUIRE( warnings.size() == 2 );
+            REQUIRE( warnings[1].find("using on") != std::string::npos );
+        }
+        THEN( "no sink is needed" )
+        {
+            REQUIRE( ! uda_env::env_bool(name, true, false) );
+        }
+    }
+}
+
+SCENARIO( "UDA_PLUGIN_FAIL_ON_LOAD is off unless asked for, and strict on invalid values", "[uda-env]" )
+{
+    const char* name = "UDA_PLUGIN_FAIL_ON_LOAD";
+    unsetenv(name);
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    uda_env::reset_plugin_fail_on_load();
+    REQUIRE( ! uda_env::plugin_fail_on_load(warn) );        // unset
+    {
+        EnvFixture env(name, "");
+        uda_env::reset_plugin_fail_on_load();
+        REQUIRE( ! uda_env::plugin_fail_on_load(warn) );    // empty
+    }
+    for (const char* value : {"1", "true", "YES", "on"}) {
+        EnvFixture env(name, value);
+        uda_env::reset_plugin_fail_on_load();
+        REQUIRE( uda_env::plugin_fail_on_load(warn) );
+    }
+    for (const char* value : {"0", "false", "No", "OFF"}) {  // was on: any value used to turn it on
+        EnvFixture env(name, value);
+        uda_env::reset_plugin_fail_on_load();
+        REQUIRE( ! uda_env::plugin_fail_on_load(warn) );
+    }
+    REQUIRE( warnings.empty() );
+    {
+        EnvFixture env(name, "maybe");
+        uda_env::reset_plugin_fail_on_load();
+        REQUIRE( uda_env::plugin_fail_on_load(warn) );
+        REQUIRE( warnings.size() == 1 );
+        // read once per process: later calls (one per plugin library) neither read again nor warn again
+        for (int i = 0; i < 5; ++i) {
+            REQUIRE( uda_env::plugin_fail_on_load(warn) );
+        }
+        REQUIRE( warnings.size() == 1 );
+        unsetenv(name);
+        REQUIRE( uda_env::plugin_fail_on_load(warn) );   // still the value read first
+        REQUIRE( warnings[0].find("maybe") != std::string::npos );
+        REQUIRE( warnings[0].find("using on") != std::string::npos );
+    }
+}
+
+SCENARIO( "evaluate_bool_param is env_bool with the default for unset and invalid", "[uda-env]" )
+{
+    const std::string name = "UDA_ENV_TEST_EVALUATE";
+    for (bool default_value : {true, false}) {
+        unsetenv(name.c_str());
+        REQUIRE( uda_env::evaluate_bool_param(name, default_value) == default_value );
+        { EnvFixture env(name, ""); REQUIRE( uda_env::evaluate_bool_param(name, default_value) == default_value ); }
+        { EnvFixture env(name, "banana"); REQUIRE( uda_env::evaluate_bool_param(name, default_value) == default_value ); }
+        { EnvFixture env(name, "on"); REQUIRE( uda_env::evaluate_bool_param(name, default_value) ); }
+        { EnvFixture env(name, "off"); REQUIRE( ! uda_env::evaluate_bool_param(name, default_value) ); }
+    }
+}
+
+SCENARIO( "UDA_SERVER_SESSION_ABORT: on when unset, a boolean when valid, off with a warning when not", "[uda-env]" )
+{
+    const char* name = "UDA_SERVER_SESSION_ABORT";
+    unsetenv(name);
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( uda_env::session_abort_enabled(warn) );
+    { EnvFixture env(name, ""); REQUIRE( uda_env::session_abort_enabled(warn) ); }
+    { EnvFixture env(name, "1"); REQUIRE( uda_env::session_abort_enabled(warn) ); }
+    { EnvFixture env(name, "0"); REQUIRE( ! uda_env::session_abort_enabled(warn) ); }
+    REQUIRE( warnings.empty() );
+    {
+        EnvFixture env(name, "banana");
+        REQUIRE( ! uda_env::session_abort_enabled(warn) );
+        REQUIRE( warnings.size() == 1 );
+        REQUIRE( warnings[0].find(name) != std::string::npos );
+        REQUIRE( warnings[0].find("banana") != std::string::npos );
+        REQUIRE( warnings[0].find("using off") != std::string::npos );
+    }
+}
+
+SCENARIO( "UDA_PLUGIN_FAIL_ON_LOAD warns at the first call with a sink, even if a call without one read it first", "[uda-env]" )
+{
+    const char* name = "UDA_PLUGIN_FAIL_ON_LOAD";
+    EnvFixture env(name, "perhaps");
+    uda_env::reset_plugin_fail_on_load();
+    std::vector<std::string> warnings;
+    const uda_env::WarnFn warn = [&] (const std::string& message) { warnings.push_back(message); };
+
+    REQUIRE( uda_env::plugin_fail_on_load() );          // e.g. the lazy-load check, which has no sink
+    REQUIRE( warnings.empty() );
+    REQUIRE( uda_env::plugin_fail_on_load(warn) );      // a later caller with a sink gets the warning
+    REQUIRE( warnings.size() == 1 );
+    REQUIRE( warnings[0].find("perhaps") != std::string::npos );
+    REQUIRE( uda_env::plugin_fail_on_load(warn) );
+    REQUIRE( warnings.size() == 1 );
+    uda_env::reset_plugin_fail_on_load();
+}

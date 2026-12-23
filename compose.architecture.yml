@@ -1,0 +1,23 @@
+services:
+  structurizr-local:
+    image: docker.io/structurizr/structurizr
+    container_name: structurizr-local
+    command: ["local"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./docs/architecture:/usr/local/structurizr:Z
+    restart: unless-stopped
+
+  structurizr-mcp:
+    image: docker.io/structurizr/mcp
+    container_name: structurizr-mcp
+    environment:
+      PORT: "3000"
+    command:
+      - "-dsl"
+      - "-plantuml"
+      - "-mermaid"
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped

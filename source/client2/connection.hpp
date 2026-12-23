@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include <clientserver/sessionCancel.h>
 #include <clientserver/socketStructs.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/export.h>
@@ -27,6 +28,12 @@ public:
         , socket_list()
     {}
     int open();
+
+    // Any thread or signal handler: abort the whole server session (see udaCancelAPI()).
+    bool cancel();
+    // Request thread: the session was aborted and must be closed before reuse.
+    bool cancelled() const { return canceller_.cancelled(); }
+
     int reconnect(XDR** client_input, XDR** client_output, time_t* tv_server_start, int* user_timeout);
     int create(XDR* client_input, XDR* client_output, const HostList& host_list);
     void close_down(ClosedownType type);
@@ -36,6 +43,7 @@ public:
 
 private:
     int client_socket = -1;
+    SessionCanceller canceller_;
     Environment& environment;
     std::vector<Sockets> socket_list;   // List of open sockets
 

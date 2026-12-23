@@ -1,12 +1,9 @@
 name: build and upload wheels
 
-# Currently we aim to test building python wheels for all pushes to feature and release branches
-# HOWEVER we only want to upload these wheels to testpypi for release candidates, which are considered
-# to be pushes to a release branch or to develop.
-# finally, we only push tagged releases to pypi proper. Note that only a subset of platforms are considered
-# for test builds and the full suite (including longer-running builds) is only run on pushes to tags. 
-# This is controlled using conditional statements for individual jobs and steps in this script. 
-on: 
+# Wheels are built for PRs targeting develop and pushes to develop, main, release branches and tags.
+# PRs build artifacts only; TestPyPI publication runs on configured push events.
+# Production PyPI publication runs only on tag pushes.
+on:
   push:
     tags:
       - '*'
@@ -14,7 +11,9 @@ on:
       - release/*
       - main
       - develop
-      - feature/*
+  pull_request:
+    branches:
+      - develop
 
 # prevent duplicate CI runs from separate triggers
 concurrency:
@@ -25,6 +24,9 @@ jobs:
   build_wheels:
     name: build ${{matrix.build-platform[2]}} wheels on ${{matrix.build-platform[0]}} ${{matrix.build-platform[1]}}
     runs-on: ${{matrix.build-platform[0]}}
+    env:
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
     strategy:
       fail-fast: false
       matrix:
@@ -36,32 +38,53 @@ jobs:
           - [ubuntu-latest, x86_64, manylinux2014_x86_64, 0.0]
           - [ubuntu-latest, x86_64, manylinux_2_28_x86_64, 0.0]
           - [ubuntu-latest, aarch64, manylinux_2_28_aarch64, 0.0]
-          - [macos-13, x86_64, macosx_x86_64, 13.0]
-          - [macos-14, arm64, macosx_arm64, 14.0]
+          # Source-built dependencies use the deployment target in the last column.
+          - [macos-15-intel, x86_64, macosx_x86_64, 13.0]
+          - [macos-15, arm64, macosx_arm64, 14.0]
           - [windows-latest, AMD64, win_amd64, 0.0]
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         # need git tags available for setuptools_scm to grab tags
         with:
           fetch-depth: 0
 
-      - uses: actions/github-script@v8
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
       - name: Set up QEMU
         if: runner.os == 'Linux'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: all
+
+      # vcpkg's built-in "files" binary cache (the x-gha backend has been removed from vcpkg),
+      # persisted with actions/cache. Cache keys are immutable, so each run that builds something
+      # saves under a unique key (workflow hash + run id/attempt/job); restore-keys pick the newest
+      # entry for this workflow hash, else for the triplet, so a changed package list reuses most builds.
+      - name: Create vcpkg binary cache directory
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir -p "$VCPKG_CACHE_DIR"
+
+      - name: Cache vcpkg packages
+        if: runner.os == 'Windows'
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          restore-keys: |
+            vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-
+            vcpkg-files-x64-windows-static-md-
+
+      # Anything in the cache dir newer than this marker was built by this run.
+      - name: Mark vcpkg cache restore point
+        if: runner.os == 'Windows'
+        shell: bash
+        run: touch "$RUNNER_TEMP/vcpkg-cache-marker"
 
       - name: install windows deps
         if: runner.os == 'Windows'
         run: >
-          vcpkg install --triplet x64-windows-static-md --binarysource="clear;x-gha,readwrite"
+          vcpkg install --triplet x64-windows-static-md
           libxml2
           capnproto
           boost-program-options
@@ -71,6 +94,26 @@ jobs:
           openssl
           dlfcn-win32
           spdlog 
+          curl[openssl]
+
+      - name: Check for new vcpkg packages
+        id: vcpkg-changed
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -n "$(find "$VCPKG_CACHE_DIR" -type f -newer "$RUNNER_TEMP/vcpkg-cache-marker" | head -n 1)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Cache keys are immutable, so each run saves under a unique key (restore-keys find the
+      # newest). Save only if this run built something, and even when the job failed, so
+      # packages built before a failure (e.g. a download 504) are kept for the rerun.
+      - name: Save vcpkg packages
+        if: always() && runner.os == 'Windows' && steps.vcpkg-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-windows-static-md-${{ hashFiles('.github/workflows/build_wheels.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
 
       - name: build uda on windows
         if: runner.os == 'Windows'
@@ -112,7 +155,7 @@ jobs:
          
       - name: build windows wheels
         if: runner.OS == 'Windows'
-        uses: pypa/cibuildwheel@v3.2.1
+        uses: pypa/cibuildwheel@v4.3.5
         with:
           package-dir: ${{github.workspace}}/install/python_installer
           config-file: ${{github.workspace}}/install/python_installer/pyproject.toml
@@ -122,7 +165,8 @@ jobs:
           CIBW_BUILD: cp3*-${{matrix.build-platform[2]}}
           # CIBW_SKIP: cp36* cp37* cp313*  
           CIBW_SKIP: cp36* cp37* 
-          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "delvewheel repair -w {dest_dir} {wheel} --add-path ${{github.workspace}}/install/lib"
+          # shared UDA and XDR DLLs are installed to bin (the .lib import libraries are in lib)
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "delvewheel repair -w {dest_dir} {wheel} --add-path ${{github.workspace}}/install/bin"
           CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel"
 
       - name: Build manylinux2014 wheels
@@ -132,21 +176,33 @@ jobs:
       # startsWith(github.ref, 'refs/tags/')
         if: >
           startswith(matrix.build-platform[2], 'manylinux2014') 
-        uses: pypa/cibuildwheel@v3.2.1
+        uses: pypa/cibuildwheel@v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
+          # show pip's own output when a build requirement fails to install
+          CIBW_BUILD_VERBOSITY: 1
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux2014
+          # numpy 2.3+ has no manylinux2014 wheels, and pip would otherwise fall back to building its
+          # source distribution, which this image's GCC cannot compile. Binary-only selects the newest
+          # numpy that has a wheel for this platform.
+          CIBW_ENVIRONMENT: PIP_ONLY_BINARY=numpy
           CIBW_ARCHS: ${{matrix.build-platform[1]}}
-          CIBW_BUILD: cp*-manylinux*
+          # NumPy >=2.3 wheels require glibc >=2.28. Keep newer Python builds in
+          # the manylinux_2_28 job, and select a compatible NumPy wheel here.
+          CIBW_BUILD: cp3{9,10,11,12,13}-manylinux*
           CIBW_SKIP: cp*-musllinux* *-musllinux*
+          # The TLS code needs OpenSSL >= 1.1.1 and CentOS 7's own is 1.0.2, so this uses EPEL's
+          # openssl11 (archived, x86_64 only; aarch64 wheels come from the manylinux_2_28 job).
           CIBW_BEFORE_ALL: >
             sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* && 
             sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-* &&
             yum update -y &&
-            yum install -y wget openssl-devel libxml2-devel libtirpc-devel  &&
+            yum install -y epel-release &&
+            sed -i -e 's/^metalink/#metalink/' -e 's|^#baseurl=.*|baseurl=https://archives.fedoraproject.org/pub/archive/epel/7/$basearch|' /etc/yum.repos.d/epel.repo &&
+            yum install -y wget openssl11-devel libxml2-devel libtirpc-devel curl-devel &&
             cd /tmp  &&
             wget https://github.com/fmtlib/fmt/archive/refs/tags/10.0.0.tar.gz  &&
             tar xzf 10.0.0.tar.gz  &&
@@ -167,13 +223,17 @@ jobs:
             cmake --build build  &&
             cmake --install build &&
             cd /tmp  &&
-            wget https://sourceforge.net/projects/boost/files/boost/1.80.0/boost_1_80_0.tar.gz &&
+            wget --tries=5 --retry-connrefused --waitretry=10 --timeout=60 https://archives.boost.io/release/1.80.0/source/boost_1_80_0.tar.gz &&
+            echo "4b2136f98bdd1f5857f1c3dea9ac2018effe65286cf251534b6ae20cc45e1847  boost_1_80_0.tar.gz" | sha256sum -c - &&
             tar xzf boost_1_80_0.tar.gz  &&
             cd boost_1_80_0  &&
             ./bootstrap.sh --prefix=/usr/local  &&
             ./b2 --without-python --prefix=/usr/local install &&
             cd /project  &&
-            cmake -B build -DNO_JAVA_WRAPPER=ON -DBUILD_SHARED_LIBS=ON -DSSLAUTHENTICATION=ON -DENABLE_CAPNP=ON -DCLIENT_ONLY=ON &&
+            cmake -B build -DNO_JAVA_WRAPPER=ON -DBUILD_SHARED_LIBS=ON -DSSLAUTHENTICATION=ON -DENABLE_CAPNP=ON -DCLIENT_ONLY=ON
+            -DOPENSSL_INCLUDE_DIR=/usr/include/openssl11
+            -DOPENSSL_SSL_LIBRARY=/usr/lib64/openssl11/libssl.so
+            -DOPENSSL_CRYPTO_LIBRARY=/usr/lib64/openssl11/libcrypto.so &&
             cmake --build build -j --config Release --target install &&
             cp -r /usr/local/python_installer/* /project/source/wrappers/python/ 
 
@@ -183,12 +243,14 @@ jobs:
           startswith(matrix.build-platform[2], 'manylinux_2_28') && 
           ! ( startswith(matrix.build-platform[1], 'aarch64') && 
           !startsWith(github.ref, 'refs/tags/') )
-        uses: pypa/cibuildwheel@v3.2.1
+        uses: pypa/cibuildwheel@v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          # show pip's own output when a build requirement fails to install
+          CIBW_BUILD_VERBOSITY: 1
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_ARCHS: ${{matrix.build-platform[1]}}
           CIBW_BUILD: cp*-manylinux*
@@ -197,7 +259,7 @@ jobs:
             dnf update -y &&
             dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-8.noarch.rpm &&
             dnf install -y boost1.78-devel openssl-devel libxml2-devel libtirpc-devel 
-            fmt fmt-devel spdlog spdlog-devel capnproto capnproto-devel &&
+            fmt fmt-devel spdlog spdlog-devel capnproto capnproto-devel libcurl-devel &&
             cd /project &&
             cmake -B build 
             -DBUILD_SHARED_LIBS=ON 
@@ -208,28 +270,38 @@ jobs:
             cmake --build build -j --config Release --target install &&
             cp -r /usr/local/python_installer/* /project/source/wrappers/python/ 
 
+      # Dependencies are built from source at the wheel's deployment target, not taken from
+      # Homebrew bottles (which target the runner's newest macOS). The cache skips the build
+      # when the same versions and target were built before.
+      - name: Cache macOS dependencies
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ${{github.workspace}}/macos-deps
+          key: macos-deps-${{ runner.arch }}-${{ matrix.build-platform[3] }}-${{ hashFiles('scripts/ci/build-macos-deps.sh') }}
+
+      - name: Build macOS dependencies from source
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{matrix.build-platform[3]}}
+        run: scripts/ci/build-macos-deps.sh ${{github.workspace}}/macos-deps ${{matrix.build-platform[3]}}
+
       - name: build uda on macos
         if: runner.os == 'macOS'
-        # note: it's recommended in cibuildwheel to build all deps from source in macos 
-        # instead of using homebrew as this way the wheel will be back-compatible with 
-        # other macos versions. MACOSX_DEPLOYMENT_TARGET will no longer be required if
-        # this change is made.
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{matrix.build-platform[3]}}
         run: >
-          brew update-reset && brew install
-          git
-          boost
-          openssl
-          cmake
-          libxml2
-          spdlog
-          capnp &&
           cd ${{github.workspace}} &&
-          cmake -B build 
-          -DBUILD_SHARED_LIBS=ON 
-          -DCMAKE_BUILD_TYPE=Release 
-          -DSSLAUTHENTICATION=ON 
-          -DENABLE_CAPNP=ON 
-          -DNO_JAVA_WRAPPER=ON 
+          cmake -B build
+          -DBUILD_SHARED_LIBS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=${{matrix.build-platform[3]}}
+          -DSSLAUTHENTICATION=ON
+          -DENABLE_CAPNP=ON
+          -DNO_JAVA_WRAPPER=ON
+          -DCMAKE_PREFIX_PATH=${{github.workspace}}/macos-deps
+          -DBOOST_ROOT=${{github.workspace}}/macos-deps
+          -DOPENSSL_ROOT_DIR=${{github.workspace}}/macos-deps
           -DCMAKE_INSTALL_PREFIX=$PWD/install
           -DCLIENT_ONLY=ON &&
           cmake --build build -j --config Release --target install &&
@@ -237,7 +309,7 @@ jobs:
 
       - name: Build macos wheels
         if: runner.os == 'macOS'
-        uses: pypa/cibuildwheel@v3.2.1
+        uses: pypa/cibuildwheel@v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
@@ -249,7 +321,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: ${{matrix.build-platform[3]}}
 
       - name: upload pyuda cibw build artifacts
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}
           path: ./wheelhouse/*.whl
@@ -267,7 +339,7 @@ jobs:
       - name: Upload uda build artifacts
       # only build and upload pure python wheels on a single runner
         if: runner.os == 'macOS' &&  startswith(matrix.build-platform[1], 'arm64')
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: uda-wheels
           path: ${{github.workspace}}/source/wrappers/python/uda/dist/*
@@ -284,7 +356,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           # unpacks all CIBW artifacts into dist/
           pattern: cibw-*
@@ -294,10 +366,8 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   upload_test_pypi:
-    # push test wheels to testpypi for all intermediate release candidates (release/*, develop, etc.) 
-    # but never for feature branches
-    if: >
-      github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/')
+    # Publish test wheels only for configured push events, never for pull requests.
+    if: github.event_name == 'push'
     needs: build_wheels
     runs-on: ubuntu-latest
     environment: 
@@ -305,7 +375,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           # unpacks all CIBW artifacts into dist/
           pattern: cibw-*
@@ -316,6 +386,10 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true
+          # a rerun after a partial upload must not fail on files that already exist
+          skip-existing: true
+          # sigstore outages should not fail test uploads
+          attestations: false
 
   upload_dummy_repo_to_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -327,7 +401,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           # unpacks all build artifacts into dist/
           name: uda-wheels
@@ -339,8 +413,7 @@ jobs:
           verbose: true
 
   upload_dummy_repo_to_testpypi:
-    if: >
-      github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/')
+    if: github.event_name == 'push'
     # only upload dummy repo if normal one exists
     needs: upload_test_pypi
     runs-on: ubuntu-latest
@@ -349,7 +422,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           # unpacks all build artifacts into dist/
           name: uda-wheels
@@ -359,3 +432,6 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true
+          skip-existing: true
+          # sigstore outages should not fail test uploads
+          attestations: false

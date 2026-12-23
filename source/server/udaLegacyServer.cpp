@@ -3,7 +3,10 @@
 *
 *---------------------------------------------------------------------------------------------------------------------*/
 
+#include <clientserver/socketIO.h>
 #include "udaLegacyServer.h"
+
+#include <clientserver/compressDimInternal.h>
 
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
@@ -357,7 +360,8 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                 auto request = &request_block.requests[i];
                 err = udaGetData(&depth, request, client_block, &data_block, &data_source, &signal_rec,
                                  &signal_desc, &actions_desc, &actions_sig, pluginlist, logmalloclist,
-                                 userdefinedtypelist, socket_list, protocolVersion);
+                                 userdefinedtypelist, socket_list, protocolVersion,
+                                 nullptr); // a protocol <= 6 client cannot carry a token, so no claims
             }
 
             UDA_LOG(UDA_LOG_DEBUG,
@@ -385,6 +389,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             // Server-Side Data Processing
 
             if (client_block.get_dimdble || client_block.get_timedble || client_block.get_scalar) {
+                if ((err = checkDimsBeforeProcessing(&data_block)) != 0) {
+                    break;
+                }
                 if (serverProcessing(client_block, &data_block) != 0) {
                     err = 779;
                     addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server-Side Processing Error");
@@ -431,21 +438,27 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
         //----------------------------------------------------------------------------
         // Start of Error Trap Loop #2
 
+        const int trap1_err = err;
+
         do {
             UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #2 Loop\n");
 
             //----------------------------------------------------------------------------
+            // An invalid compression model must be found before the Server Block is sent, so that the error reaches
+            // the client in it, and before the data header is written (the block is then sent empty), not part way
+            // through the record
+
+            if (int dim_err = prepareDimsForClient(&data_block)) {
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, dim_err,
+                             "Invalid compressed dimension model supplied by the data source");
+            }
+
+            //----------------------------------------------------------------------------
             // Send Server Error State
 
-            concatUdaError(&server_block.idamerrorstack); // Update Server State with Error Stack
-            closeUdaError();
+            udaMoveErrorsToServerBlock(&server_block, trap1_err);
 
             printServerBlock(server_block);
-
-            if (server_block.idamerrorstack.nerrors > 0) {
-                server_block.error = server_block.idamerrorstack.idamerror[0].code;
-                strcpy(server_block.msg, server_block.idamerrorstack.idamerror[0].msg);
-            }
 
             protocol_id = UDA_PROTOCOL_SERVER_BLOCK;
 
@@ -458,11 +471,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                 break;
             }
 
-            if (server_block.idamerrorstack.nerrors > 0) {
-                err = server_block.idamerrorstack.idamerror[0].code;
-            } else {
-                err = 0;
-            }
+            err = server_block.error;
 
             if (err != 0) {
                 UDA_LOG(UDA_LOG_DEBUG, "Error Forces Exiting of Server Error Trap #2 Loop\n");
@@ -598,6 +607,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
             UDA_LOG(UDA_LOG_DEBUG, "Sending Data Block Structure to Client\n");
 
             protocol_id = UDA_PROTOCOL_DATA_BLOCK_LIST;
+
+            // The protocol layer reads client requested transmission properties from the data block
+            data_block.client_block = client_block;
 
             if ((err = protocol(server_output, protocol_id, XDR_SEND, nullptr, logmalloclist, userdefinedtypelist,
                                 &data_block, protocolVersion, &log_struct_list, &io_data, private_flags,
@@ -752,7 +764,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
 
     UDA_LOG(UDA_LOG_DEBUG, "Server Shuting Down\n");
 
-    if (server_tot_block_time > 1000 * server_timeout) {
+    if (server_tot_block_time > udaIdleLimitMs(server_timeout)) {
         UDA_LOG(UDA_LOG_DEBUG, "Server Timeout after %d secs\n", server_timeout);
     }
 

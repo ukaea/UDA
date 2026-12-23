@@ -1,0 +1,52 @@
+# Brings up the whole local test rig: a disposable Keycloak with the uda-test realm,
+# and the dummy authorisation service that TESTPLUGIN::authorise() calls.
+#
+#   ./gen-test-certs.sh                   # once: a test CA and a server certificate in ./certs
+#   docker compose up -d --build
+#   ./run_matrix.sh
+#   docker compose down
+#
+# Keycloak is served over HTTPS (port 8443, the rig's test certificate) and its issuer is
+# https://localhost:8443/realms/<realm>; a plain-HTTP listener exists inside the container only, for its health check.
+#
+# If 8443 or 8765 is taken on this machine, export KEYCLOAK_PORT and/or AUTHZ_PORT for all
+# the commands: the scripts derive their URLs from the same variables.
+#
+# Everything here is bound to loopback and uses fixed, well-known test credentials.
+# It is for a developer machine or a CI runner. Never expose it.
+
+services:
+  keycloak:
+    build: .
+    container_name: uda-test-keycloak
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8443}:8443"
+    volumes:
+      - ./certs:/opt/keycloak/certs:ro
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-test-password
+      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/certs/server.pem
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/certs/server.key
+      # The issuer in every token. It must be the URL the UDA server and the clients reach Keycloak at.
+      KC_HOSTNAME: https://${KEYCLOAK_HOST:-localhost}:${KEYCLOAK_PORT:-8443}
+    healthcheck:
+      # The realm's discovery document answering is the signal that the import finished
+      # and the realm is actually serving.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && echo -e 'GET /realms/uda-test/.well-known/openid-configuration HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q jwks_uri <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 15s
+
+  authz:
+    image: python:3.12-slim
+    container_name: uda-test-authz
+    ports:
+      - "127.0.0.1:${AUTHZ_PORT:-8765}:8765"
+    volumes:
+      - ./authz_server.py:/srv/authz_server.py:ro
+    environment:
+      AUTHZ_HOST: 0.0.0.0
+      AUTHZ_ALLOWED_SUBJECT: alice@example.com
+    command: ["python3", "/srv/authz_server.py"]

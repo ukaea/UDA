@@ -1,0 +1,14 @@
+#!/bin/sh
+# Shared libraries are registered by the ldconfig trigger (see triggers), so no ldconfig call is needed here.
+set -e
+# Create the service user: neither dpkg nor systemd processes sysusers.d files on its own (debhelper adds this call to
+# a package's postinst). Quiet: there is no uda.conf when the package was built for an existing user
+# (UDA_SERVICE_USER), and a user that is really missing shows as the service failing to start.
+if [ "$1" = "configure" ] && command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers uda.conf >/dev/null 2>&1 || true
+fi
+# Create the server's log and runtime directories now rather than at the next boot (SYSTEM layout), owned by that user.
+if [ "$1" = "configure" ] && command -v systemd-tmpfiles >/dev/null 2>&1; then
+  systemd-tmpfiles --create uda.conf >/dev/null 2>&1 || true
+fi
+exit 0

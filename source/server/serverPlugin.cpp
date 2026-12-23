@@ -2,8 +2,16 @@
 * Identify the correct UDA Data Server Plugin
 *---------------------------------------------------------------------------------------------------------------------*/
 #include "serverPlugin.h"
+#include "pluginInterface.h"
+#include "initPluginList.h"
+#include "pluginLoaderCore.h"
+
+#ifndef FATCLIENT
+#  include "pluginStreamRedirect.hpp"
+#endif
 
 #include <cstdlib>
+#include <memory>
 #include <cerrno>
 #include <dlfcn.h>
 #include <cstring>
@@ -11,9 +19,6 @@
 #  include <unistd.h>
 #else
 #  include <winsock2.h>
-#  include <io.h>
-#  define dup _dup
-#  define dup2 _dup2
 #endif
 
 #include <cache/memcache.hpp>
@@ -25,35 +30,55 @@
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/protocol.h>
-#include <clientserver/mkstemp.h>
 #include <structures/struct.h>
-
-#define REQUEST_READ_START      1000
-#define REQUEST_PLUGIN_MCOUNT   100    // Maximum initial number of plugins that can be registered
-#define REQUEST_PLUGIN_MSTEP    10    // Increase heap by 10 records once the maximum is exceeded
 
 void allocPluginList(int count, PLUGINLIST* plugin_list)
 {
-    if (count >= plugin_list->mcount) {
-        plugin_list->mcount = plugin_list->mcount + REQUEST_PLUGIN_MSTEP;
-        plugin_list->plugin = (PLUGIN_DATA*)realloc((void*)plugin_list->plugin,
-                                                    plugin_list->mcount * sizeof(PLUGIN_DATA));
+    if (count >= plugin_list->mcount &&
+        !reservePluginList(plugin_list, static_cast<std::size_t>(count) + 1)) {
+        UDA_ADD_ERROR(999, "Unable to grow the server plugin list");
     }
 }
+
+namespace {
+
+// Lazy loading (UDA_PLUGIN_LAZY_LOAD): load the plugin at plugin_list[id] on first use. A failure marks it not
+// operational and is on the error stack; the callers' existing "plugin not usable" paths follow.
+void ensure_loaded(const PLUGINLIST* plugin_list, int id, const char* location)
+{
+#ifndef FATCLIENT
+    // Under a capture, so that the libraries' constructors do not write to the protocol stream
+    uda::PluginOutputCapture capture;
+    if (capture.status() != 0) {
+        UDA_LOG(UDA_LOG_ERROR, "Unable to redirect plugin output: plugin %s is not loaded\n",
+                plugin_list->plugin[id].format);
+        return;
+    }
+#endif
+    const UDA_DIAGNOSTICS diag = udaGlobalDiagnostics();
+    udaEnsurePluginLoadedAt(&const_cast<PLUGINLIST*>(plugin_list)->plugin[id], &diag, location);
+}
+
+} // namespace
 
 void resetPlugins(const PLUGINLIST* plugin_list)
 {
     REQUEST_DATA request_block;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
     initRequestData(&request_block);
     strcpy(request_block.function, "reset");
 
-    idam_plugin_interface.interfaceVersion = 1;
-    idam_plugin_interface.housekeeping = 1;            // Force a full reset
-    idam_plugin_interface.request_data = &request_block;
+    auto idam_plugin_interface = std::make_unique<IDAM_PLUGIN_INTERFACE>();
     for (int i = 0; i < plugin_list->count; i++) {
-        if (plugin_list->plugin[i].pluginHandle != nullptr) {
-            plugin_list->plugin[i].idamPlugin(&idam_plugin_interface);        // Call the housekeeping method
+        const PLUGIN_DATA* plugin = &plugin_list->plugin[i];
+        // Only plugins that are loaded and that udaInvokePlugin() will accept, so a reset records no errors
+        bool callable = plugin->pluginHandle != nullptr && plugin->idamPlugin != nullptr
+                        && udaNegotiatePluginInterfaceVersion(plugin, UDA_PLUGIN_INTERFACE_VERSION) != 0;
+        if (callable) {
+            udaInitHostPluginInterface(idam_plugin_interface.get());
+            idam_plugin_interface->housekeeping = 1;            // Force a full reset
+            idam_plugin_interface->request_data = &request_block;
+            idam_plugin_interface->pluginList = plugin_list;
+            udaInvokePlugin(idam_plugin_interface.get(), plugin);   // Call the housekeeping method
         }
     }
 }
@@ -115,113 +140,6 @@ void printPluginList(FILE* fd, const PLUGINLIST* plugin_list)
         fprintf(fd, "cachePermission : %d\n", plugin_list->plugin[i].cachePermission);
         fprintf(fd, "interfaceVersion: %d\n\n", plugin_list->plugin[i].interfaceVersion);
     }
-}
-
-int udaServerRedirectStdStreams(bool reset, bool cleanup)
-{
-    // Any OS messages will corrupt xdr streams so re-divert IO from plugin libraries to a temporary file
-
-    // Multi platform compliance
-    static int original_std_fd = 0;
-    static int original_err_fd = 0;
-    static FILE* plugin_redirect_fh = nullptr;
-    static bool is_specified_redirect_file = false;
-
-    static char mksdir_template[MAXPATH] = { 0 };
-    static char temp_file[MAXPATH] = { 0 };
-
-    if (cleanup) {
-        UDA_LOG(UDA_LOG_DEBUG, "Closing redirect file\n");
-
-        errno = 0;
-        int rc = fclose(plugin_redirect_fh);
-        if (rc) {
-            int err = errno;
-            UDA_THROW_ERROR(err, strerror(err));
-        }
-
-        plugin_redirect_fh = nullptr;
-
-        if (!is_specified_redirect_file) {
-            UDA_LOG(UDA_LOG_DEBUG, "Removing temporary file\n");
-
-            errno = 0;
-            rc = remove(temp_file);    // Delete the temporary file
-            if (rc) {
-                int err = errno;
-                UDA_THROW_ERROR(err, strerror(err));
-            }
-        }
-
-        mksdir_template[0] = '\0';
-        temp_file[0] = '\0';
-
-        return 0;
-    }
-
-    if (!reset) {
-        if (plugin_redirect_fh != nullptr) {
-            // Multi platform compliance
-            //stdout = plugin_redirect_fh;                                  // Redirect all IO to a temporary file
-            //stderr = plugin_redirect_fh;
-            dup2(fileno(plugin_redirect_fh), fileno(stdout));
-            dup2(fileno(plugin_redirect_fh), fileno(stderr));
-            return 0;
-        }
-
-        // Multi platform compliance
-        //original_std_fd = stdout;                                 // Retain current values
-        //original_err_fd = stderr;
-        original_std_fd = dup(fileno(stdout));
-        original_err_fd = dup(fileno(stderr));
-
-        UDA_LOG(UDA_LOG_DEBUG, "Redirect standard output to temporary file\n");
-
-        const char* redirect_file = getenv("UDA_PLUGIN_REDIRECT_FILE");
-        errno = 0;
-
-        if (redirect_file == nullptr) {
-            if (mksdir_template[0] == '\0') {
-                is_specified_redirect_file = false;
-                const char* redirect_dir = getenv("UDA_PLUGIN_REDIRECT_DIR");
-                if (redirect_dir != nullptr) {
-                    snprintf(mksdir_template, MAXPATH, "%s/idamPLUGINXXXXXX", redirect_dir);
-                } else {
-                    strcpy(mksdir_template, "/tmp/idamPLUGINXXXXXX");
-                }
-            }
-
-            strcpy(temp_file, mksdir_template);
-            int fd = mkstemp(temp_file);
-            if (fd < 0 || errno != 0) {
-                int err = (errno != 0) ? errno : 994;
-                UDA_THROW_ERROR(err, "Unable to Obtain a Temporary File Name");
-            }
-            plugin_redirect_fh = fdopen(fd, "a");
-        } else {
-            strcpy(temp_file, redirect_file);
-            plugin_redirect_fh = fopen(temp_file, "w");
-        }
-
-        // Open the message Trap
-        if (plugin_redirect_fh == nullptr || errno != 0) {
-            UDA_THROW_ERROR(999, "Unable to Trap Plugin Error Messages.");
-        }
-
-        // Multi platform compliance
-        dup2(fileno(plugin_redirect_fh), fileno(stdout));
-        dup2(fileno(plugin_redirect_fh), fileno(stderr));
-    } else {
-        if (plugin_redirect_fh != nullptr) {
-            UDA_LOG(UDA_LOG_DEBUG, "Resetting original file handles\n");
-
-            // Multi platform compliance
-            dup2(original_std_fd, fileno(stdout));
-            dup2(original_err_fd, fileno(stderr));
-        }
-    }
-
-    return 0;
 }
 
 // 1. open configuration file
@@ -342,6 +260,10 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
                 UDA_LOG(UDA_LOG_DEBUG, "plugin_list->plugin[id].idamPlugin   != nullptr = %d\n",
                         plugin_list->plugin[id].idamPlugin != nullptr);
             }
+            if (id >= 0 && plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
+                !environment->external_user) {
+                ensure_loaded(plugin_list, id, __func__);    // lazy loading: this is its first use
+            }
             if (id >= 0 &&
                 plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
                 !environment->external_user &&
@@ -394,7 +316,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     int err, rc;
     DATA_BLOCK data_block;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
+    IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
 
     // Initialise the Data Block
 
@@ -402,19 +324,13 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "Creating plugin interface\n");
 
-    // Check the Interface Compliance
-
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
-        UDA_THROW_ERROR(999, "The Provenance Plugin's Interface Version is not Implemented.");
-    }
-
     USERDEFINEDTYPELIST userdefinedtypelist;
     initUserDefinedTypeList(&userdefinedtypelist);
 
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = client_block;
@@ -427,12 +343,16 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
     idam_plugin_interface.pluginList = plugin_list;
     idam_plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     idam_plugin_interface.logmalloclist = &logmalloclist;
-    idam_plugin_interface.error_stack.nerrors = 0;
 
     // Redirect Output to temporary file if no file handles passed
 
-    bool reset = false;
-    if ((err = udaServerRedirectStdStreams(reset)) != 0) {
+#ifdef FATCLIENT
+    err = udaServerRedirectStdStreams(false);
+#else
+    uda::PluginOutputCapture capture;
+    err = capture.status();
+#endif
+    if (err != 0) {
         UDA_THROW_ERROR(err, "Error Redirecting Plugin Message Output");
     }
 
@@ -440,7 +360,7 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     UDA_LOG(UDA_LOG_DEBUG, "entering the provenance plugin\n");
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     UDA_LOG(UDA_LOG_DEBUG, "returned from the provenance plugin\n");
 
@@ -462,8 +382,12 @@ int udaProvenancePlugin(CLIENT_BLOCK* client_block, REQUEST_DATA* original_reque
 
     // Reset Redirected Output
 
-    reset = true;
-    if ((rc = udaServerRedirectStdStreams(reset)) != 0 || err != 0) {
+#ifdef FATCLIENT
+    rc = udaServerRedirectStdStreams(true);
+#else
+    rc = capture.restore();
+#endif
+    if (rc != 0 || err != 0) {
         if (rc != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, rc, "Error Resetting Redirected Plugin Message Output");
         }
@@ -501,6 +425,9 @@ int udaServerMetaDataPluginId(const PLUGINLIST* plugin_list, const ENVIRONMENT* 
     char* env = nullptr;
     if ((env = getenv("UDA_METADATA_PLUGIN")) != nullptr) {        // Must be set in the server startup script
         int id = findPluginIdByFormat(env, plugin_list);        // Must be defined in the server plugin configuration file
+        if (id >= 0 && plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION) {
+            ensure_loaded(plugin_list, id, __func__);    // lazy loading: this is its first use
+        }
         if (id >= 0 &&
             plugin_list->plugin[id].plugin_class == UDA_PLUGIN_CLASS_FUNCTION &&
             plugin_list->plugin[id].status == UDA_PLUGIN_OPERATIONAL &&
@@ -542,13 +469,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
                             const ENVIRONMENT* environment)
 {
     int err, rc;
-    IDAM_PLUGIN_INTERFACE idam_plugin_interface;
-
-    // Check the Interface Compliance
-
-    if (plugin_list->plugin[plugin_id].interfaceVersion > 1) {
-        UDA_THROW_ERROR(999, "The Plugin's Interface Version is not Implemented.");
-    }
+    IDAM_PLUGIN_INTERFACE idam_plugin_interface = {};
 
     DATA_BLOCK data_block;
     initDataBlock(&data_block);
@@ -560,7 +481,7 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     LOGMALLOCLIST logmalloclist;
     initLogMallocList(&logmalloclist);
 
-    idam_plugin_interface.interfaceVersion = 1;
+    udaInitHostPluginInterface(&idam_plugin_interface);
     idam_plugin_interface.pluginVersion = 0;
     idam_plugin_interface.data_block = &data_block;
     idam_plugin_interface.client_block = nullptr;
@@ -573,23 +494,31 @@ int udaServerMetaDataPlugin(const PLUGINLIST* plugin_list, int plugin_id, REQUES
     idam_plugin_interface.pluginList = plugin_list;
     idam_plugin_interface.userdefinedtypelist = &userdefinedtypelist;
     idam_plugin_interface.logmalloclist = &logmalloclist;
-    idam_plugin_interface.error_stack.nerrors = 0;
 
     // Redirect Output to temporary file if no file handles passed
 
-    bool reset = false;
-    if ((err = udaServerRedirectStdStreams(reset)) != 0) {
+#ifdef FATCLIENT
+    err = udaServerRedirectStdStreams(false);
+#else
+    uda::PluginOutputCapture capture;
+    err = capture.status();
+#endif
+    if (err != 0) {
         UDA_THROW_ERROR(err, "Error Redirecting Plugin Message Output");
     }
 
     // Call the plugin (Error handling is managed within)
 
-    err = plugin_list->plugin[plugin_id].idamPlugin(&idam_plugin_interface);
+    err = udaInvokePlugin(&idam_plugin_interface, &plugin_list->plugin[plugin_id]);
 
     // Reset Redirected Output
 
-    reset = true;
-    if ((rc = udaServerRedirectStdStreams(reset)) != 0 || err != 0) {
+#ifdef FATCLIENT
+    rc = udaServerRedirectStdStreams(true);
+#else
+    rc = capture.restore();
+#endif
+    if (rc != 0 || err != 0) {
         if (rc != 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, rc, "Error Resetting Redirected Plugin Message Output");
         }

@@ -1,0 +1,12 @@
+# Register the shared libraries (rpmlint requires ldconfig in any %post of a library package).
+/sbin/ldconfig
+# Create the service user: rpm does not process sysusers.d files on its own on the older distributions (RHEL 8).
+# Quiet: there is no uda.conf when the package was built for an existing user (UDA_SERVICE_USER), and a user that is
+# really missing shows as the service failing to start.
+if command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers uda.conf >/dev/null 2>&1 || true
+fi
+# Create the server's log and runtime directories now rather than at the next boot (SYSTEM layout), owned by that user.
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+  systemd-tmpfiles --create uda.conf >/dev/null 2>&1 || true
+fi

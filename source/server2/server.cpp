@@ -246,7 +246,7 @@ void uda::Server::loop()
 
         UDA_LOG(UDA_LOG_DEBUG, "Handle Request Error: %d [%d]\n", err, (int)fatal_error_);
 
-        err = report_to_client();
+        err = report_to_client(err);
 
         UDA_LOG(UDA_LOG_DEBUG, "Data structures sent to client\n");
         UDA_LOG(UDA_LOG_DEBUG, "Report To Client Error: %d [%d]\n", err, (int)fatal_error_);
@@ -701,15 +701,17 @@ int uda::Server::handle_request()
     return err;
 }
 
-unsigned int count_data_block_list_size(std::vector<DataBlock>& data_blocks, ClientBlock* client_block)
+unsigned int count_data_block_list_size(std::vector<DataBlock>& data_blocks, ClientBlock* client_block,
+                                        LogMallocList* log_malloc_list, UserDefinedTypeList* user_defined_type_list)
 {
-    unsigned int total = 0;
+    unsigned long long total = 0;
     for (auto& data_block : data_blocks) {
-        unsigned int count = countDataBlockSize(&data_block, client_block);
-        data_block.totalDataBlockSize = count;
+        unsigned long long count =
+                countDataBlockSize64(&data_block, client_block, log_malloc_list, user_defined_type_list);
+        data_block.totalDataBlockSize = uda_saturate_uint(count);
         total += count;
     }
-    return total;
+    return uda_saturate_uint(total);
 }
 
 void print_data_blocks(const std::vector<DataBlock>& data_blocks)
@@ -724,26 +726,20 @@ void print_data_blocks(const std::vector<DataBlock>& data_blocks)
     }
 }
 
-int uda::Server::report_to_client()
+int uda::Server::report_to_client(int request_err)
 {
     //----------------------------------------------------------------------------
-    // Gather Server Error State
+    // Gather Server Error State: the header and the decision to skip the data payload below are both driven from it
 
-    // Update Server State with Error Stack
-    concatUdaError(&server_block_.idamerrorstack);
-    closeUdaError();
+    udaMoveErrorsToServerBlock(&server_block_, request_err);
 
     int err = 0;
-
-    if (server_block_.idamerrorstack.nerrors > 0) {
-        server_block_.error = server_block_.idamerrorstack.idamerror[0].code;
-        strcpy(server_block_.msg, server_block_.idamerrorstack.idamerror[0].msg);
-    }
 
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
 
-    total_datablock_size_ = count_data_block_list_size(data_blocks_, &client_block_);
+    total_datablock_size_ = count_data_block_list_size(data_blocks_, &client_block_, log_malloc_list_,
+                                                       user_defined_type_list_);
 
     printServerBlock(server_block_);
 
@@ -752,8 +748,8 @@ int uda::Server::report_to_client()
 
     err = protocol_.send_server_block(server_block_, log_malloc_list_, user_defined_type_list_);
 
-    if (server_block_.idamerrorstack.nerrors > 0) {
-        err = server_block_.idamerrorstack.idamerror[0].code;
+    if (err == 0) {
+        err = server_block_.error;
     }
 
     if (err != 0) {
@@ -769,9 +765,7 @@ int uda::Server::report_to_client()
     }
 
     if (client_block_.get_meta) {
-        total_datablock_size_ +=
-                sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
-                sizeof(SIGNAL_DESC);
+        // Meta data sizes are already included by count_data_block_list_size
 
         err = protocol_.send_meta_data(metadata_block_, log_malloc_list_, user_defined_type_list_);
         if (err != 0) {
@@ -829,6 +823,23 @@ void uda::Server::handshake_client()
         return;
     }
 
+    // server2 has no bearer-token gate. If the operator asked for token authentication,
+    // refuse rather than silently serving every client unauthenticated. The error goes
+    // back in the server block so the client sees why.
+    bool auth_refused = false;
+    if (const char* auth_env = getenv("UDA_SERVER_AUTHENTICATION"); auth_env != nullptr && auth_env[0] != '\0') {
+        const std::string msg = fmt::format(
+            "Authentication requested by UDA_SERVER_AUTHENTICATION={} but this server (server2) "
+            "does not support token authentication. Use the standard UDA server, or unset "
+            "UDA_SERVER_AUTHENTICATION.", auth_env);
+        UDA_LOG(UDA_LOG_ERROR, "%s\n", msg.c_str());
+        UDA_ADD_ERROR(999, msg.c_str());
+        concatUdaError(&server_block_.idamerrorstack);
+        server_block_.error = 999;
+        snprintf(server_block_.msg, sizeof(server_block_.msg), "%s", msg.c_str());
+        auth_refused = true;
+    }
+
     // Flush (mark as at EOF) the input socket buffer (not all client state data may have been read - version dependent)
 
     // Protocol Version: Lower of the client and server version numbers
@@ -850,6 +861,11 @@ void uda::Server::handshake_client()
     err = protocol_.flush();
     if (err != 0) {
         throw server::ProtocolError{"Failed to flush protocol"};
+    }
+
+    if (auth_refused) {
+        server_closedown_ = true;
+        return;
     }
 
     // If the protocol version is legacy (<=6), then divert full control to a legacy server

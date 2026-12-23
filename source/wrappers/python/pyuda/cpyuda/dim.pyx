@@ -19,50 +19,37 @@ cdef class Dim:
         self._data_type = data_type
 
     def label(self):
-        cdef const char* label = uda.getIdamDimLabel(int(self._handle), self._num)
+        cdef const char* label = uda.getIdamDimLabel(checked_handle_id(self._handle), self._num)
         return label.decode(errors='replace')
 
     def units(self):
-        cdef const char* units = uda.getIdamDimUnits(int(self._handle), self._num)
+        cdef const char* units = uda.getIdamDimUnits(checked_handle_id(self._handle), self._num)
         return units.decode(errors='replace')
 
-    cdef int _size(self):
-        cdef int size = uda.getIdamDimNum(int(self._handle), self._num)
-        return size
-
-    cdef int _type(self):
-        cdef int type = uda.getIdamDimType(int(self._handle), self._num)
-        return type
-
     def type(self):
-        cdef int type
+        cdef int handle_id = checked_handle_id(self._handle)
         if self._data_type == DataType.DATA:
-            type = uda.getIdamDimType(int(self._handle), self._num)
-        else:
-            type = uda.getIdamDimErrorType(int(self._handle), self._num)
-        return type
+            return uda.getIdamDimType(handle_id, self._num)
+        return uda.getIdamDimErrorType(handle_id, self._num)
 
-    cdef const char* _data(self):
-        cdef const char* data
+    cdef const char* _data(self, int handle_id):
         if self._data_type == DataType.DATA:
-            data = uda.getIdamDimData(int(self._handle), self._num)
-        else:
-            data = uda.getIdamDimError(int(self._handle), self._num)
-        return data
+            return uda.getIdamDimData(handle_id, self._num)
+        return uda.getIdamDimError(handle_id, self._num)
 
     def data(self):
-        cdef const char* data = self._data()
-        cdef int size = self._size()
-        cdef int type = self._type()
+        cdef int handle_id = checked_handle_id(self._handle)
+        cdef const char* data = self._data(handle_id)
         cdef np.npy_intp shape[1]
-        shape[0] = <np.npy_intp> size
-        cdef int numpy_type = uda_type_to_numpy_type(type)
+        shape[0] = uda.getIdamDimNum(handle_id, self._num)
+        cdef int numpy_type = uda_type_to_numpy_type(uda.getIdamDimType(handle_id, self._num))
         arr = np.PyArray_SimpleNewFromData(1, shape, numpy_type, <void*> data)
         np.PyArray_SetBaseObject(arr, self._handle)
         Py_INCREF(self._handle)
         return arr
 
     def bytes(self):
-        cdef const char* data = self._data()
-        cdef int size = self._size()
+        cdef int handle_id = checked_handle_id(self._handle)
+        cdef const char* data = self._data(handle_id)
+        cdef int size = uda.getIdamDimNum(handle_id, self._num)
         return PyBytes_FromStringAndSize(data, size)

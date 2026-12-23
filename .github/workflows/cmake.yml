@@ -1,5 +1,8 @@
 name: Build
 
+env:
+  CONFIG: Release
+
 on:
   push:
     branches:
@@ -21,9 +24,10 @@ concurrency:
 jobs:
   build:
     strategy:
+      # one flaky job (e.g. a network failure) must not cancel the others
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        release: [Release]
         ssl: [ON, OFF]
         client-only: [ON, OFF]
         capnp: [ON, OFF]
@@ -37,18 +41,19 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    env:
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+
     defaults:
       run:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/github-script@v8
+      - uses: actions/checkout@v7
         with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Install linux dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -63,6 +68,7 @@ jobs:
           libtirpc-dev
           pkg-config
           libxml2-dev
+          liblzma-dev
           libspdlog-dev
           ninja-build
           capnproto
@@ -70,24 +76,28 @@ jobs:
           python3-dev
           python3-pip
           python3-venv
+          libcurl4-openssl-dev
 
       # Capnproto package on Ubuntu 24.04 has broken CMake file
       - name: Fix Capnproto on Ubuntu
         if: matrix.os == 'ubuntu-latest'
-        run: >
-          sudo sed -i 's/if (yes)  # WITH_LIBATOMIC/if (no)  # WITH_LIBATOMIC/' \
-            /usr/lib/x86_64-linux-gnu/cmake/CapnProto/CapnProtoConfig.cmake
-
+        run: |
+          file=/usr/lib/x86_64-linux-gnu/cmake/CapnProto/CapnProtoConfig.cmake
+          test -f "$file"
+          sudo sed -i 's/if (yes)  # WITH_LIBATOMIC/if (no)  # WITH_LIBATOMIC/' "$file"
       - name: Install Intel compiler
         if: matrix.os == 'ubuntu-latest'
-        run: >
-          sudo apt install -y wget &&
-          wget https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB &&
-          sudo apt-key add GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB &&
-          echo "deb https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list &&
-          sudo apt update &&
-          sudo apt install -y intel-basekit &&
-          sudo apt install -y intel-hpckit
+        shell: bash
+        run: |
+          wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB |
+            gpg --dearmor |
+            sudo tee /usr/share/keyrings/oneapi-archive-keyring.gpg > /dev/null
+
+          echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" |
+            sudo tee /etc/apt/sources.list.d/oneAPI.list
+
+          sudo apt update
+          sudo apt install -y intel-oneapi-compiler-dpcpp-cpp
 
       - name: Install macos dependencies
         if: matrix.os == 'macos-latest'
@@ -103,19 +113,35 @@ jobs:
           ninja
           capnp
 
-#      - name: Cache windows packages
-#        id: cache-vcpkg
-#        uses: actions/cache@v3
-#        env:
-#          cache-name: cache-vcpkg-packages
-#        with:
-#          path: C:/vcpkg
-#          key: ${{ runner.os }}-build-${{ env.cache-name }}
+      # vcpkg's built-in "files" binary cache (the x-gha backend has been removed from vcpkg).
+      # Prebuilt packages are stored in VCPKG_CACHE_DIR, which is persisted with actions/cache.
+      # The key changes with this workflow (which holds the package list); restore-keys then
+      # restore the previous cache so that only the changed packages are rebuilt.
+      - name: Create vcpkg binary cache directory
+        if: matrix.os == 'windows-latest'
+        run: mkdir -p "$VCPKG_CACHE_DIR"
+
+      - name: Cache windows packages
+        if: matrix.os == 'windows-latest'
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          restore-keys: |
+            vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-
+            vcpkg-files-x64-mingw-static-
+
+      # Anything in the cache dir newer than this marker was built by this run.
+      - name: Mark vcpkg cache restore point
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: touch "$RUNNER_TEMP/vcpkg-cache-marker"
 
       - name: Install windows dependencies
         if: matrix.os == 'windows-latest'
         run: >
-          vcpkg install --triplet x64-mingw-static --binarysource="clear;x-gha,readwrite"
+          vcpkg install --triplet x64-mingw-static
           libxml2
           capnproto
           boost-program-options
@@ -126,79 +152,209 @@ jobs:
           dlfcn-win32
           spdlog
           liblzma
+          curl[openssl]
+          zlib
 
-      - name: Configure CMake (linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: >
-          cmake -G Ninja -B build
-          -DBUILD_SHARED_LIBS=ON
-          -DCMAKE_BUILD_TYPE=${{ matrix.release }}
-          -DSSLAUTHENTICATION=${{ matrix.ssl }}
-          -DCLIENT_ONLY=${{ matrix.client-only }}
-          -DENABLE_CAPNP=${{ matrix.capnp }}
+      - name: Check for new vcpkg packages
+        id: vcpkg-changed
+        if: always() && matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          if [ -n "$(find "$VCPKG_CACHE_DIR" -type f -newer "$RUNNER_TEMP/vcpkg-cache-marker" | head -n 1)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Cache keys are immutable, so each run saves under a unique key (restore-keys find the
+      # newest). Save only if this run built something, and even when the job failed, so
+      # packages built before a failure (e.g. a download 504) are kept for the rerun.
+      - name: Save vcpkg packages
+        if: always() && matrix.os == 'windows-latest' && steps.vcpkg-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-files-x64-mingw-static-${{ hashFiles('.github/workflows/cmake.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+
+      - name: Configure CMake (linux, macos)
+        if: matrix.os != 'windows-latest'
+        run: |
+          platform_args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            platform_args+=("-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)")
+          else
+            platform_args+=("-DENABLE_LANDLOCK=ON")
+          fi
+          cmake -G Ninja -B build \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_TYPE=$CONFIG \
+            -DSSLAUTHENTICATION=${{ matrix.ssl }} \
+            -DCLIENT_ONLY=${{ matrix.client-only }} \
+            -DENABLE_CAPNP=${{ matrix.capnp }} \
+            "${platform_args[@]}"
 
       - name: Configure CMake (linux Intel)
         if: matrix.os == 'ubuntu-latest'
-        run: >
-          source /opt/intel/oneapi/setvars.sh &&
-          CXX=icpx CC=icx cmake -G Ninja -B build-intel
-          -DBUILD_SHARED_LIBS=ON
-          -DCMAKE_BUILD_TYPE=${{ matrix.release }}
-          -DSSLAUTHENTICATION=${{ matrix.ssl }}
-          -DCLIENT_ONLY=${{ matrix.client-only }}
-          -DENABLE_CAPNP=${{ matrix.capnp }}
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          icx --version
+          icpx --version
+          CXX=icpx CC=icx cmake -G Ninja -B build-intel \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_TYPE=$CONFIG \
+            -DSSLAUTHENTICATION=${{ matrix.ssl }} \
+            -DCLIENT_ONLY=${{ matrix.client-only }} \
+            -DENABLE_CAPNP=${{ matrix.capnp }} \
+            -DENABLE_LANDLOCK=ON
 
-      - name: Configure CMake (macos)
-        if: matrix.os == 'macos-latest'
-        run: >
-          cmake -G Ninja -B build
-          -DBUILD_SHARED_LIBS=ON
-          -DCMAKE_BUILD_TYPE=${{ matrix.release }}
-          -DSSLAUTHENTICATION=${{ matrix.ssl }}
-          -DCLIENT_ONLY=${{ matrix.client-only }}
-          -DENABLE_CAPNP=${{ matrix.capnp }}
-          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-
-      - name: Configure portable XDR
+      - name: Build and install portable XDR
         if: matrix.os == 'windows-latest'
-        run: >
+        run: |
           cd extlib
-          && cmake -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -B build -G "MinGW Makefiles" .
-
-      - name: Build portable XDR
-        if: matrix.os == 'windows-latest'
-        run: cd extlib && cmake --build build
-
-      - name: Install portable XDR
-        if: matrix.os == 'windows-latest'
-        run: cd extlib && cmake --install build --prefix install
+          cmake -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -B build -G "MinGW Makefiles" .
+          cmake --build build
+          cmake --install build --prefix install
 
       - name: Configure CMake (windows)
         if: matrix.os == 'windows-latest'
         run: >
           XDR_ROOT=extlib/install cmake -G "MinGW Makefiles" -B build
           -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+          -DVCPKG_TARGET_TRIPLET=x64-mingw-static
           -DBUILD_SHARED_LIBS=ON
-          -DCMAKE_BUILD_TYPE=${{ matrix.release }}
+          -DCMAKE_BUILD_TYPE=$CONFIG
           -DSSLAUTHENTICATION=${{ matrix.ssl }}
           -DCLIENT_ONLY=${{ matrix.client-only }}
           -DENABLE_CAPNP=${{ matrix.capnp }}
-          -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/uda_install
+          -DCMAKE_INSTALL_PREFIX=$(pwd -W)/uda_install
+          -DZLIB_USE_STATIC_LIBS=ON
+          -DUDA_CLIENT_UNIT_TESTS=ON
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.release }}
+        run: cmake --build build --config $CONFIG
+
+      # Client-only on Windows builds just the platform independent codec test (see test/unit_tests/CMakeLists.txt).
+      # It checks the method 0 and method 4 dimension compression models against fixed bit patterns, which also
+      # verifies that this toolchain's fma rounds once (mingw-w64's fmaf has been a double-rounded fma).
+      - name: Run codec unit test (windows)
+        if: matrix.os == 'windows-latest'
+        run: ctest --test-dir build/test/unit_tests -R TestCompressDim --output-on-failure --no-tests=error
 
       - name: Build Intel
         if: matrix.os == 'ubuntu-latest'
-        run: cmake --build build-intel --config ${{ matrix.release }}
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          cmake --build build-intel --config $CONFIG
 
-      - name: Install
+      - name: Test Landlock enforcement
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          ctest --test-dir build/test/landlock --output-on-failure --no-tests=error
+          source /opt/intel/oneapi/setvars.sh
+          ctest --test-dir build-intel/test/landlock --output-on-failure --no-tests=error
+
+      - name: Test plugin link guard
         if: matrix.os != 'windows-latest'
-        run: sudo cmake --install build --config ${{ matrix.release }}
+        run: ctest --test-dir build/test -R plugin_link_guard --output-on-failure --no-tests=error
+
+      # The test is registered on every leg that builds the server (not on Windows); ctest exits 0 when none match
+      # or one is skipped, so this step fails itself unless exactly one test ran and passed.
+      - name: Test install_plugin keeps the plugin registry
+        if: matrix.os != 'windows-latest'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^InstallPlugin_registry_preserved$' --output-on-failure --no-tests=error | tee installplugin-ctest.log
+          if grep -Eq 'Skipped|Not Run' installplugin-ctest.log; then
+            echo "the install_plugin test was skipped or did not run"; exit 1
+          fi
+
+      # Server-side $NAME expansion in a BYTES path, through a real server (inetd style). The test is registered only on
+      # a leg that builds the server and the BYTES plugin; ctest exits 0 when none match or one is skipped, so this step
+      # fails itself unless exactly one test ran and passed.
+      - name: Test server-side path expansion
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^PathExpansion_server_integration$' --output-on-failure --no-tests=error | tee pathexpansion-ctest.log
+          if grep -Eq 'Skipped|Not Run' pathexpansion-ctest.log; then
+            echo "the path expansion test was skipped or did not run"; exit 1
+          fi
+
+      # An unrecognised TLS setting is refused, not read as off. As above: exactly one test must run and pass.
+      - name: Test refusal of an unrecognised TLS setting
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          set -o pipefail
+          ctest --test-dir build/test -R '^TlsMode_typo_refused$' --output-on-failure --no-tests=error | tee tlsmode-ctest.log
+          if grep -Eq 'Skipped|Not Run' tlsmode-ctest.log; then
+            echo "the TLS mode test was skipped or did not run"; exit 1
+          fi
+
+      - name: Test Landlock policy rejection without support
+        if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
+        run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error
 
       - name: Install
-        if: matrix.os == 'windows-latest'
-        run: cmake --install build --config ${{ matrix.release }}
+        run: |
+          prefix=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
+          echo "install prefix: $prefix"
+          status=0
+          ${{ matrix.os != 'windows-latest' && 'sudo ' || '' }}cmake --install build --config $CONFIG > install.log 2>&1 || status=$?
+          head -n 5 install.log
+          exit $status
+
+      - name: Smoke test installed package
+        if: matrix.ssl == 'OFF' && matrix.capnp == 'OFF'
+        env:
+          GENERATOR: ${{ matrix.os == 'windows-latest' && 'MinGW Makefiles' || 'Ninja' }}
+          PKGCONFIG: ${{ matrix.os == 'windows-latest' && '0' || '1' }}
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              workspace="$(pwd -W)"
+              # Use the prefix CMake installed to, rather than rebuilding it from the workspace path.
+              core=$(cygpath -m "$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)")
+              export XDR_ROOT="$workspace/extlib/install"
+              grep -E '^UDA_XDR_RUNTIME:' build/CMakeCache.txt || true
+              grep -Ei '[/\\]libxdr\.dll[[:space:]]*$' build/install_manifest.txt || true
+              if [[ ! -f "$core/bin/libxdr.dll" ]]; then
+                echo "error: libxdr.dll is missing from $core/bin" >&2
+                exit 1
+              fi
+              # Git Bash needs POSIX paths in its colon-separated PATH.
+              core_bin=$(cygpath -u "$core/bin")
+              cpp_bin=$(cygpath -u "$workspace/uda_cpp_install/bin")
+              cxx=$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' build/CMakeCache.txt)
+              mingw_bin=$(dirname "$(cygpath -u "$cxx")")
+              export PATH="$core_bin:$cpp_bin:$mingw_bin:$PATH"
+              echo "MinGW runtime directory: $mingw_bin"
+              where.exe libxdr.dll || echo "warning: native PATH lookup did not find libxdr.dll" >&2
+              args=(
+                -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+                -DVCPKG_TARGET_TRIPLET=x64-mingw-static
+                -DZLIB_USE_STATIC_LIBS=ON
+              )
+              ;;
+            macOS)
+              workspace="$PWD"
+              core=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
+              args=(
+                "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)"
+                "-DCMAKE_CXX_FLAGS=-I$(brew --prefix boost)/include"
+              )
+              for formula in libxml2 openssl@3 fmt; do
+                export PKG_CONFIG_PATH="$(brew --prefix "$formula")/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+              done
+              ;;
+            *)
+              workspace="$PWD"
+              core=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
+              args=()
+              ;;
+          esac
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            export LD_LIBRARY_PATH="$core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export DYLD_LIBRARY_PATH="$core/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          fi
+          scripts/ci/smoke-installed.sh "$core" "$workspace/uda_cpp_install" build "${args[@]}"
 
       - name: Install pyuda
         if: matrix.os == 'ubuntu-latest'
@@ -210,34 +366,124 @@ jobs:
           pip3 install wheel Cython "numpy<2" six &&
           pip3 install ${{github.workspace}}/python_installer
 
-      - name: Test pyuda import
+      - name: Test installed pyuda
         if: matrix.os == 'ubuntu-latest'
         run: >
           source ${{github.workspace}}/venv/bin/activate &&
-          python3 -c 'import pyuda; client=pyuda.Client()'
+          python3 -c 'import pyuda; client=pyuda.Client()' &&
+          python3 -m unittest discover -s source/wrappers/matlab/tests -p 'test_*.py'
 
+      # Unit tests run on both ssl=ON and ssl=OFF. The authentication suites are only
+      # configured when ENABLE_OIDC_AUTH is on, which only happens on the ssl=ON job, so
+      # gating this on ssl=OFF alone means they never run at all.
+      - name: Run unit tests
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest -V --test-dir build/test/unit_tests --output-on-failure
+
+      # Session abort (#148): runs the server per connection (inetd style, no systemd needed),
+      # plain TCP and, on the ssl=ON job, TLS; checks the SIGURG exit status.
+      - name: Run session-abort tests
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest --test-dir build/test -R SessionCancel --output-on-failure
+
+      # Authentication tests (uda-8xg.70). AuthE2eTls is the one with no plaintext override: a real token over TLS,
+      # claims read by a plugin. AuthHandshakeToken (token attached once per connection) deliberately uses the
+      # plaintext overrides, since it tests handshake mechanics, not transport security; AuthIdpCaBundle tests the
+      # identity provider's private CA; AuthTokenNotKept checks that a server without authentication does not hand the
+      # client's token to plugins. Only configured on the ssl=ON job.
+      # ctest exits 0 when a test SKIPs (AuthE2eTls does without the openssl tool), so this step fails itself if
+      # fewer than the four tests are registered or any of them reports Skipped / Not Run.
+      - name: Run authentication tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          set -o pipefail
+          re='^Auth(E2eTls|HandshakeToken|IdpCaBundle|TokenNotKept)$'
+          n=$(ctest --test-dir build/test -N -R "$re" | sed -n 's/^Total Tests: //p')
+          [ "$n" = 4 ] || { echo "expected 4 authentication tests registered, found $n"; exit 1; }
+          ctest --test-dir build/test -R "$re" --output-on-failure --no-tests=error | tee auth-ctest.log
+          if grep -Eq 'Skipped|Not Run' auth-ctest.log; then
+            echo "an authentication test was skipped or did not run"; exit 1
+          fi
+
+      # plugin_test_legacytest checks that legacy (deprecated-API) plugins called by other plugins report their errors
+      # and log to the server. UDA_TEST_SERVER_LOG_DIR is the server's log directory, read from the installed config.
+      # NB: on Linux these cases do not distinguish fixed from reverted code (symbol interposition makes the legacy
+      # library's state shared); they discriminate on macOS and Windows. Here they guard against regressions that
+      # break the plugins outright.
+      # The server runs with MALLOC_PERTURB_ so that memory it frees is overwritten: a read of freed memory (such as a
+      # type definition left dangling when the type list is reallocated) then shows as wrong data rather than passing
+      # by luck. The export applies to all later steps that use the system server; it catches use-after-free and
+      # uninitialised reads.
       - name: Run non-SSL system tests
         if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
         run: >
           sudo cp /usr/local/etc/uda.socket /usr/local/etc/uda@.service /etc/systemd/system &&
           sudo chown -R $USER:$USER /usr/local/etc &&
           echo "export UDA_SERVER_SSL_AUTHENTICATE=OFF" >> /usr/local/etc/udaserver.cfg &&
+          echo "export MALLOC_PERTURB_=165" >> /usr/local/etc/udaserver.cfg &&
+          echo "export UDA_PLUGIN_CONFIG=/usr/local/etc/plugins/udaPlugins.test.conf" >> /usr/local/etc/udaserver.cfg &&
           sudo systemctl start uda.socket &&
           sudo systemctl enable uda.socket &&
           nc -4zv localhost 56565 &&
           export UDA_HOST=localhost &&
           export UDA_PORT=56565 &&
           ./build/test/plugins/plugin_test_testplugin &&
-          ctest -V --test-dir build/test/unit_tests --output-on-failure &&
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest &&
           uda_cli --help && uda_cli --request "help::help()"
 
+      # The pyuda pytest suites (batch policies, interrupt/cancel, fork guard, capnp trees, client properties). The
+      # live ones need the server above, which systemd starts per connection (the cancel tests need that), so they
+      # run here and not with the unit tests. Without PYUDA_TEST_SERVER the live tests skip, so the variables matter.
+      - name: Run pyuda tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
+        timeout-minutes: 15
+        env:
+          # With a capnp server a capnp failure must fail the capnp tree tests, not skip them
+          PYUDA_TEST_REQUIRE_CAPNP: ${{ matrix.capnp }}
+        run: >
+          source ${{github.workspace}}/venv/bin/activate &&
+          pip3 install "pytest>=8,<9" &&
+          PYUDA_TEST_SERVER=localhost PYUDA_TEST_PORT=56565 python3 -m pytest source/wrappers/python/tests
+
+      # A library that writes to stdout while it loads, loaded at first use by a server that has the client's socket as
+      # its stdout (inetd style, via inetd_shim.py): the output must be captured. The systemd server below cannot show
+      # this, as udaserver.sh sends its stdout to a log file.
+      - name: Run lazy plugin loading constructor-output test
+        if: matrix.os == 'ubuntu-latest'
+        run: ctest --test-dir build/test -R LazyCtorOutput --output-on-failure
+
+      # The same plugin suites with lazy plugin loading (UDA_PLUGIN_LAZY_LOAD=1): the server opens each plugin library at
+      # its first use. The server sources udaserver.cfg for every connection, so the setting applies to the next request.
+      - name: Run plugin system tests with lazy plugin loading
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'OFF'
+        run: |
+          # Put the configuration back as it was when the step ends, so that the steps after it run eager
+          cp /usr/local/etc/udaserver.cfg "$RUNNER_TEMP/udaserver.cfg.orig"
+          trap 'cp "$RUNNER_TEMP/udaserver.cfg.orig" /usr/local/etc/udaserver.cfg' EXIT
+          echo "export UDA_PLUGIN_LAZY_LOAD=1" >> /usr/local/etc/udaserver.cfg
+          echo "export UDA_LOG_LEVEL=INFO" >> /usr/local/etc/udaserver.cfg
+          export UDA_HOST=localhost
+          export UDA_PORT=56565
+          LOGDIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG')
+          ./build/test/plugins/plugin_test_help
+          ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$LOGDIR ./build/test/plugins/plugin_test_legacytest
+          # The suites pass whether or not the switch is honoured, so require the server's own record of a first-use
+          # load: it is only written by a plugin that was registered at start and opened when first called
+          grep -rq "loaded at its first use" "$LOGDIR" || { echo "no first-use plugin load in the server log: UDA_PLUGIN_LAZY_LOAD was not honoured"; exit 1; }
+
+      # NB: this was previously gated on ubuntu-22.04, which is not in the matrix, so the
+      # step never ran. The matrix uses ubuntu-latest.
       - name: Run SSL system tests
-        if: matrix.os == 'ubuntu-22.04' && matrix.ssl == 'ON'
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
         run: |
           sudo cp /usr/local/etc/uda.socket /usr/local/etc/uda@.service /etc/systemd/system
           sudo chown -R $USER:$USER /usr/local/etc
           # pulls in extra config options from machine.d
           echo "export UDAHOSTNAME=github-ci-ssl" >> /usr/local/etc/udaserver.cfg
+          echo "export MALLOC_PERTURB_=165" >> /usr/local/etc/udaserver.cfg
+          # The system tests call the test plugins, which the default udaPlugins.conf does not register
+          echo "export UDA_PLUGIN_CONFIG=/usr/local/etc/plugins/udaPlugins.test.conf" >> /usr/local/etc/udaserver.cfg
           ./scripts/create_certs.sh
           mkdir /usr/local/etc/certs
           cp rootCA.crt server.crt server.key /usr/local/etc/certs
@@ -255,10 +501,42 @@ jobs:
           set -e
           export UDA_CLIENT_SSL_AUTHENTICATE=ON
           ./build/test/plugins/plugin_test_testplugin
+          UDA_TEST_SERVER_LOG_DIR=$(bash -c '. /usr/local/etc/udaserver.cfg >/dev/null 2>&1; echo $UDA_LOG') ./build/test/plugins/plugin_test_legacytest
 
-#      - name: Test
-#        working-directory: build
-#        # Execute tests defined by the CMake configuration.
-#        # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-#        run: ctest -C ${{ matrix.release }}
+      # The OIDC end-to-end suite: a disposable Keycloak, real tokens, a real UDA server.
+      # It is the only thing that checks UDA against an actual identity provider rather
+      # than against generated keys and mock fetchers.
+      - name: Run OIDC end-to-end tests
+        if: matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          cd test/e2e/keycloak
+          # The rig is TLS end to end: Keycloak over HTTPS and the UDA server on server-only TLS, both
+          # with a test certificate (no cleartext-token or plain-HTTP override).
+          ./gen-test-certs.sh
+          docker compose up -d --build
+          # Wait for the realm to be served, not merely for the container to start.
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 3 --cacert certs/ca.pem \
+                 https://localhost:8443/realms/uda-test/.well-known/openid-configuration \
+                 > /dev/null 2>&1; then
+              echo "keycloak ready after ${i} attempts"; break
+            fi
+            sleep 5
+          done
+          cd "$GITHUB_WORKSPACE"
+          # The earlier `sudo cmake --install` left a root-owned install_manifest.txt
+          # in build/, which a second (unprivileged) install cannot overwrite.
+          sudo rm -f build/install_manifest.txt
+          cmake --install build --prefix "$GITHUB_WORKSPACE/e2e-install"
+          # A skipped check must not pass: REQUIRE_ALL makes run_matrix.sh exit non-zero and list what was skipped.
+          UDA_E2E_REQUIRE_ALL=1 \
+          UDA_INSTALL="$GITHUB_WORKSPACE/e2e-install" \
+          UDA_TOKEN_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_token_check" \
+          UDA_CONNECT_CHECK="$GITHUB_WORKSPACE/build/test/e2e/keycloak/uda_connect_check" \
+            ./test/e2e/keycloak/run_matrix.sh
 
+      - name: Collect end-to-end logs on failure
+        if: failure() && matrix.os == 'ubuntu-latest' && matrix.ssl == 'ON'
+        run: |
+          cd test/e2e/keycloak
+          docker compose logs --tail 100 || true

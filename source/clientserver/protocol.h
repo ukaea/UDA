@@ -77,4 +77,22 @@ int protocol2_serv(XDR* xdrs, int protocol_id, int direction, int* token, LOGMAL
                           LOGSTRUCTLIST* log_struct_list,
                           unsigned int private_flags, int malloc_source, int *serverVersion);
 
+struct DataBlockList;
+struct MetadataBlock;
+int receiveDataBlockList(XDR* xdrs, DataBlockList* blocks, int protocol_version, int expected_count);
+
+// The writers of the extended batch reply (docs/protocol/protocol-11.md), shared by the server and the tests that
+// read the reply without one.
+//
+// The request an error reply is attributed to (-1: none)
+int sendBatchFailureIndex(XDR* xdrs, int index);
+// One metadata slot: whether the request has metadata, then, if so, its five records
+int sendBatchMetadataSlot(XDR* xdrs, bool present, const MetadataBlock* metadata, LOGMALLOCLIST* logmalloclist,
+                          USERDEFINEDTYPELIST* userdefinedtypelist, int protocol_version,
+                          LOGSTRUCTLIST* log_struct_list, int malloc_source);
+// The slots of a reply, one per data block: present exactly when the block has no error. metadata[i] is block i's.
+int sendBatchMetadata(XDR* xdrs, const DataBlockList* blocks, const MetadataBlock* metadata,
+                      LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist, int protocol_version,
+                      LOGSTRUCTLIST* log_struct_list, int malloc_source);
+
 #endif // UDA_CLIENTSERVER_UDA_PROTOCOL_H

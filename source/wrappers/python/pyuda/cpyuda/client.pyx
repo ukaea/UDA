@@ -1,5 +1,10 @@
 #cython: language_level=3
 
+import os
+import signal as py_signal
+import threading
+import warnings
+
 import numpy as np
 cimport uda
 cimport numpy as np
@@ -7,6 +12,7 @@ from cpython.version cimport PY_MAJOR_VERSION
 from libc cimport string
 from libc.stdlib cimport malloc, free
 from libc.string cimport strlen
+from cpython.exc cimport PyErr_CheckSignals
 
 
 _properties = {
@@ -25,13 +31,14 @@ _properties = {
     "timeout": ("TIMEOUT", True),
     "verbose": ("VERBOSE", False),
     "debug": ("DEBUG", False),
-    "altdata": ("ALT_DATA", True),
-    "altrank": ("ALT_RANK", False),
+    "altdata": ("ALT_DATA", False),
+    "altrank": ("ALT_RANK", True),
     "reuselasthandle": ("REUSE_LAST_HANDLE", False),
     "freeandreuselasthandle": ("FREE_AND_REUSE_LAST_HANDLE", False),
     "filecache": ("FILE_CACHE", False),
     "dbonly": ("DB_ONLY", False),
     "idletimeout": ("IDLE_TIMEOUT", False),
+    "nodimcompression": ("NO_DIM_COMPRESSION", False),
 }
 
 if PY_MAJOR_VERSION >= 3.0:
@@ -39,23 +46,31 @@ if PY_MAJOR_VERSION >= 3.0:
 else:
     Properties = type(b'Properties', (), {v[0]:k for k,v in _properties.items()})
 
+
 def set_property(prop_name, value):
-    if prop_name.lower() not in _properties:
+    name = prop_name.lower()
+    if name not in _properties:
         raise ValueError('invalid property ' + prop_name)
-    if _properties[prop_name][1]:
-        prop_string = prop_name + '=' + str(value)
-        uda.udaSetProperty(prop_string.encode())
+    if _properties[name][1]:
+        if value is None or value is False:
+            # C ignores 'name=False'; reset is how a value property is cleared.
+            # (udaResetProperty has no 'timeout' handler, so for timeout this is a no-op.)
+            uda.udaResetProperty(name.encode())
+        else:
+            prop_string = name + '=' + str(int(value))
+            uda.udaSetProperty(prop_string.encode())
     elif value:
-        uda.udaSetProperty(prop_name.encode())
+        uda.udaSetProperty(name.encode())
     else:
-        uda.udaResetProperty(prop_name.encode())
+        uda.udaResetProperty(name.encode())
 
 
 def get_property(prop_name):
-    if prop_name.lower() not in _properties:
+    name = prop_name.lower()
+    if name not in _properties:
         raise ValueError('invalid property ' + prop_name)
-    prop = uda.udaGetProperty(prop_name.encode())
-    if _properties[prop_name][1]:
+    prop = uda.udaGetProperty(name.encode())
+    if _properties[name][1]:
         return prop
     else:
         return bool(prop)
@@ -86,38 +101,154 @@ def set_server_port(port):
 
 
 def close_connection():
+    check_client_pid()
     uda.closeAllConnections()
 
 
 def get_server_protocol_version():
+    check_client_pid()
     return uda.getIdamServerVersion()
 
 
 def get_server_uuid():
+    check_client_pid()
     return uda.getIdamServerDOI().decode()
 
 
-def get_data(signal, source):
-    handle = uda.idamGetAPI(signal.encode(), source.encode())
-    cdef const char* err_msg
-    cdef int err_code
+cdef _raise_request_error(int rc):
+    cdef const char* err_msg = uda.getIdamErrorMsg(rc)
+    cdef int err_code = uda.getIdamErrorCode(rc)
+    if rc == uda.UDA_REQUEST_CANCELLED or err_code == uda.UDA_REQUEST_CANCELLED:
+        # If Ctrl-C caused the abort, run Python's SIGINT handler now (main thread
+        # only) so that KeyboardInterrupt or the application's handler takes precedence.
+        PyErr_CheckSignals()
+        raise CancelledException(err_msg.decode() if err_msg != NULL else "request cancelled")
+    if err_msg == NULL or string.strlen(err_msg) == 0:
+        raise UDAException("unknown error occured")
+    elif err_code < 0:
+        raise ClientException(err_msg.decode())
+    else:
+        raise ServerException(err_msg.decode())
+
+
+# Ctrl-C handling (see set_interrupt_cancel). The C client's process-wide setting
+# stays off; pyuda decides per request, on the requesting thread.
+
+def _parse_interrupt_mode(value):
+    if value is True or value is False or value == "main":
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "main":
+            return "main"
+        if text in ("1", "true", "on", "yes", "any"):
+            return True
+        if text in ("0", "false", "off", "no"):
+            return False
+    raise ValueError("interrupt mode must be False, 'main' or True, not %r" % (value,))
+
+
+def _interrupt_mode_from_environment():
+    value = os.environ.get("PYUDA_INTERRUPT_CANCEL")
+    if value is None or value.strip() == "":
+        return False
+    try:
+        return _parse_interrupt_mode(value)
+    except ValueError:
+        warnings.warn("ignoring PYUDA_INTERRUPT_CANCEL=%r: use 0, main or 1" % value)
+        return False
+
+
+_interrupt_mode = _interrupt_mode_from_environment()
+
+
+def set_interrupt_cancel(mode):
+    """
+    Choose when Ctrl-C aborts a blocked request instead of waiting for it to finish.
+
+    - False (default): never; Ctrl-C takes effect after the request completes.
+    - "main": only for requests on the main thread while SIGINT has
+      Python's default handler, i.e. when Ctrl-C would raise KeyboardInterrupt
+      in the requesting thread anyway. KeyboardInterrupt is then raised promptly.
+    - True: for requests on any thread, whatever Python handler is installed
+      (the handler still runs). Requests on other threads raise CancelledException.
+
+    The environment variable PYUDA_INTERRUPT_CANCEL (0, main or 1) sets the
+    initial mode; PYUDA_INTERRUPT_CANCEL=main is the usual opt-in. Nothing is done while SIGINT is ignored.
+    """
+    global _interrupt_mode
+    _interrupt_mode = _parse_interrupt_mode(mode)
+
+
+def get_interrupt_cancel():
+    return _interrupt_mode
+
+
+cdef int _interrupt_setting() except -1:
+    # 1 if Ctrl-C may abort a request made now on this thread, else 0.
+    if _interrupt_mode is False:
+        return 0
+    if _interrupt_mode is True:
+        return 1
+    if threading.current_thread() is not threading.main_thread():
+        return 0  # Python delivers KeyboardInterrupt to the main thread only
+    if py_signal.getsignal(py_signal.SIGINT) is not py_signal.default_int_handler:
+        return 0  # the application handles Ctrl-C its own way: leave requests alone
+    return 1
+
+
+def cancel():
+    """
+    Abort the server session that a cancellable request in another thread is using.
+
+    The request raises CancelledException and the next request reconnects.
+    A request whose reply had already been read when the cancel arrived returns its data.
+    Returns 1 if the abort was initiated, 0 if there was nothing to abort, and
+    -1 if this build does not support cancellation.
+    """
+    # In a forked child the C library has already forgotten the parent's connection (pthread_atfork).
+    return uda.udaCancelAPI()
+
+
+def get_data(signal, source, cancellable=False):
+    """
+    :param cancellable: release the GIL while the request runs, so that another
+        thread can call cancel(). While a cancellable request is in flight, other
+        threads must not use any pyuda function other than cancel().
+    """
+    check_client_pid()
+    signal_bytes = signal.encode()
+    source_bytes = source.encode()
+    cdef const char* c_signal = signal_bytes
+    cdef const char* c_source = source_bytes
+    cdef int handle
+    uda.udaSetThreadInterruptCancel(_interrupt_setting())
+    if cancellable:
+        _nogil_enter()
+        try:
+            with nogil:
+                handle = uda.idamGetAPI(c_signal, c_source)
+        finally:
+            _nogil_exit()
+    else:
+        handle = uda.idamGetAPI(c_signal, c_source)
+    uda.udaSetThreadInterruptCancel(-1)
     if handle < 0:
-        err_msg = uda.getIdamErrorMsg(handle)
-        err_code = uda.getIdamErrorCode(handle)
-        if err_msg == NULL or string.strlen(err_msg) == 0:
-            raise UDAException("unknown error occured")
-        elif err_code < 0:
-            raise ClientException(err_msg.decode())
-        else:
-            raise ServerException(err_msg.decode())
+        _raise_request_error(handle)
     return Result(Handle(handle))
 
 
-def get_data_batch(signals, sources):
+def _get_data_batch_legacy(signals, sources, cancellable=False):
+    """
+    :param cancellable: see get_data(); cancel() aborts the whole batch.
+    """
+    check_client_pid()
     assert len(signals) == len(sources)
-    cdef const char** signals_array = <const char**>malloc(len(signals) * sizeof(char*))
-    cdef const char** sources_array = <const char**>malloc(len(sources) * sizeof(char*))
-    cdef int* handles = <int*>malloc(len(signals) * sizeof(int))
+    cdef int count = len(signals)
+    cdef int rc
+    cdef const char** signals_array = <const char**>malloc(count * sizeof(char*))
+    cdef const char** sources_array = <const char**>malloc(count * sizeof(char*))
+    cdef int* handles = <int*>malloc(count * sizeof(int))
     signal_bytes = []
     source_bytes = []
     try:
@@ -129,24 +260,111 @@ def get_data_batch(signals, sources):
             bytes = source.encode()
             source_bytes.append(bytes)
             sources_array[i] = bytes
-        rc = uda.idamGetBatchAPI(signals_array, sources_array, len(signals), handles)
+        uda.udaSetThreadInterruptCancel(_interrupt_setting())
+        if cancellable:
+            _nogil_enter()
+            try:
+                with nogil:
+                    rc = uda.idamGetBatchAPI(signals_array, sources_array, count, handles)
+            finally:
+                _nogil_exit()
+        else:
+            rc = uda.idamGetBatchAPI(signals_array, sources_array, count, handles)
+        uda.udaSetThreadInterruptCancel(-1)
         if rc < 0:
-            err_msg = uda.getIdamErrorMsg(rc)
-            err_code = uda.getIdamErrorCode(rc)
-            if err_msg == NULL or string.strlen(err_msg) == 0:
-                raise UDAException("unknown error occured")
-            elif err_code < 0:
-                raise ClientException(err_msg.decode())
-            else:
-                raise ServerException(err_msg.decode())
+            _raise_request_error(rc)
         results = []
-        for i in range(len(signals)):
+        for i in range(count):
             results.append(Result(Handle(handles[i])))
         return results
     finally:
         free(signals_array)
         free(sources_array)
         free(handles)
+
+
+def get_data_batch(signals, sources, collect=None, cancellable=False):
+    """
+    Get several signals in one request.
+
+    :param collect: None (default): the original all-or-nothing batch, with the original reply layout and exceptions,
+        which works with any server. False (raise): all or nothing; a failed request raises BatchServerError or BatchClientError,
+        derived from ServerException and ClientException. True (collect): the list holds, for each request, a Result
+        or, for a failed one, the exception that raise would have raised (not raised). Collecting needs protocol
+        version 11 or later on both sides. The choice applies to this call only.
+    :param cancellable: see get_data(); cancel() aborts the whole batch, whichever the policy.
+    :return: a list with an item per request, in order
+    """
+    if collect is None:
+        return _get_data_batch_legacy(signals, sources, cancellable)
+    check_client_pid()
+    assert len(signals) == len(sources)
+    cdef int count = len(signals)
+    cdef int rc
+    cdef int i
+    if count == 0:
+        return []
+    cdef uda.UDA_BATCH_ERROR_POLICY policy = uda.UDA_BATCH_COLLECT if collect else uda.UDA_BATCH_RAISE
+    cdef uda.UDA_BATCH_ERROR failure
+    cdef const char** signals_array = <const char**>malloc(count * sizeof(char*))
+    cdef const char** sources_array = <const char**>malloc(count * sizeof(char*))
+    cdef uda.UDA_BATCH_ITEM* items = <uda.UDA_BATCH_ITEM*>malloc(count * sizeof(uda.UDA_BATCH_ITEM))
+    cdef bint have_handles = False
+    signal_bytes = []
+    source_bytes = []
+    try:
+        if signals_array == NULL or sources_array == NULL or items == NULL:
+            raise MemoryError()
+        for i, signal in enumerate(signals):
+            bytes = signal.encode()
+            signal_bytes.append(bytes)
+            signals_array[i] = bytes
+        for i, source in enumerate(sources):
+            bytes = source.encode()
+            source_bytes.append(bytes)
+            sources_array[i] = bytes
+        uda.udaSetThreadInterruptCancel(_interrupt_setting())
+        if cancellable:
+            _nogil_enter()
+            try:
+                with nogil:
+                    rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+            finally:
+                _nogil_exit()
+        else:
+            rc = uda.idamGetBatchAPIEx(signals_array, sources_array, count, policy, items, &failure)
+        uda.udaSetThreadInterruptCancel(-1)
+        if rc != 0:
+            if failure.index >= 0 and failure.code != uda.UDA_REQUEST_CANCELLED:
+                raise _batch_error(failure.index, signals[failure.index], sources[failure.index], failure.code,
+                                   failure.message)
+            # A failure of the whole call is described as for any other request
+            _raise_request_error(rc)
+        have_handles = True
+        results = []
+        for i in range(count):
+            if items[i].handle >= 0:
+                handle = Handle(items[i].handle)
+                items[i].handle = -1  # now owned by the Handle
+                results.append(Result(handle))
+            else:
+                results.append(_batch_error(i, signals[i], sources[i], items[i].error.code, items[i].error.message))
+        return results
+    finally:
+        if have_handles:
+            for i in range(count):
+                if items[i].handle >= 0:
+                    free_handle(items[i].handle)  # an exception above left it unclaimed
+        free(signals_array)
+        free(sources_array)
+        free(items)
+
+
+cdef _batch_error(int index, signal, source, int code, const char* message):
+    text = message.decode(errors="replace")
+    if code < 0:
+        return BatchClientError(index, signal, source, code, text)
+    return BatchServerError(index, signal, source, code, text)
 
 
 cdef put_nothing(const char* instruction):
@@ -301,6 +519,7 @@ cdef put_string(const char* instruction, const char* data):
 
 
 def put_data(instruction, data=None):
+    check_client_pid()
     if isinstance(data, np.ndarray):
         if np.PyArray_TYPE(data) not in (np.NPY_STRING, np.NPY_UNICODE):
             return put_ndarray(instruction, data)

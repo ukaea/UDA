@@ -1,0 +1,36 @@
+cmake_minimum_required( VERSION 3.12 )
+project( uda_installed_consumer LANGUAGES CXX )
+
+option( UDA_TEST_SHARED_ONLY "Check shared consumers without the static dependencies" OFF )
+if( UDA_TEST_SHARED_ONLY )
+  find_package( UDA CONFIG REQUIRED COMPONENTS ClientShared )
+  find_package( UDACpp CONFIG REQUIRED COMPONENTS Shared )
+  if( TARGET UDA::client_static OR TARGET UDA::cpp_static )
+    message( FATAL_ERROR "Shared-only package discovery imported static targets" )
+  endif()
+  set( _TARGETS UDA::client_shared UDA::cpp_shared )
+else()
+  # Each executable consumes one installed target.
+  find_package( UDA CONFIG REQUIRED COMPONENTS Client )
+  find_package( UDACpp CONFIG REQUIRED )
+  set( _TARGETS UDA::client_static UDA::client_shared UDA::cpp_static UDA::cpp_shared )
+endif()
+
+enable_testing()
+
+foreach( _TARGET IN LISTS _TARGETS )
+  if( NOT TARGET ${_TARGET} )
+    message( FATAL_ERROR "Installed target '${_TARGET}' is not available" )
+  endif()
+
+  string( REPLACE "::" "_" _NAME "${_TARGET}" )
+  if( _TARGET MATCHES "cpp" )
+    set( _SOURCE main_cpp.cpp )
+  else()
+    set( _SOURCE main.cpp )
+  endif()
+
+  add_executable( ${_NAME} ${_SOURCE} )
+  target_link_libraries( ${_NAME} PRIVATE ${_TARGET} )
+  add_test( NAME ${_NAME} COMMAND ${_NAME} )
+endforeach()

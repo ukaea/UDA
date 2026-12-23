@@ -1,0 +1,46 @@
+- title: System and containers
+  id: system
+  views:
+    SystemContext: System context
+    Containers: UDA containers
+- title: Components
+  id: components
+  views:
+    ThinClientComponents: Thin client
+    ServerComponents: UDA server
+    FatClientComponents: Fat client
+    PluginComponents: Plugin libraries
+    ConfigurationComponents: Runtime configuration
+- title: Deployment
+  id: deployment
+  views:
+    ThinClientDeployment: Socket-activated server
+    FatClientDeployment: Embedded application
+- title: Request and startup flows
+  id: flows
+  views:
+    RemoteDataRequest: Remote GET and batch GET
+    ConnectionLifecycle: Connection lifecycle and shutdown
+    WireExchange: XDR request and response records
+    ThinClientGet: Thin-client GET internals
+    ServerGet: Server-side GET
+    GenericSignalGet: Generic signal lookup
+    FatClientRequest: Embedded GET
+    EmbeddedGet: Embedded GET internals
+    ForwardedGet: Forwarded GET
+    RemotePut: Remote PUT
+    ServerStartup: Server startup and handshake
+    PluginInitialisation: Plugin registration and loading
+    PluginRequestDispatch: Plugin dispatch and visibility
+- title: Security
+  id: security
+  views:
+    AuthenticatedRemoteRequest: TLS and bearer-token request
+    CancelledRequest: Cancelled request (session abort)
+    ServerSecurity: Server trust boundaries
+    PluginSecurity: Plugin and data-source boundaries
+- title: Code details
+  id: code
+  views:
+    RequestAndResultCode: Request, result, and handle structures
+    PluginInvocationCode: Native plugin invocation

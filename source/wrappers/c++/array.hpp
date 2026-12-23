@@ -1,9 +1,11 @@
 #ifndef UDA_WRAPPERS_CPP_ARRAY_H
 #define UDA_WRAPPERS_CPP_ARRAY_H
 
+#include <cstring>
+#include <type_traits>
 #include <vector>
 #include <boost/any.hpp>
-#include <clientserver/export.h>
+#include "export.hpp"
 
 #include "dim.hpp"
 #include "data.hpp"
@@ -20,7 +22,7 @@ namespace uda {
 class Client;
 class Result;
 
-class LIBRARY_API Array : public Data {
+class UDA_CXX_API Array : public Data {
 public:
     template <typename T>
     Array(T* data, const uda::Result* result)
@@ -56,11 +58,15 @@ public:
         return *type_;
     }
 
+    // T must be the type the data is stored as (see type()): anything else fails the any_cast at run time
     template <typename T>
     std::vector<T> as() const
     {
-        T* data = boost::any_cast<T*>(data_);
-        return std::vector<T>(data, data + size());
+        std::vector<T> out;
+        // std::vector<bool> is bit-packed and has no data(): bool is copied element by element, like non-trivial types
+        copy_elements(out, boost::any_cast<T*>(data_), size(),
+                      std::integral_constant<bool, std::is_trivially_copyable<T>::value && !std::is_same<T, bool>::value>());
+        return out;
     }
 
     const std::vector<std::size_t> shape() const;
@@ -81,6 +87,24 @@ public:
 
 private:
     friend class uda::Client;
+
+    // The data may come from packed structure members that are not aligned for T, so trivially copyable
+    // elements are copied as bytes rather than read through a typed pointer. Other types, such as
+    // std::string, must be copied element by element.
+    template <typename T>
+    static void copy_elements(std::vector<T>& out, const T* data, std::size_t count, std::true_type)
+    {
+        out.resize(count);
+        if (count > 0) {
+            memcpy(static_cast<void*>(out.data()), static_cast<const void*>(data), count * sizeof(T));
+        }
+    }
+
+    template <typename T>
+    static void copy_elements(std::vector<T>& out, const T* data, std::size_t count, std::false_type)
+    {
+        out.assign(data, data + count);
+    }
 
     explicit Array() noexcept
             : Data(true)

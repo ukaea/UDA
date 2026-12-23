@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="862" height="537" viewBox="0 0 862 537" role="img" aria-labelledby="title description">
+  <title id="title">UDA plugin registration and invocation</title>
+  <desc id="description">The catalogue configures plugin registry entries and the shared library loader resolves their entry points. For each invocation, the server supplies a context containing request, data block, metadata, environment, and error stack references; at interface version 2 it also carries the verified token claims and the host log sink. The entry point populates the result or reports an error.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8z" fill="#475569"/>
+    </marker>
+  </defs>
+  <style>
+    text { font: 15px system-ui, sans-serif; fill: #1e293b; }
+    .heading { font-size: 21px; font-weight: 700; }
+    .type { font: bold 16px ui-monospace, monospace; fill: #153c66; }
+    .label { font-size: 13px; fill: #475569; }
+    .box { fill: #eff6ff; stroke: #93b7df; }
+    .link { fill: none; stroke: #475569; stroke-width: 1.5px; marker-end: url(#arrow); }
+  </style>
+  <rect width="862" height="537" fill="#fff"/>
+  <text x="28" y="36" class="heading">Process initialization</text>
+  <text x="460" y="36" class="heading">Per request</text>
+
+  <rect x="28" y="57" width="356" height="86" rx="8" class="box"/>
+  <text x="47" y="87" class="type">udaPlugins.conf</text>
+  <text x="47" y="115">Format, library, symbol, ABI, and policy</text>
+  <path d="M200 143V183" class="link"/>
+  <text x="212" y="169" class="label">Registers configured plugins</text>
+  <rect x="28" y="183" width="356" height="96" rx="8" class="box"/>
+  <text x="47" y="213" class="type">PLUGINLIST / PLUGIN_DATA</text>
+  <text x="47" y="243">Process-local entries with resolved handles</text>
+  <text x="47" y="263">and function pointers</text>
+  <path d="M200 332V279" class="link"/>
+  <text x="212" y="308" class="label">Supplies handle and symbol</text>
+  <rect x="28" y="332" width="356" height="86" rx="8" class="box"/>
+  <text x="47" y="362" class="type">Dynamic library loader</text>
+  <text x="47" y="390">Opens the library and resolves the entry point</text>
+
+  <rect x="460" y="57" width="374" height="86" rx="8" class="box"/>
+  <text x="479" y="87" class="type">Server or embedded dispatcher</text>
+  <text x="479" y="115">Builds the context and invokes the entry point</text>
+  <path d="M648 143V183" class="link"/>
+  <text x="660" y="169" class="label">Supplies</text>
+  <rect x="460" y="183" width="374" height="129" rx="8" class="box"/>
+  <text x="479" y="213" class="type">IDAM_PLUGIN_INTERFACE</text>
+  <text x="479" y="241">Request, client state, and environment</text>
+  <text x="479" y="263">Result block, metadata, and error stack</text>
+  <text x="479" y="285">Allocation, registry; v2: claims and log sink</text>
+  <path d="M648 312V370" class="link"/>
+  <text x="660" y="343" class="label">Passed as context pointer</text>
+  <path d="M384 229H416V396H460" class="link"/>
+  <text x="440" y="350" class="label" transform="rotate(-90 440 350)">Selects function pointer</text>
+  <rect x="460" y="370" width="374" height="86" rx="8" class="box"/>
+  <text x="479" y="400" class="type">PLUGINFUNP</text>
+  <text x="479" y="427">Entry point populates result or reports errors</text>
+  <text x="28" y="505">The dispatcher collects the status and error stack for the calling client.</text>
+</svg>

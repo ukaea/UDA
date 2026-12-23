@@ -10,10 +10,28 @@
 #include <logging/logging.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 
 #include "makeClientRequestBlock.h"
 #include "startup.h"
 #include "udaClient.h"
+
+namespace {
+
+// The source argument is held in a STRING_LENGTH + 1 buffer and must fit the request's source field (at most
+// STRING_LENGTH - 1 characters). A longer one is an argument error, never truncated: it names a file.
+bool source_fits(size_t length)
+{
+    return length < STRING_LENGTH;
+}
+
+int source_too_long(const char* function)
+{
+    addIdamError(UDA_CODE_ERROR_TYPE, function, SOURCE_ARG_TOO_LONG, "The Data Source Argument string is too long!");
+    return -SOURCE_ARG_TOO_LONG;
+}
+
+} // namespace
 
 int idamClientAPI(const char* file, const char* signal, int pass, int exp_number)
 {
@@ -50,16 +68,21 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
             snprintf(data_source, STRING_LENGTH + 1, "%d", exp_number);
         else
             snprintf(data_source, STRING_LENGTH + 1, "%d/%d", exp_number, pass);
-    } else {
+    } else if (source_fits(strlen(file))) {
         strcpy(data_source, file);
+    } else {
+        return source_too_long(__func__);
     }
 
-    if ((err = makeClientRequestBlock(&signal, (const char**)&data_source, 1, &request_block)) != 0) {
+    // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
+    const char* source = data_source;
+    if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
         closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
@@ -70,6 +93,7 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
     if (err < 0) {
         handle = err;
     }
+    freeRequestBlock(&request_block);
 
     return handle;
 }
@@ -117,17 +141,26 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
     int err;
     char data_source[STRING_LENGTH + 1];
     if (strlen(format) == 0) {
+        if (!source_fits(strlen(file))) {
+            return source_too_long(__func__);
+        }
         strcpy(data_source, file);
     } else {
+        if (!source_fits(strlen(format) + 2 + strlen(file))) {
+            return source_too_long(__func__);
+        }
         snprintf(data_source, STRING_LENGTH + 1, "%s::%s", format, file);
     }
 
-    if ((err = makeClientRequestBlock(&signal, (const char**)&data_source, 1, &request_block)) != 0) {
+    // makeClientRequestBlock() takes an array of source strings: the address of the array is not one
+    const char* source = data_source;
+    if ((err = makeClientRequestBlock(&signal, &source, 1, &request_block)) != 0) {
         closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        freeRequestBlock(&request_block);
         return -err;
     }
 
@@ -148,6 +181,7 @@ int idamClientFileAPI(const char* file, const char* signal, const char* format)
     if (err < 0) {
         handle = err;
     }
+    freeRequestBlock(&request_block);
 
     return handle;
 }

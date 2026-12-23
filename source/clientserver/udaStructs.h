@@ -141,6 +141,15 @@ typedef struct SignalDesc {
     int signal_map_id;
 } SIGNAL_DESC;
 
+// The database metadata of one request, as sent to the client (once for a request, once per request for a batch)
+typedef struct MetadataBlock {
+    DATA_SOURCE data_source;
+    SIGNAL signal_rec;
+    SIGNAL_DESC signal_desc;
+    SYSTEM_CONFIG system_config;
+    DATA_SYSTEM data_system;
+} METADATA_BLOCK;
+
 typedef struct Dims {
     int data_type;                  // Type of data
     int error_type;                 // Type of error data
@@ -186,6 +195,12 @@ typedef struct SecurityBlock {
     unsigned char* client2_X509;
 } SECURITY_BLOCK;
 
+typedef struct AuthenticationBlock {
+    unsigned int authentication_type;
+    unsigned int payload_length;
+    unsigned char* payload;
+} AUTHENTICATION_BLOCK;
+
 typedef struct ClientBlock {
     int version;
     int pid;                        // Client Application process id
@@ -220,6 +235,7 @@ typedef struct ClientBlock {
     char uid2[STRING_LENGTH];       // Who the Client is (claim of identity to the last server)
     SECURITY_BLOCK securityBlock;   // Contains encrypted tokens exchanged between client and server for mutual authentication
 
+    AUTHENTICATION_BLOCK authenticationBlock;
 } CLIENT_BLOCK;
 
 typedef struct DataBlock {
@@ -311,7 +327,7 @@ typedef struct UdaError {
 typedef struct UdaErrorStack {
     unsigned int nerrors;           // Number of Errors
     UDA_ERROR idamerror[UDA_MAX_ERRORS];           // Array of Errors
-} UDA_ERROR_STACK;
+} UDA_ERROR_STACK;      // Tens of kB, as is any struct holding one (e.g. IDAM_PLUGIN_INTERFACE): prefer the heap
 
 typedef struct ServerBlock {
     int version;
@@ -428,22 +444,51 @@ typedef struct Environment {
 	int server_version;
 } ENVIRONMENT;
 
-void freeClientPutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList);
+LIBRARY_API void freeClientPutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList);
 
-void freeDataBlock(DATA_BLOCK* data_block);
+LIBRARY_API void freeDataBlock(DATA_BLOCK* data_block);
 
-void freeDataBlockList(DATA_BLOCK_LIST* data_block_list);
+LIBRARY_API void freeDataBlockList(DATA_BLOCK_LIST* data_block_list);
 
-void freeReducedDataBlock(DATA_BLOCK* data_block);
+LIBRARY_API void freeReducedDataBlock(DATA_BLOCK* data_block);
 
-void freeRequestBlock(REQUEST_BLOCK* request_block);
+LIBRARY_API void freeRequestBlock(REQUEST_BLOCK* request_block);
 
 //void freeRequestData(REQUEST_DATA* request_data);
 
-void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList);
+LIBRARY_API void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList);
+
+struct LogMallocList;
+struct UserDefinedTypeList;
+
+/** Clamp a 64 bit byte count to what the 32 bit size fields and the access log can hold. */
+static inline unsigned int uda_saturate_uint(unsigned long long value)
+{
+    return value > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int)value;
+}
+
+/**
+ * Size of a data block in bytes, in 64 bits, including structured data if both lists are given (otherwise as
+ * countDataBlockSize). The other count functions below are this value saturated to UINT_MAX.
+ */
+LIBRARY_API unsigned long long countDataBlockSize64(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                                    struct LogMallocList* logmalloclist,
+                                                    struct UserDefinedTypeList* userdefinedtypelist);
 
 LIBRARY_API unsigned int countDataBlockListSize(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block);
 LIBRARY_API unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block);
+
+/**
+ * As countDataBlockSize, but also counts structured (user defined type) data held by the data block, using the
+ * malloc log and type list it was registered with. If either list is null this is identical to countDataBlockSize.
+ * The result saturates at UINT_MAX.
+ */
+LIBRARY_API unsigned int countDataBlockSize2(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                             struct LogMallocList* logmalloclist,
+                                             struct UserDefinedTypeList* userdefinedtypelist);
+LIBRARY_API unsigned int countDataBlockListSize2(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                                                 struct LogMallocList* logmalloclist,
+                                                 struct UserDefinedTypeList* userdefinedtypelist);
 
 
 #ifdef __cplusplus

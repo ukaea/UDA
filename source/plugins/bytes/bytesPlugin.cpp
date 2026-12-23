@@ -2,6 +2,7 @@
 
 #include <clientserver/stringUtils.h>
 #include <clientserver/makeRequestBlock.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/initStructs.h>
 #include <exception>
 #include <plugins/utils.h>
@@ -10,24 +11,13 @@
 
 #include "readBytesNonOptimally.h"
 
-#if defined __has_include
-#  if !__has_include(<filesystem>)
-#include <experimental/filesystem>
-namespace filesystem = std::experimental::filesystem;
-#  else
-#include <filesystem>
-namespace filesystem = std::filesystem;
-#  endif
-#else
-#include <filesystem>
-namespace filesystem = std::filesystem;
-#endif
-
 #include <boost/algorithm/string.hpp>
+#include <cerrno>
+#include <cstring>
 #include <string>
 #include <regex>
+#include <sys/stat.h>
 
-#define BYTEFILEOPENERROR           100004
 #define BYTEFILEHEAPERROR           100005
 
 namespace {
@@ -89,7 +79,7 @@ int bytesPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         static BytesPlugin plugin = {};
 
         if (plugin_interface->interfaceVersion > THISPLUGIN_MAX_INTERFACE_VERSION) {
-            RAISE_PLUGIN_ERROR("Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Plugin Interface Version Unknown to this plugin: Unable to execute the request!");
         }
 
         plugin_interface->pluginVersion = THISPLUGIN_VERSION;
@@ -130,19 +120,16 @@ int bytesPlugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         } else if (STR_IEQUALS(request->function, "size")) {
             err = plugin.size(plugin_interface);
         } else {
-            RAISE_PLUGIN_ERROR_AND_EXIT("Unknown function requested!", plugin_interface);
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unknown function requested!");
         }
 
-        if (err != 0) {
-            concatUdaError(&plugin_interface->error_stack);
-        }
         return err;
 
     } catch (const std::exception& e) {
-        std::string err_msg = std::string("Excption raised in bytes plugin:") + e.what();
-        RAISE_PLUGIN_ERROR_AND_EXIT(err_msg.c_str(), plugin_interface);
+        std::string err_msg = std::string("Exception raised in bytes plugin: ") + e.what();
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, err_msg.c_str());
     } catch (...) {
-        RAISE_PLUGIN_ERROR_AND_EXIT("Unknown exception raised by bytes plugin", plugin_interface);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unknown exception raised by bytes plugin");
     }
 }
 
@@ -202,33 +189,50 @@ int BytesPlugin::max_interface_version(IDAM_PLUGIN_INTERFACE* plugin_interface)
 //----------------------------------------------------------------------------------------
 // Add functionality here ....
 
-int check_path(const Environment* environment, const std::string& path)
+// Copies the client's path argument into tmp_path and expands environment variables in it. A path, before or after
+// expansion, that does not fit is refused: a truncated path could name a different file
+static int expand_path_argument(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* path, char (&tmp_path)[MAXPATH])
 {
-    int err = 0;
-
-    //----------------------------------------------------------------------
-    // Block Access to External Users
-
-    if (environment->external_user) {
-        UDA_LOG(UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", path.c_str());
-        RAISE_PLUGIN_ERROR("This Service is Disabled");
+    if (strlen(path) >= sizeof(tmp_path)) {
+        UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, SOURCE_ARG_TOO_LONG, "The path is too long!");
     }
+    strcpy(tmp_path, path);
+    const UDA_DIAGNOSTICS diag = udaPluginDiagnostics(plugin_interface);
+    const int rc = udaExpandEnvironmentVariablesBounded(&diag, tmp_path, sizeof(tmp_path));
+    if (rc != 0) {
+        return rc;
+    }
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "udaExpandEnvironmentVariables: path=%s \n", tmp_path);
+    return 0;
+}
 
+// Block Access to External Users: first, before the path is looked at or expanded
+static int block_external_users(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* requested_path)
+{
+    if (plugin_interface->environment->external_user) {
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "Disabled Service - Requested File: %s \n", requested_path);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "This Service is Disabled");
+    }
+    return 0;
+}
+
+// Tests the expanded path, before anything is opened
+int check_path(IDAM_PLUGIN_INTERFACE* plugin_interface, const std::string& path)
+{
     //----------------------------------------------------------------------
     // Test the filepath
 
     if (!IsLegalFilePath(path.c_str())) {
-        UDA_LOG(UDA_LOG_DEBUG, "The directory path has incorrect syntax [%s] \n", path.c_str());
-        RAISE_PLUGIN_ERROR("The directory path has incorrect syntax");
-        return err;
+        UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "The directory path has incorrect syntax [%s] \n", path.c_str());
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "The directory path has incorrect syntax");
     }
 
     //----------------------------------------------------------------------
     // Data Source Details
 
-    UDA_LOG(UDA_LOG_DEBUG, "File Name  : %s \n", path.c_str());
+    UDA_PLUGIN_LOG(plugin_interface, UDA_LOG_DEBUG, "File Name  : %s \n", path.c_str());
 
-    return err;
+    return 0;
 }
 
 int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
@@ -236,7 +240,7 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
     DATA_BLOCK* data_block = plugin_interface->data_block;
 
     const char* path;
-    FIND_REQUIRED_STRING_VALUE(plugin_interface->request_data->nameValueList, path);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, plugin_interface->request_data->nameValueList, path, String);
 
     int max_bytes = -1;
     FIND_INT_VALUE(plugin_interface->request_data->nameValueList, max_bytes);
@@ -249,12 +253,13 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
 
     bool opaque = findValue(&plugin_interface->request_data->nameValueList, "opaque");
 
-    char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    expand_environment_variables(tmp_path);
-    UDA_LOG(UDA_LOG_DEBUG, "expand_environment_variables: path=%s \n", tmp_path);
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
 
-    int rc = check_allowed_path(tmp_path);
+    char tmp_path[MAXPATH];
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
     if (rc != 0) {
         return rc;
     }
@@ -263,43 +268,35 @@ int BytesPlugin::read(IDAM_PLUGIN_INTERFACE* plugin_interface)
         checksum = "";
     }
 
-    rc = check_path(plugin_interface->environment, tmp_path);
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
 
-    if (!filesystem::exists(tmp_path)) {
-        std::string msg = std::string("Path does not exist: ") + tmp_path;
-        RAISE_PLUGIN_ERROR(msg.c_str());
-    }
-    if (offset >= filesystem::file_size(tmp_path)) {
-        RAISE_PLUGIN_ERROR("Offset specified is out of bounds");
-    }
-
-    errno = 0;
-
-    FILE* file = nullptr;
-    if (file_map_.count(tmp_path) == 0) {
-        file_ptr ptr(fopen(tmp_path, "rb"));
-        file = ptr.get();
-        file_map_.emplace(tmp_path, std::move(ptr));
-    } else {
-        file = file_map_.at(tmp_path).get();
-    }
-
-    int serrno = errno;
-
-    if (file == nullptr || ferror(file) || serrno != 0) {
-        int err = BYTEFILEOPENERROR;
-        if (serrno != 0) {
-            addIdamError(UDA_SYSTEM_ERROR_TYPE, "readBytes", serrno, "");
+    // Cached files were checked when they were opened.
+    auto entry = file_map_.find(tmp_path);
+    if (entry == file_map_.end()) {
+        FILE* opened = nullptr;
+        rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
+        if (rc != 0) {
+            return rc;
         }
-        addIdamError(UDA_CODE_ERROR_TYPE, "readBytes", err, "Unable to Open the File for Read Access");
-        file_map_.erase(tmp_path);
-        return err;
+        entry = file_map_.emplace(tmp_path, file_ptr(opened)).first;
+    }
+    FILE* file = entry->second.get();
+
+    // Size the open file, not the name, which may now refer to something else.
+    struct stat status = {};
+    if (fstat(fileno(file), &status) != 0) {
+        UDA_PLUGIN_ADD_SYS_ERROR(plugin_interface, errno, "");
+        file_map_.erase(entry);
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unable to determine file size");
+    }
+    if (offset >= static_cast<unsigned long>(status.st_size)) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Offset specified is out of bounds");
     }
 
-    return readBytes(file, data_block, offset, max_bytes, checksum, opaque);
+    return readBytes(plugin_interface, file, data_block, offset, max_bytes, checksum, opaque);
 }
 
 int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
@@ -307,29 +304,37 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     DATA_BLOCK* data_block = plugin_interface->data_block;
 
     const char* path = "";
-    FIND_REQUIRED_STRING_VALUE(plugin_interface->request_data->nameValueList, path);
+    UDA_PLUGIN_FIND_REQUIRED_VALUE(plugin_interface, plugin_interface->request_data->nameValueList, path, String);
+
+    int rc = block_external_users(plugin_interface, path);
+    if (rc != 0) {
+        return rc;
+    }
 
     char tmp_path[MAXPATH];
-    StringCopy(tmp_path, path, MAXPATH);
-    expand_environment_variables(tmp_path);
-    UDA_LOG(UDA_LOG_DEBUG, "expand_environment_variables: path=%s \n", tmp_path);
-
-    int rc = check_allowed_path(tmp_path);
+    rc = expand_path_argument(plugin_interface, path, tmp_path);
     if (rc != 0) {
         return rc;
     }
 
-    rc = check_path(plugin_interface->environment, tmp_path);
+    rc = check_path(plugin_interface, tmp_path);
     if (rc != 0) {
         return rc;
     }
 
-    if (!filesystem::exists(tmp_path)) {
-        std::string msg = std::string("Path does not exist: ") + tmp_path;
-        RAISE_PLUGIN_ERROR(msg.c_str());
+    FILE* opened = nullptr;
+    rc = udaOpenDownloadableFileForRequest(plugin_interface, tmp_path, path, &opened);
+    if (rc != 0) {
+        return rc;
     }
+    const file_ptr file(opened);
 
-    size_t file_size = filesystem::file_size(tmp_path);
+    struct stat status = {};
+    if (fstat(fileno(file.get()), &status) != 0) {
+        UDA_PLUGIN_ADD_SYS_ERROR(plugin_interface, errno, "");
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "Unable to determine file size");
+    }
+    const auto file_size = static_cast<size_t>(status.st_size);
 
     return setReturnDataLongScalar(data_block, (long)file_size, nullptr);
 }

@@ -22,8 +22,10 @@ endif()
 set( SRC_FILES
   parseIncludeFile.cpp
   struct.cpp
+  structTypes.cpp
   accessors.cpp
   xdrUserDefinedData.cpp
+  sizeUserDefinedData.cpp
 )
 
 include_directories(
@@ -48,8 +50,24 @@ endif()
 
 add_library( structures-client-objects OBJECT ${SRC_FILES} )
 
-file( GLOB HEADER_FILES "*.h" )
+# Common objects built into libuda_plugins (see clientserver/CMakeLists.txt): type registration, the malloc log and the
+# structured data size walk (used by countDataBlockSize64)
+if( NOT CLIENT_ONLY )
+  add_library( structures-common-objects OBJECT structTypes.cpp sizeUserDefinedData.cpp )
+  target_compile_definitions( structures-common-objects PRIVATE UDA_COMMON_BUILD )
+endif()
 
-install( FILES ${HEADER_FILES}
-  DESTINATION include/uda/structures
+# The installed (public) headers, listed explicitly so that an internal header is never
+# installed by accident. Not installed: sizeUserDefinedData.h.
+set( INSTALL_HEADER_FILES
+  accessors.h
+  genStructs.h
+  parseIncludeFile.h
+  struct.h
+  xdrUserDefinedData.h
+)
+
+install( FILES ${INSTALL_HEADER_FILES}
+  DESTINATION ${UDA_INSTALL_INCLUDEDIR}/structures
+  COMPONENT development
 )

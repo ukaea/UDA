@@ -1,23 +1,4 @@
-cmake_minimum_required( VERSION 3.12 )
-
-########################################################################################################################
-# Macro used to convert Windows path to Unix
-macro( CONVERT_WIN_PATH VarName )
-  if( MINGW AND NOT "${${VarName}}" STREQUAL "" )
-    execute_process( COMMAND cygpath.exe -u ${${VarName}} OUTPUT_VARIABLE ${VarName} )
-    string( STRIP ${${VarName}} ${VarName} )
-    string( REGEX REPLACE "[\r\n]+" ";" ${VarName} ${${VarName}} )
-  endif()
-endmacro()
-
-# Macro used to convert Unix path to Windows
-macro( CONVERT_LIN_PATH VarName )
-  if( MINGW AND NOT "${${VarName}}" STREQUAL "" )
-    execute_process( COMMAND cygpath.exe -m ${${VarName}} OUTPUT_VARIABLE ${VarName} )
-    string( STRIP "${${VarName}}" ${VarName} )
-    string( REGEX REPLACE "[\r\n]+" ";" ${VarName} "${${VarName}}" )
-  endif()
-endmacro()
+cmake_minimum_required( VERSION 3.14 )
 
 ########################################################################################################################
 # CMake configuration
@@ -40,7 +21,7 @@ set( CMAKE_MODULE_PATH
   ${CMAKE_SOURCE_DIR}/cmake/Modules
   ${CMAKE_SOURCE_DIR}/cmake/Config
 )
-set( CMAKE_PREFIX_PATH ${_VCPKG_INSTALLED_DIR}/x64-mingw-static )
+list( APPEND CMAKE_PREFIX_PATH ${_VCPKG_INSTALLED_DIR}/x64-mingw-static )
 
 #include( ColourMessages )
 include_directories( /opt/local/include )
@@ -57,7 +38,34 @@ include( DetermineVersion )
 
 project( uda VERSION ${VERSION} )
 
-set( USER $ENV{USER} )
+# Discover the thread flags before the legacy compiler flags add -pthread.
+# The installed CMake package and pkg-config consumers have their own flags.
+find_package( Threads REQUIRED )
+
+
+include( UDAInstallDirs )
+
+# The user the server runs as under systemd or xinetd (uda@.service, xinetd.conf). By default the SYSTEM layout, which
+# is what the packages use, runs as a dedicated "uda" system user that the package creates (sysusers.d); any other
+# layout runs as the user who configures the build, as it always has. Set UDA_SERVICE_USER to use an existing user:
+# the package then creates nothing.
+set( UDA_SERVICE_USER "" CACHE STRING "User the installed UDA server service runs as (default: uda for the SYSTEM layout, else $USER)" )
+if( UDA_SERVICE_USER )
+  set( USER "${UDA_SERVICE_USER}" )
+elseif( UDA_INSTALL_LAYOUT STREQUAL "SYSTEM" )
+  set( USER "uda" )
+else()
+  set( USER "$ENV{USER}" )
+endif()
+include( UDALibrary )
+
+# GCC before 9.1 and Clang before 9.0 keep std::filesystem in a separate library.
+set( UDA_STDFS_LIBRARY "" )
+if( "${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_LESS 9.1 )
+  set( UDA_STDFS_LIBRARY "stdc++fs" )
+elseif( "${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang" AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_LESS 9.0 )
+  set( UDA_STDFS_LIBRARY "c++fs" )
+endif()
 
 ########################################################################################################################
 # Compiler configuration
@@ -99,16 +107,16 @@ else()
   if( NOT WIN32 OR MINGW )
     set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99" )
     set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11" )
-
-    if( NOT APPLE AND NOT ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Intel" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "IntelLLVM") )
-      set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-use-after-free" )
-    endif()
   endif()
 endif()
 
+# Static archives are linked into shared libraries and Python extensions, so build everything as
+# position-independent code. (No effect on Windows, where code is always relocatable.)
+set( CMAKE_POSITION_INDEPENDENT_CODE ON )
+
 if( NOT WIN32 )
-  set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC -pthread -Wno-implicit-function-declaration" )
-  set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -pthread" )
+  set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread -Wno-implicit-function-declaration" )
+  set( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread" )
   
   if( MINGW )
     add_definitions( -DMINGW )
@@ -132,14 +140,10 @@ add_definitions(
 )
 
 if( WIN32 OR MINGW )
-  add_definitions( -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX )
+  # Keep windows.h from pulling in Winsock 1 before a Winsock 2 include.
+  add_definitions( -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -DWIN32_LEAN_AND_MEAN )
   set( CMAKE_FIND_LIBRARY_PREFIXES "lib" "" )
   set( CMAKE_FIND_LIBRARY_SUFFIXES ".dll.a" ".dll.lib" ".a" ".lib" )
-  if( MINGW )
-    set( IMPLIB_SUFFIX ".dll.a" )
-  else()
-    set( IMPLIB_SUFFIX ".dll.lib" )
-  endif()
   find_package( XDR REQUIRED )
   
   # "-Wl,-z,defs" is an ELF instruction, not supported by Windows
@@ -157,16 +161,54 @@ endif()
 # Build options
 
 option( CLIENT_ONLY "Only build UDA client" OFF )
+# Validated on Windows only (the CI job builds just test_compress_dim). On Unix the CLIENT_ONLY + UDA_CLIENT_UNIT_TESTS
+# combination builds all the client unit tests; CI does not cover it.
+option( UDA_CLIENT_UNIT_TESTS "Build the client-side unit tests in a CLIENT_ONLY build (also needs UDA_BUILD_TESTS)" OFF )
 option( SERVER_ONLY "Only build UDA server" OFF )
+# uda_server2 and client2 are experimental and are not built in 2.10 (no source is removed)
+if( ENABLE_SERVER2 )
+  message( FATAL_ERROR "ENABLE_SERVER2: uda_server2 is not built in UDA 2.10 (it is experimental and unused in production)" )
+endif()
 option( BUILD_SHARED_LIBS "Build shared libraries" OFF )
-option( NO_MEMCACHE "Do not attempt to build with libmemcached support" ON )
+# Memcached support is disabled in 2.10: NO_MEMCACHE stays accepted (ON), but cannot be turned off
+option( NO_MEMCACHE "Do not attempt to build with libmemcached support (always ON in UDA 2.10)" ON )
+if( NOT NO_MEMCACHE )
+  message( FATAL_ERROR "NO_MEMCACHE=OFF: memcached support is disabled in UDA 2.10; configure with -DNO_MEMCACHE=ON (or delete the cache entry)" )
+endif()
 option( ENABLE_CAPNP "Enable Cap’n Proto serialisation" OFF )
+option( ENABLE_LANDLOCK "Enable landlock file restriction" OFF )
+# ON/OFF spelling of ENABLE_LANDLOCK for templates, which compare strings: CMake keeps whatever
+# truthy value was passed (1, TRUE, YES, ...).
+if( ENABLE_LANDLOCK )
+  set( UDA_LANDLOCK_ENABLED "ON" )
+else()
+  set( UDA_LANDLOCK_ENABLED "OFF" )
+endif()
+if(ENABLE_LANDLOCK)
+    if( NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" )
+        message( FATAL_ERROR "Landlock requires Linux" )
+    endif()
+    include( CheckCXXSourceCompiles )
+    check_cxx_source_compiles( "
+      #include <fcntl.h>
+      #include <linux/landlock.h>
+      #include <sys/syscall.h>
+      int main() {
+        landlock_ruleset_attr attr{};
+        attr.handled_access_fs = LANDLOCK_ACCESS_FS_REFER | LANDLOCK_ACCESS_FS_TRUNCATE;
+        (void)attr;
+        return O_PATH + SYS_landlock_create_ruleset + SYS_landlock_add_rule + SYS_landlock_restrict_self;
+      }" UDA_HAVE_LANDLOCK_ABI3_HEADERS )
+    if( NOT UDA_HAVE_LANDLOCK_ABI3_HEADERS )
+        message( FATAL_ERROR "Landlock requires Linux headers with ABI 3 support and Landlock syscall definitions" )
+    endif()
+endif()
 
 # Wrapper configuration
 option( NO_WRAPPERS "Don't build any UDA client wrappers" OFF )
 option( NO_CXX_WRAPPER "Don't build C++ wrapper" OFF )
 option( NO_PYTHON_WRAPPER "Don't build Python wrapper" OFF )
-option( NO_JAVA_WRAPPER "Don't build Java wrapper" OFF )
+option( NO_JAVA_WRAPPER "Don't build Java wrapper" ON )
 option( NO_IDL_WRAPPER "Don't build IDL wrapper" OFF )
 option( FAT_IDL "Build IDL wrapper using fat-client" OFF )
 option( NO_CLI "Don't build UDA CLI" OFF )
@@ -181,10 +223,50 @@ if( NOT CLIENT_ONLY AND NOT BUILD_SHARED_LIBS )
   message( FATAL_ERROR "cannot compile client AND server when BUILD_SHARED_LIBS is not set" )
 endif()
 
+option( ENABLE_TLS      "Enable TLS/SSL transport encryption" OFF )
+option( ENABLE_OIDC_AUTH "Enable OIDC bearer-token authentication" OFF )
+# Legacy name for TLS plus OIDC. It used to mean TLS only; it now also enables OIDC, which
+# brings in libcurl, jwt-cpp and toml++ (see docs/authentication.md, "Building").
+option( SSLAUTHENTICATION "Legacy: same as ENABLE_OIDC_AUTH (which includes ENABLE_TLS)" OFF )
+
+# These are ordinary variables, not cache writes, so that turning the option off again turns the feature off again.
 if( SSLAUTHENTICATION )
-  message( "Including SSL/RTL X509 User Authentication" )
+  set( ENABLE_OIDC_AUTH ON )
+endif()
+
+# OIDC always comes with TLS, so a bearer token can always be sent encrypted. Sending one
+# over plain TCP for local development is a run-time choice (UDA_ALLOW_TOKEN_WITHOUT_TLS),
+# not a build option.
+if( ENABLE_OIDC_AUTH AND NOT ENABLE_TLS )
+  message( STATUS "ENABLE_OIDC_AUTH: enabling ENABLE_TLS, which OIDC requires" )
+  set( ENABLE_TLS ON )
+endif()
+
+if( ENABLE_TLS )
+  message( "Including TLS/SSL transport authentication" )
   add_definitions( -DSSLAUTHENTICATION )
-endif() 
+endif()
+
+if( ENABLE_OIDC_AUTH )
+  message( "Including OIDC bearer-token authentication" )
+  add_definitions( -DOIDCAUTHENTICATION )
+  # jwt-cpp defaults to picojson traits. UDA uses nlohmann everywhere, so picojson is
+  # disabled globally rather than per-include: the setting changes jwt-cpp's own types,
+  # so every translation unit that sees jwt.h must agree on it.
+  add_definitions( -DJWT_DISABLE_PICOJSON )
+endif()
+
+# External header-only dependencies (nlohmann/json, jwt-cpp): system packages where
+# available, pinned downloads otherwise. See cmake/UdaExternalDependencies.cmake.
+include( UdaExternalDependencies )
+
+# nlohmann/json is used by the client as well as the server, so it is always needed.
+uda_require_nlohmann_json()
+
+if( ENABLE_OIDC_AUTH )
+  uda_require_jwt_cpp()
+  uda_require_tomlplusplus()
+endif()
 
 if( BUILD_SHARED_LIBS )
   message( "Build shared libraries asked" )
@@ -197,9 +279,35 @@ set( UDA_SERVER_HOST "`hostname`" CACHE STRING "define hostname in server config
 ########################################################################################################################
 # Source directories
 
+# libmemcached support is disabled in 2.10 (see NO_MEMCACHE): LibMemcached is not searched for, so no subdirectory finds
+# the LibMemcached::LibMemcached target, and the cache code is compiled out.
+set( EXTRA_LD_LIBRARY_PATHS "" )
+add_compile_definitions( NOLIBMEMCACHED )
+
+# UDA's own libraries, server, wrappers and tests do not carry a plugin ABI stamp (see pluginStructs.h): only plugins do.
+# uda_plugin() (cmake/plugins.cmake) defines UDA_PLUGIN_ABI_STAMP for the plugins it builds, which overrides this.
+add_compile_definitions( UDA_PLUGIN_NO_ABI_STAMP )
+
+# Old compilers' std::filesystem library (UDA_STDFS_LIBRARY, above; e.g. GCC 8 on Rocky 8).
+# Linked globally so that every target compiling a source that uses it gets it, including
+# tests that build sources such as refusal_log.cpp directly rather than linking a library.
+if( UDA_STDFS_LIBRARY )
+  link_libraries( ${UDA_STDFS_LIBRARY} )
+endif()
+
 add_subdirectory( source )
-if( NOT CLIENT_ONLY )
-  add_subdirectory( test )
+include( UDAPkgConfig )
+uda_install_pkgconfig()
+# The tests are not part of any package. test/ fetches Catch2 (which needs CMake 3.16, and a download even with
+# UDA_FETCH_DEPENDENCIES=OFF), so a build that only installs UDA, such as a package build, turns them off.
+option( UDA_BUILD_TESTS "Build the tests in test/ (a CLIENT_ONLY build has its own, UDA_CLIENT_UNIT_TESTS)" ON )
+if( UDA_BUILD_TESTS )
+  if( NOT CLIENT_ONLY )
+    add_subdirectory( test )
+  elseif( UDA_CLIENT_UNIT_TESTS )
+    enable_testing()
+    add_subdirectory( test/unit_tests )
+  endif()
 endif()
 
 ########################################################################################################################
@@ -213,82 +321,86 @@ configure_file(
 
 install(
   FILES ${CMAKE_BINARY_DIR}/etc/uda/${PROJECT_VERSION}
-  DESTINATION modulefiles/uda
+  DESTINATION ${UDA_INSTALL_MODULEDIR}
+  COMPONENT tools
 )
 
-# Portablexdr 4.9.1 libraries
-if( WIN32 OR MINGW )
+########################################################################################################################
+# Installed CMake package for client consumers
+
+include( CMakePackageConfigHelpers )
+
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/UDAConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion
+)
+
+configure_package_config_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/UDAConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/UDAConfig.cmake
+  INSTALL_DESTINATION ${UDA_INSTALL_CMAKEDIR}
+)
+
+install(
+  FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/UDAConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/UDAConfigVersion.cmake
+  DESTINATION ${UDA_INSTALL_CMAKEDIR}
+  COMPONENT development
+)
+
+install(
+  FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Modules/FindTIRPC.cmake
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Modules/FindXDR.cmake
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Modules/FindLibMemcached.cmake
+  DESTINATION ${UDA_INSTALL_CMAKEDIR}/Modules
+  COMPONENT development
+)
+
+# Static client targets are usable from the development component alone. The shared client
+# targets reference the runtime library, so they are exported with the runtime component.
+install(
+  EXPORT UDAClientTargets
+  FILE UDAClientTargets.cmake
+  NAMESPACE UDA::
+  DESTINATION ${UDA_INSTALL_CMAKEDIR}
+  COMPONENT development
+)
+
+if( BUILD_SHARED_LIBS )
   install(
-    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/extlib/lib/
-    DESTINATION lib
-      FILES_MATCHING PATTERN "*xdr*"
+    EXPORT UDAClientSharedTargets
+    FILE UDAClientSharedTargets.cmake
+    NAMESPACE UDA::
+    DESTINATION ${UDA_INSTALL_CMAKEDIR}
+    COMPONENT client-runtime
   )
+endif()
+
+# Portablexdr 4.9.1 runtime. The DLL is built next to its import library (lib/libxdr.dll.a) and
+# must sit in the bin directory with the other DLLs, or the programs that load it cannot start.
+if( WIN32 OR MINGW )
+  get_filename_component( _XDR_LIBDIR "${XDR_LIBRARIES}" DIRECTORY )
+  find_file( UDA_XDR_RUNTIME NAMES libxdr.dll xdr.dll
+    HINTS "${_XDR_LIBDIR}/../bin" "${XDR_ROOT}/bin"
+    NO_DEFAULT_PATH )
+  if( UDA_XDR_RUNTIME )
+    install(
+      FILES "${UDA_XDR_RUNTIME}"
+      DESTINATION ${UDA_INSTALL_BINDIR}
+      COMPONENT client-runtime
+    )
+  elseif( XDR_LIBRARIES MATCHES "\\.dll\\.(a|lib)$" )
+    message( FATAL_ERROR "The portablexdr runtime DLL was not found next to ${XDR_LIBRARIES}" )
+  else()
+    message( STATUS "portablexdr is linked statically, so there is no runtime DLL to install" )
+  endif()
   return()
 endif()
 
 ########################################################################################################################
-# Package creations
+# Packages (Windows builds returned above)
 
-include( InstallRequiredSystemLibraries )
-
-set( CPACK_PACKAGE_DESCRIPTION_SUMMARY "Universal Data Access library" )
-set( CPACK_PACKAGE_VENDOR "ITER" )
-set( CPACK_PACKAGE_CONTACT "jonathan.hollocombe@ukaea.uk" )
-set( CPACK_PACKAGE_VERSION_MAJOR "${PROJECT_VERSION_MAJOR}" )
-set( CPACK_PACKAGE_VERSION_MINOR "${PROJECT_VERSION_MINOR}" )
-set( CPACK_PACKAGE_VERSION_PATCH "${PROJECT_VERSION_PATCH}" )
-set( CPACK_PACKAGE_INSTALL_DIRECTORY "uda-${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}" )
-set( CPACK_PACKAGE_FILE_NAME "uda-install-${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}" )
-set( CPACK_BUNDLE_NAME uda )
-set( CPACK_BUNDLE_PLIST ${CMAKE_SOURCE_DIR}/Info.plist )
-set( CPACK_BUNDLE_ICON ${CMAKE_SOURCE_DIR}/cmake/uda.icns )
-if( WIN32 OR MINGW )
-  set( CMAKE_WIN_CURRENT_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR} )
-  set( CMAKE_WIN_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX} )
-  set( CMAKE_WIN_SOURCE_DIR ${CMAKE_SOURCE_DIR} )
-  set( CMAKE_WIN_BINARY_DIR  ${CMAKE_BINARY_DIR} )
-  if( MINGW )
-    CONVERT_LIN_PATH( CMAKE_WIN_CURRENT_SOURCE_DIR )
-    CONVERT_LIN_PATH( CMAKE_WIN_INSTALL_PREFIX )
-    CONVERT_LIN_PATH( CMAKE_WIN_SOURCE_DIR )
-    CONVERT_LIN_PATH( CMAKE_WIN_BINARY_DIR )
-    # For MinGW, it is required to use Windows style path for the NSIS command "File"
-    # otherwise it is not able to find files
-    set( CPACK_NSIS_FULL_INSTALL "File /r \\\"\\\${INST_DIR_WIN}\\\\*.*\\\"" )
-  endif()
-  
-  set( CPACK_TEMPORARY_INSTALL_DIRECTORY "${CMAKE_BINARY_DIR}/cpack" )
-  set( CPACK_PACKAGE_DIRECTORY "${CMAKE_WIN_BINARY_DIR}" )
-  set( CPACK_TEMPORARY_DIRECTORY "${CMAKE_BINARY_DIR}/cpack" )
-  set( CPACK_WIN_TEMPORARY_DIRECTORY "${CMAKE_WIN_BINARY_DIR}/cpack" )
-  set( CPACK_PACKAGE_DESCRIPTION_FILE "${CMAKE_WIN_CURRENT_SOURCE_DIR}/README.md" )
-  set( CPACK_RESOURCE_FILE_LICENSE "${CMAKE_WIN_CURRENT_SOURCE_DIR}/LICENCE.txt" )
-  set( CPACK_NSIS_INSTALLED_ICON_NAME "bin/uda_server.exe" )
-  set( CPACK_NSIS_DISPLAY_NAME "Universal Data Access v${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}" )
-  # Windows trick: Replace last / by \\ otherwise bitmap extraction failed
-  set( CPACK_PACKAGE_ICON "${CMAKE_WIN_SOURCE_DIR}/cmake\\\\icon.bmp" )
-  set( CPACK_NSIS_HELP_LINK "http://www.iter.org/uda.html" )
-  set( CPACK_NSIS_URL_INFO_ABOUT "http://www.iter.org/uda.html" )
-  set( CPACK_NSIS_CONTACT "Jonathan.Hollocombe@iter.org" )
-  set( CPACK_NSIS_MODIFY_PATH ON )
-else()
-  set( CPACK_TEMPORARY_INSTALL_DIRECTORY "${CMAKE_BINARY_DIR}/cpack" )
-  set( CPACK_PACKAGE_DIRECTORY "${CMAKE_BINARY_DIR}" )
-  set( CPACK_TEMPORARY_DIRECTORY "${CMAKE_BINARY_DIR}/cpack" )
-  set( CPACK_WIN_TEMPORARY_DIRECTORY "${CMAKE_BINARY_DIR}/cpack" )
-  set( CPACK_PACKAGE_DESCRIPTION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/README.md" )
-  set( CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENCE.txt" )
-  set( CPACK_STRIP_FILES "bin/uda_server" )
-  set( CPACK_SOURCE_STRIP_FILES "" )
-
-  set( CPACK_RPM_PACKAGE_NAME "uda" )
-  set( CPACK_RPM_PACKAGE_SUMMARY "UDA RPM package" )
-  set( CPACK_RPM_FILE_NAME RPM-DEFAULT )
-  set( CPACK_RPM_PACKAGE_VERSION CPACK_PACKAGE_VERSION )
-  set( CPACK_RPM_PACKAGE_ARCHITECTURE noarch )
-  set( CPACK_RPM_PACKAGE_RELEASE 1 )
-  set( CPACK_RPM_PACKAGE_LICENSE "Apache, version 2" )
-endif()
-set( CPACK_PACKAGE_EXECUTABLES "uda_server" "UDA Server" )
-
-include( CPack )
+include( packaging )

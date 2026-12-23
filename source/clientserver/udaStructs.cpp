@@ -3,6 +3,9 @@
 #include <logging/logging.h>
 #include <clientserver/makeRequestBlock.h>
 
+#include <structures/sizeUserDefinedData.h>
+
+#include "makeRequestBlock.h"
 #include "udaTypes.h"
 
 void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList)
@@ -13,6 +16,12 @@ void freePutDataBlockList(PUTDATA_BLOCK_LIST* putDataBlockList)
 //    initPutDataBlockList(putDataBlockList);
 }
 
+void freeRequestData(REQUEST_DATA* request_data)
+{
+    freeNameValueList(&request_data->nameValueList);
+    freePutDataBlockList(&request_data->putDataBlockList);
+}
+
 void freeRequestBlock(REQUEST_BLOCK* request_block)
 {
     if(request_block == nullptr) {
@@ -20,8 +29,7 @@ void freeRequestBlock(REQUEST_BLOCK* request_block)
     }
     if (request_block->requests != nullptr) {
         for (int i = 0; i < request_block->num_requests; i++) {
-            freeNameValueList(&request_block->requests[i].nameValueList);
-            freePutDataBlockList(&request_block->requests[i].putDataBlockList);
+            freeRequestData(&request_block->requests[i]);
         }
         free(request_block->requests);
         request_block->requests = nullptr;
@@ -42,11 +50,7 @@ void freeDataBlock(DATA_BLOCK* data_block)
     DIMS* ddims;
     unsigned int rank;
 
-    UDA_LOG(UDA_LOG_DEBUG, "Enter\n");
-
     if (data_block != nullptr) {
-
-        UDA_LOG(UDA_LOG_DEBUG, "Opaque Data\n");
 
         switch (data_block->opaque_type) {
             case UDA_OPAQUE_TYPE_XML_DOCUMENT: {
@@ -102,8 +106,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
                 break;
         }
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeing Data\n");
-
         rank = data_block->rank;
         ddims = data_block->dims;
 
@@ -115,34 +117,18 @@ void freeDataBlock(DATA_BLOCK* data_block)
         data_block->errhi = nullptr;
         data_block->errlo = nullptr;
 
-        UDA_LOG(UDA_LOG_DEBUG, "freeing Dimensions - Rank = %d \n", rank);
-        UDA_LOG(UDA_LOG_DEBUG, "Dim Structure Location %p \n", ddims);
-
         if (ddims != nullptr) {
             for (unsigned int i = 0; i < rank; i++) {
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension[%d] \n", i);
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Data \n");
-
                 if ((cptr = (void*)ddims[i].dim) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Error Hi \n");
 
                 if ((cptr = (void*)ddims[i].errhi) != nullptr) free(cptr);
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Error Lo \n");
-
                 if ((cptr = (void*)ddims[i].errlo) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension Sams \n");
 
                 if ((cptr = (void*)ddims[i].sams) != nullptr) free(cptr);
 
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension offs \n");
-
                 if ((cptr = (void*)ddims[i].offs) != nullptr) free(cptr);
-
-                UDA_LOG(UDA_LOG_DEBUG, "Dimension ints \n");
 
                 if ((cptr = (void*)ddims[i].ints) != nullptr) free(cptr);
 
@@ -153,8 +139,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
                 data_block->dims[i].offs = nullptr;
                 data_block->dims[i].ints = nullptr;
             }
-
-            UDA_LOG(UDA_LOG_DEBUG, "Dimension Array \n");
 
             free(ddims);
             data_block->dims = nullptr;
@@ -171,7 +155,6 @@ void freeDataBlock(DATA_BLOCK* data_block)
 
     }
 
-    UDA_LOG(UDA_LOG_DEBUG, "Exit\n");
 }
 
 void freeDataBlockList(DATA_BLOCK_LIST* data_block_list)
@@ -210,54 +193,74 @@ void freeReducedDataBlock(DATA_BLOCK* data_block)
 
 unsigned int countDataBlockListSize(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block)
 {
-    unsigned int total = 0;
+    return countDataBlockListSize2(data_block_list, client_block, nullptr, nullptr);
+}
+
+unsigned int countDataBlockListSize2(const DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
+                                     LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    unsigned long long total = 0;
     for (int i = 0; i < data_block_list->count; ++i) {
-        total += countDataBlockSize(&data_block_list->data[i], client_block);
+        total += countDataBlockSize64(&data_block_list->data[i], client_block, logmalloclist, userdefinedtypelist);
     }
-    return total;
+    return uda_saturate_uint(total);
+}
+
+unsigned int countDataBlockSize2(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                 LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    return uda_saturate_uint(countDataBlockSize64(data_block, client_block, logmalloclist, userdefinedtypelist));
 }
 
 unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block)
 {
-    int factor;
-    DIMS dim;
-    unsigned int count = sizeof(DATA_BLOCK);
+    return uda_saturate_uint(countDataBlockSize64(data_block, client_block, nullptr, nullptr));
+}
 
-    count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->data_type) * data_block->data_n);
+unsigned long long countDataBlockSize64(const DATA_BLOCK* data_block, CLIENT_BLOCK* client_block,
+                                        LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist)
+{
+    // All arithmetic is 64 bit: element counts times element sizes exceed 4 GiB for large reads
+    typedef unsigned long long ull;
+    DIMS dim;
+    ull count = sizeof(DATA_BLOCK);
+    const ull n = data_block->data_n > 0 ? (ull)data_block->data_n : 0;
+
+    count += (ull)getSizeOf((UDA_TYPE)data_block->data_type) * n;
 
     if (data_block->error_type != UDA_TYPE_UNKNOWN) {
-        count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->error_type) * data_block->data_n);
+        count += (ull)getSizeOf((UDA_TYPE)data_block->error_type) * n;
     }
     if (data_block->errasymmetry) {
-        count += (unsigned int)(getSizeOf((UDA_TYPE)data_block->error_type) * data_block->data_n);
+        count += (ull)getSizeOf((UDA_TYPE)data_block->error_type) * n;
     }
 
     if (data_block->rank > 0) {
         for (unsigned int k = 0; k < data_block->rank; k++) {
             count += sizeof(DIMS);
             dim = data_block->dims[k];
+            const ull dim_n = dim.dim_n > 0 ? (ull)dim.dim_n : 0;
             if (!dim.compressed) {
-                count += (unsigned int)(getSizeOf((UDA_TYPE)dim.data_type) * dim.dim_n);
-                factor = 1;
-                if (dim.errasymmetry) factor = 2;
+                count += (ull)getSizeOf((UDA_TYPE)dim.data_type) * dim_n;
+                ull factor = dim.errasymmetry ? 2 : 1;
                 if (dim.error_type != UDA_TYPE_UNKNOWN) {
-                    count += (unsigned int)(factor * getSizeOf((UDA_TYPE)dim.error_type) * dim.dim_n);
+                    count += factor * (ull)getSizeOf((UDA_TYPE)dim.error_type) * dim_n;
                 }
-            } else {;
+            } else {
                 switch (dim.method) {
                     case 0:
-                        count += +2 * sizeof(double);
+                    case 4:
+                        count += 2 * sizeof(double);
                         break;
                     case 1:
                         for (unsigned int i = 0; i < dim.udoms; i++) {
-                            count += (unsigned int)(*((long*)dim.sams + i) * getSizeOf((UDA_TYPE)dim.data_type));
+                            const int sams = dim.sams ? dim.sams[i] : 0;
+                            count += (sams > 0 ? (ull)sams : 0ull) * getSizeOf((UDA_TYPE)dim.data_type);
                         }
                         break;
                     case 2:
-                        count += dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
-                        break;
                     case 3:
-                        count += dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
+                        count += (ull)dim.udoms * getSizeOf((UDA_TYPE)dim.data_type);
                         break;
                 }
             }
@@ -267,6 +270,13 @@ unsigned int countDataBlockSize(const DATA_BLOCK* data_block, CLIENT_BLOCK* clie
     if (client_block->get_meta) {
         count += sizeof(DATA_SYSTEM) + sizeof(SYSTEM_CONFIG) + sizeof(DATA_SOURCE) + sizeof(SIGNAL) +
                  sizeof(SIGNAL_DESC);
+    }
+
+    // Structured data: data_type is UDA_TYPE_COMPOUND, which has no atomic size, so the payload is not included above
+    if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES && data_block->opaque_block != nullptr) {
+        count += udaSizeOfUserDefinedData(logmalloclist, userdefinedtypelist,
+                                          (USERDEFINEDTYPE*)data_block->opaque_block, data_block->data,
+                                          data_block->data_n);
     }
 
     return count;

@@ -2,363 +2,103 @@
 layout: default
 title: Client installation
 nav_order: 3
+has_children: true
 ---
 
 # UDA client installation
 {:.no_toc}
 
-To access data from any remote site hosting an UDA server you will only need to have the UDA client installed on your local machine.
-The client-only build is supported on Linux, MacOS, and Windows. 
+To read data from a site that runs a UDA server you only need the UDA client on your own machine. The client
+works on Linux, macOS and Windows.
 
-The UDA client is a C library which exposes a number of API functions for requesting and unpacking data from a remote UDA server. 
-There are a number of client wrappers which provide an UDA interface in different programming languages, such as Python and C++, 
-often with a more user-friendly, object-oriented layer over the basic C-API.
+## Quick start
 
-In general, the underlying UDA client library must be fully built and then any number of additional language wrappers can 
-be built on-top. With the exception of the python wrapper, building any additional wrappers is completely handled by the 
-project CMake configuration. It's worth noting, however, that pre-built Docker images or python wheels may already be 
-available for your platform. 
-
-For python specifically, wheels are built for a range of architecure/OS/python-version combinations and all tagged releases 
-past version 2.7.6 are available to pip install through pypi [here](https://pypi.org/project/pyuda/). Windows is supported 
-from version 2.8.0.
-
-The range of available dockerfiles are stored in the UDA repository [here](https://github.com/ukaea/UDA/tree/main/docker), 
-although no pre-built images are hosted publicly yet. 
-
-Please raise an [issue](https://github.com/ukaea/uda/issues) on the UDA github repository for feature requests to support 
-additional client wrapper langauges or additinal platforms for python wheels or docker images.  
-
-## Contents
-{:.no_toc}
-1. TOC 
-{:toc}
-
-## Installing the python pyuda client from pypi
+For Python, install the pyuda wheel:
 
 ```sh
+# Ubuntu: sudo apt install python3-venv python3-pip
 python3 -m venv venv
 source venv/bin/activate
-python -m pip install --upgrade pip
 python -m pip install pyuda
 ```
 
-The python syntax to request a data item would then be:
-```py
+then check that it loads, and point it at a server:
+
+```python
 import pyuda
-pyuda.Client.port = 56565 # or custom server port number
-pyuda.Client.server = <your.uda.server.address>
 
+print(pyuda.__version__)
+
+pyuda.Client.server = "uda.example.org"   # your server
+pyuda.Client.port = 56565                 # or the server's port
 client = pyuda.Client()
-data_object = client.get('signal-name', source) 
+print(client.get("help::help()", ""))     # prints the HELP plugin's function list
 ```
 
-## Building a docker image
+The last call needs a reachable server. Use the host and port your site gives you.
 
-```sh
-wget https://github.com/ukaea/UDA/archive/refs/tags/2.7.6.tar.gz
-tar -xzf 2.7.6.tar.gz
-cd UDA-2.7.6/docker
-docker build -t <tag-name> -f client.ubuntu.22.04.dockerfile
-```
+## Pick a route
 
-## Building the client from source
+| You want | Go to |
+|---|---|
+| Python, on Linux, macOS or Windows | [Python (pip)]({{ '/client_installation/python' | relative_url }}) |
+| The C and C++ libraries, or `uda_cli`, on Linux | [Build on Linux]({{ '/client_installation/linux' | relative_url }}) |
+| The same on macOS | [Build on macOS]({{ '/client_installation/macos' | relative_url }}) |
+| The same on Windows (MSVC or MinGW) | [Build on Windows]({{ '/client_installation/windows' | relative_url }}) |
+| A container image | [Docker]({{ '/client_installation/docker' | relative_url }}) |
+| Your own program linked against an installed client | [Use the installed client]({{ '/client_installation/consume' | relative_url }}) |
+| The C++ or IDL wrapper built on its own | [Build the wrappers separately]({{ '/client_installation/build-wrappers' | relative_url }}) |
+| The `.deb` or `.rpm` (client, server and tools together) | [Linux packages]({{ '/server_installation/packages' | relative_url }}) |
 
-The following sections describe the installation procedure for the main operating systems supported.
-Alternatively see the [CI scripts](https://github.com/ukaea/UDA/blob/main/.github/workflows/cmake.yml) in the UDA 
-repository for the latest build instructions used to test each release on ubuntu, MacOS, and Windows. 
-The [docker files](https://github.com/ukaea/UDA/tree/main/docker) can also be a useful reference for other Linux flavours. 
+The client is a C library with a C API. The wrappers (Python, C++, IDL) are layers on top of it; see
+[Wrappers]({{ '/wrappers' | relative_url }}). A source build compiles the library, the C++ wrapper and `uda_cli`
+together; the Python wrapper is then built from the installed sources with pip.
 
-### Ubuntu
+## Connecting to an authenticated server
 
-Install dependencies from system package manager. 
-```sh
-sudo apt update && sudo apt install -y \
-git \
-libtirpc-dev \
-libboost-dev \
-libboost-program-options-dev \
-libssl-dev \
-cmake \
-build-essential \
-libxml2-dev \
-libspdlog-dev \
-ninja-build \
-capnproto \
-libcapnp-dev \
-python3-dev \
-python3-pip \
-python3-venv \
-```
-
-Configure the cmake project with desired options.
-```sh
-cmake -G Ninja -B build . \
-    -DBUILD_SHARED_LIBS=ON \
-    -DSSLAUTHENTICATION=ON \
-    -DCLIENT_ONLY=ON \
-    -DENABLE_CAPNP=ON \
-    -DCMAKE_INSTALL_PREFIX=install
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-### Alma
-
-```sh
-  dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-8.noarch.rpm && \
-  dnf install -y \
-      boost-devel \
-      openssl-devel \
-      libxml2-devel \
-      libtirpc-devel \
-      fmt fmt-devel \
-      spdlog spdlog-devel \
-      capnproto capnproto-devel
-```
-
-Configure the cmake project with desired options
-```sh
-cmake -B build . \
-    -DBUILD_SHARED_LIBS=ON \
-    -DSSLAUTHENTICATION=ON \
-    -DCLIENT_ONLY=ON \
-    -DENABLE_CAPNP=ON \
-    -DCMAKE_INSTALL_PREFIX=install
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-### Centos-7
-
-```sh
-yum update -y &&
-yum install -y wget openssl-devel libxml2-devel libtirpc-devel
-```
-Build additional dependencies from source
-```sh
-cd /tmp  
-
-# libfmt
-wget https://github.com/fmtlib/fmt/archive/refs/tags/10.0.0.tar.gz  
-tar xzf 10.0.0.tar.gz  
-cd fmt-10.0.0  
-cmake -Bbuild -H. -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_SHARED_LIBS=ON  
-cmake --build build -j --config Release --target install 
-
-# spdlog
-wget https://github.com/gabime/spdlog/archive/refs/tags/v1.11.0.tar.gz  
-tar xzf v1.11.0.tar.gz  
-cd spdlog-1.11.0  
-cmake -Bbuild -H. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_SHARED_LIBS=ON  
-cmake --build build -j --config Release --target install 
-
-# capnproto
-wget https://github.com/capnproto/capnproto/archive/refs/tags/v0.10.4.tar.gz  
-tar xzf v0.10.4.tar.gz  
-cd capnproto-0.10.4  
-cmake -Bbuild -H. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_SHARED_LIBS=ON  
-cmake --build build  
-cmake --install build 
-
-# boost
-wget https://boostorg.jfrog.io/artifactory/main/release/1.80.0/source/boost_1_80_0.tar.gz 
-tar xzf boost_1_80_0.tar.gz  
-cd boost_1_80_0  
-./bootstrap.sh --prefix=/usr/local  
-./b2 --without-python --prefix=/usr/local install 
-```
-
-Configure the cmake project with desired options
-```sh
-cmake -B build . \
-    -DBUILD_SHARED_LIBS=ON \
-    -DSSLAUTHENTICATION=ON \
-    -DCLIENT_ONLY=ON \
-    -DENABLE_CAPNP=ON \
-    -DCMAKE_INSTALL_PREFIX=install
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-
-### MacOS
-install dependencies using homebrew
-
-```sh
-brew update-reset && brew install \
-git \
-boost \
-openssl \
-cmake \
-pkg-config \
-libxml2 \
-spdlog \
-ninja \
-capnp \
-```
-
-Configure the cmake project with desired options
-```sh
-cmake -G Ninja -B build . \
-    -DBUILD_SHARED_LIBS=ON \
-    -DSSLAUTHENTICATION=ON \
-    -DCLIENT_ONLY=ON \
-    -DENABLE_CAPNP=ON \
-    -DCMAKE_INSTALL_PREFIX=install
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-### Windows (MSVC)
-install dependencies using vcpkg
-```sh
-vcpkg install --triplet x64-windows-static-md `
-libxml2 `
-capnproto `
-boost-program-options `
-boost-format `
-boost-algorithm `
-boost-multi-array `
-openssl `
-dlfcn-win32 `
-spdlog 
-```
-
-build the xdr/rpc library bundled with uda for windows
-```sh
-cmake -Bextlib/build  ./extlib `
--DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
--DVCPKG_TARGET_TRIPLET="x64-windows-static-md" `
--DVCPKG_HOST_TRIPLET="x64-windows-static-md" `
--DCMAKE_GENERATOR_PLATFORM=x64 `
--DBUILD_SHARED_LIBS=OFF `
--DCMAKE_INSTALL_PREFIX=extlib/install
-
-cmake --build extlib/build -j --config Release --target install
-```
-
-configure the cmake project
-```sh
-$Env:XDR_ROOT = 'extlib/install'
-$Env:CMAKE_PREFIX_PATH = 'C:/vcpkg/installed/x64-windows-static-md'
-$Env:Boost_DIR = 'C:/vcpkg/installed/x64-windows-static-md/share/boost'
-$Env:LibXml2_DIR = 'C:/vcpkg/installed/x64-windows-static-md/share/libxml2'
-$Env:CapnProto_DIR = 'C:/vcpkg/installed/x64-windows-static-md/share/capnproto'
-$Env:fmt_DIR = 'C:/vcpkg/installed/x64-windows-static-md/share/fmt'
-
-cmake -Bbuild . `
--DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
--DVCPKG_TARGET_TRIPLET="x64-windows-static-md" `
--DVCPKG_HOST_TRIPLET="x64-windows-static-md" `
--DCMAKE_GENERATOR_PLATFORM=x64 `
--DBUILD_SHARED_LIBS=ON `
--DSSLAUTHENTICATION=ON `
--DCLIENT_ONLY=ON `
--DENABLE_CAPNP=ON `
--DNO_JAVA_WRAPPER=ON `
--DNO_CXX_WRAPPER=ON `
--DNO_IDL_WRAPPER=ON `
--DNO_CLI=ON `
--DNO_MEMCACHE=ON `
--DCMAKE_INSTALL_PREFIX=install
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-### Windows (MinGW)
-
-Install dependencies using vcpkg
-```sh
-vcpkg install --triplet x64-mingw-static `
-libxml2 `
-capnproto `
-boost-program-options `
-boost-format `
-boost-algorithm `
-boost-multi-array `
-openssl `
-dlfcn-win32 `
-spdlog `
-```
-
-build the xdr/rpc library bundled with uda for windows
-```sh
-cd extlib
-cmake  -B build -G "MinGW Makefiles" . `
--DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
--DCMAKE_INSTALL_PREFIX=install
-cmake --build build -j --config Release --target install
-
-```
-
-Configure the cmake project with desired options
-```sh
-$Env:XDR_ROOT = 'extlib/install'
-cmake -B build . `
-    -DBUILD_SHARED_LIBS=ON `
-    -DSSLAUTHENTICATION=ON `
-    -DCLIENT_ONLY=ON `
-    -DENABLE_CAPNP=ON `
-    -DCMAKE_INSTALL_PREFIX=install
-
-```
-
-Build and install
-```sh
-cmake --build build -j --config Release --target install
-```
-
-
-
-## Testing client build using the UDA CLI
-
-```sh
-cd <uda-install-dir>/bin
-./uda_cli --host <host-ip> --port 56565 --request "help::help()" --source ""
-```
-
-## Building the pyuda python wrapper
-
-After successful client library build there will be a directory called `python_installer` from which you can pip install pyuda, this command will also compile the cython part of the pyuda module.
-
-```sh
-cd <uda-install-dir>/python_installer
-python3 -m venv venv
-source venv/bin/activate
-python3 -m pip install --upgrade pip wheel
-python3 -m pip install .
-
-# test
-python3 -c 'import pyuda; print(pyuda.__version__)'
-```
-# Configuring an authenticated client connection
-
-Once you have a certificate bundle, set the following environment variables to the individual SSL file locations. See the [Authentication section](/UDA/authentication) for more details about authenticated connections in uda.
-
-These variables will need to be set before every new client session when you are connecting to an SSL-authenticated uda server.
+If the server requires TLS client certificates or OIDC tokens, the client must be built with TLS support
+(`-DENABLE_TLS=ON`, or `-DENABLE_OIDC_AUTH=ON` for tokens; the pyuda wheels are built with both) and given its
+credentials at run time. For mutual TLS with a certificate bundle, set these before each client session:
 
 ```sh
 SSL_HOME="<certificate_install_dir>/.uda"
 
-export UDA_CLIENT_SSL_KEY="${SSL_HOME}/keys/<username>.key.pem"
-export UDA_CLIENT_CA_SSL_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
-export UDA_CLIENT_SSL_CERT="${SSL_HOME}/certs/<username>.cert.pem"
-export UDA_CLIENT_SSL_AUTHENTICATE=1
-
+export UDA_CLIENT_TLS_MODE=mutual
+export UDA_CLIENT_TLS_KEY="${SSL_HOME}/keys/<username>.key.pem"
+export UDA_CLIENT_TLS_CERT="${SSL_HOME}/certs/<username>.cert.pem"
+export UDA_CLIENT_TLS_CA_CERT="${SSL_HOME}/certs/uda-ca.cert.pem"
 ```
+
+See [Authentication]({{ '/authentication' | relative_url }}) for the other modes, tokens, the older `UDA_CLIENT_SSL_*`
+names and error codes.
+
+## Something missing?
+
+Open an [issue](https://github.com/ukaea/uda/issues) to ask for another wrapper language, or another platform
+for the Python wheels or the Docker images.
+
+## Where each old section went
+{:.no_toc}
+
+Sections of the previous single page, for old links and bookmarks.
+
+| Old section | Now |
+|---|---|
+| <span id="installing-the-python-pyuda-client-from-pypi"></span>Installing the python pyuda client from pypi | [client_installation/python]({{ '/client_installation/python' | relative_url }}) |
+| <span id="installing-the-linux-packages"></span>Installing the Linux packages | [server_installation/packages]({{ '/server_installation/packages' | relative_url }}) |
+| <span id="building-a-docker-image"></span>Building a docker image | [client_installation/docker]({{ '/client_installation/docker' | relative_url }}) |
+| <span id="building-the-client-from-source"></span>Building the client from source | [client_installation/linux]({{ '/client_installation/linux' | relative_url }}) |
+| <span id="ubuntu"></span>Ubuntu | [client_installation/linux]({{ '/client_installation/linux' | relative_url }}) |
+| <span id="alma"></span>Alma | [client_installation/linux]({{ '/client_installation/linux' | relative_url }}) |
+| <span id="centos-7"></span>Centos-7 (no longer documented) | [client_installation/linux]({{ '/client_installation/linux' | relative_url }}) |
+| <span id="macos"></span>MacOS | [client_installation/macos]({{ '/client_installation/macos' | relative_url }}) |
+| <span id="windows-msvc"></span>Windows (MSVC) | [client_installation/windows#msvc]({{ '/client_installation/windows#msvc' | relative_url }}) |
+| <span id="windows-mingw"></span>Windows (MinGW) | [client_installation/windows#mingw]({{ '/client_installation/windows#mingw' | relative_url }}) |
+| <span id="testing-client-build-using-the-uda-cli"></span>Testing client build using the UDA CLI | [client_installation/linux#4-check-it]({{ '/client_installation/linux#4-check-it' | relative_url }}) |
+| <span id="consuming-the-installed-client-from-cmake"></span>Consuming the installed client from CMake | [client_installation/consume]({{ '/client_installation/consume' | relative_url }}) |
+| <span id="building-the-c-wrapper-against-an-installed-client"></span>Building the C++ wrapper against an installed client | [client_installation/build-wrappers#c-wrapper]({{ '/client_installation/build-wrappers#c-wrapper' | relative_url }}) |
+| <span id="legacy-pkg-config-integrations"></span>Legacy pkg-config integrations | [cmake#pkg-config]({{ '/cmake#pkg-config' | relative_url }}) |
+| <span id="building-the-pyuda-python-wrapper"></span>Building the pyuda python wrapper | [client_installation/python#build-from-the-installed-sources]({{ '/client_installation/python#build-from-the-installed-sources' | relative_url }}) |
+| <span id="building-the-idl-wrapper-against-an-installed-client"></span>Building the IDL wrapper against an installed client | [client_installation/build-wrappers#idl-wrapper]({{ '/client_installation/build-wrappers#idl-wrapper' | relative_url }}) |
+| <span id="configuring-an-authenticated-client-connection"></span>Configuring an authenticated client connection | [#connecting-to-an-authenticated-server](#connecting-to-an-authenticated-server) |
+| <span id="contents"></span>Contents | (the page itself) |

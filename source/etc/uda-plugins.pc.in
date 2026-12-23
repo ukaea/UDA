@@ -1,12 +1,20 @@
 # pkg-config file for the Universal Data Access library - for plugin development
-prefix=@CMAKE_INSTALL_PREFIX@
+prefix=@UDA_PKGCONFIG_PREFIX@
 exec_prefix=${prefix}
-includedir=${prefix}/include/uda
-libdir=${exec_prefix}/lib
+includedir=@UDA_PKGCONFIG_INCLUDEDIR@
+libdir=@UDA_PKGCONFIG_LIBDIR@
 
 Name: UDA
 Description: The Universal Data Access library
 URL: https://ukaea.github.io/UDA/
 Version: @PROJECT_VERSION@
-Cflags: -I${includedir} @PKGCONFIG_INCLUDES@
-Libs: -L${libdir} -luda_plugins -luda_server @PKGCONFIG_LIBRARIES@
+# Define UDA_PLUGIN_DEPRECATION_WARNINGS to mark the deprecated plugin API (addIdamError(), UDA_LOG, RAISE_PLUGIN_ERROR,
+# ...) with compiler warnings, or UDA_NO_LEGACY_PLUGIN_API to check that a plugin no longer uses it. Neither is set
+# here, so existing plugins build unchanged.
+Cflags: -I${includedir} @UDA_PC_PLUGINS_CFLAGS@
+# libuda_plugins is the plugin support library: plugins report through the plugin interface and must not link the
+# server. uda-plugins requires uda-client (public), for plugins that use the client API. libuda_plugins_legacy provides the deprecated plugin API
+# until 3.0.
+Libs: -L${libdir} @UDA_PC_PLUGINS_LIBS@
+Requires: @UDA_PC_REQUIRES@ @UDA_PC_PLUGINS_REQUIRES@
+Libs.private: @UDA_PC_LIBS_PRIVATE@

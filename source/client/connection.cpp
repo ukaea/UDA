@@ -9,11 +9,14 @@
 #  endif
 #endif
 
+#include "cancelInternal.h"
 #include "connection.h"
+
+#include <atomic>
 
 #include <cstdlib>
 #include <cerrno>
-#include <csignal>
+#include <authentication/sigpipeGuard.h>
 #include <vector>
 #include <string>
 #include <boost/algorithm/string.hpp>
@@ -45,11 +48,12 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/manageSockets.h>
+#include <clientserver/socketIO.h>
+#include <clientserver/sessionCancel.h>
 #include <client/udaClient.h>
 #include <client/udaClientHostList.h>
 #include <logging/logging.h>
 
-#include "updateSelectParms.h"
 #include "getEnvironment.h"
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
@@ -66,10 +70,76 @@
 
 static int client_socket = -1;
 static SOCKETLIST client_socketlist;   // List of open sockets
+static uda::client::SessionCanceller canceller;
+// True only while idamGetAPI/idamGetBatchAPI are fetching: cancelling outside a get (an idle
+// session, a put) must not abort the session, because a put is not atomic on the server.
+static std::atomic<bool> get_scope_active{false};
 
 int connectionOpen()
 {
     return client_socket != -1;
+}
+
+int connectionCancelled()
+{
+    return canceller.cancelled() ? 1 : 0;
+}
+
+int cancelConnection()
+{
+#ifdef FATCLIENT
+    return static_cast<int>(uda::client::CancelResult::Unsupported);
+#else
+    if (!get_scope_active.load()) {
+        return static_cast<int>(uda::client::CancelResult::Nothing);
+    }
+    return static_cast<int>(canceller.cancel());
+#endif
+}
+
+int cancelSentSinceGetStart()
+{
+    // Only while a get is in flight: a put, which has no scope, must not see the record of an earlier get
+    return get_scope_active.load() && canceller.sent() ? 1 : 0;
+}
+
+void setGetScopeActive(int active)
+{
+    if (active != 0) {
+        // Before the scope is marked active, so that a cancel which passes the guard cannot be forgotten
+        canceller.begin_request();
+    }
+    get_scope_active.store(active != 0);
+}
+
+static std::atomic<GetStartHook> get_start_hook{nullptr};
+
+void setGetStartHook(GetStartHook hook)
+{
+    get_start_hook.store(hook);
+}
+
+void runGetStartHook(int stage)
+{
+    GetStartHook hook = get_start_hook.load();
+    if (hook != nullptr) {
+        hook(stage);
+    }
+}
+
+void forgetConnectionAfterFork()
+{
+    canceller.forget_after_fork();
+    get_scope_active.store(false);
+}
+
+int isOpenSocket(int socket)
+{
+    if (socket < 0) {
+        return 0;
+    }
+    int id = getSocketRecordId(&client_socketlist, socket);
+    return id >= 0 && client_socketlist.sockets[id].status == 1;
 }
 
 int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output, time_t* tv_server_start,
@@ -89,17 +159,43 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 
     // Identify the current Socket connection in the Socket List
 
-    int socketId = getSocketRecordId(&client_socketlist, client_socket);
+    int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
+
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    // A TLS connection cannot be parked and resumed. The TLS state (the SSL object) and the XDR streams are
+    // process-wide, not per socket, and opening the next connection replaces them, so restoring the descriptor alone
+    // would send the request through the wrong connection's TLS session to the wrong server. Leave the current
+    // connection properly (close_notify, then close the socket) before moving to a different endpoint; the code below
+    // then opens a fresh connection with its own handshake.
+    if (environment->server_reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
+        const SOCKETS& current = client_socketlist.sockets[socketId];
+        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0) {
+            UDA_LOG(UDA_LOG_DEBUG, "TLS endpoint changed: closing the connection to %s:%d\n", current.host, current.port);
+            if (*client_input != nullptr && (*client_input)->x_ops != nullptr) {
+                xdr_destroy(*client_input);
+                (*client_input)->x_ops = nullptr;
+            }
+            if (*client_output != nullptr && (*client_output)->x_ops != nullptr) {
+                xdr_destroy(*client_output);
+                (*client_output)->x_ops = nullptr;
+            }
+            closeUdaClientSSL();                          // close_notify first, while the socket is still open
+            closeConnection(ClosedownType::CLOSE_SOCKETS);
+            socketId = -1;                                // nothing left to save back into the list
+        }
+    }
+#endif
 
     // Instance a new server if the Client has changed the host and/or port number
 
     if (environment->server_reconnect) {
-        //RC
-        int status;
-        int fh;
-        if (getSocket(&client_socketlist, TYPE_UDA_SERVER, &status, environment->server_host, environment->server_port, &fh) == 0) {
-            environment->server_socket = fh;
+        // Only an open connection to the endpoint can be reused: closed records are skipped
+        int openId = findOpenSocketRecordId(&client_socketlist, TYPE_UDA_SERVER, environment->server_host,
+                                            environment->server_port);
+        if (openId >= 0) {
+            environment->server_socket = client_socketlist.sockets[openId].fh;
             environment->server_change_socket = 1;
+            environment->server_reconnect = 0;
         } else {
             time(tv_server_start);                     // Start a New Server AGE timer
             client_socket = -1;                          // Flags no Socket is open
@@ -112,20 +208,25 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     // Client manages connections through the Socket id and specifies which running server to connect to
 
     if (environment->server_change_socket) {
-        int newsocketId;
-        if ((newsocketId = getSocketRecordId(&client_socketlist, environment->server_socket)) < 0) {
+        if (!isOpenSocket(environment->server_socket)) {
             err = NO_SOCKET_CONNECTION;
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "The User Specified Socket Connection does not exist");
+            // Forget the bad request, so it cannot fail every later call
+            environment->server_change_socket = 0;
+            environment->server_socket = client_socket;
             return err;
         }
 
         // replace with previous timer settings and XDR handles
+
+        int newsocketId = getSocketRecordId(&client_socketlist, environment->server_socket);
 
         *tv_server_start = client_socketlist.sockets[newsocketId].tv_server_start;
         *user_timeout = client_socketlist.sockets[newsocketId].user_timeout;
         client_socket = client_socketlist.sockets[newsocketId].fh;
         *client_input = client_socketlist.sockets[newsocketId].Input;
         *client_output = client_socketlist.sockets[newsocketId].Output;
+        canceller.publish(client_socket);
 
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
@@ -213,7 +314,6 @@ void setHints(struct addrinfo* hints, const char* hostname)
 
 int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_start, int user_timeout, int client_version)
 {
-    int window_size = DB_READ_BLOCK_SIZE;        // 128K
     int rc;
 
     static int max_socket_delay = -1;
@@ -299,7 +399,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     if (!strncasecmp(hostname, "SSL://", 6)) {
         // Should be stripped already if via the HOST client configuration file
-        strcpy(environment->server_host, &hostname[6]);  // Replace
+        memmove(environment->server_host, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host
         putUdaClientSSLProtocol(1);
     } else {
         if (host != nullptr && host->isSSL) {
@@ -433,7 +533,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             if (!strncasecmp(hostname, "SSL://", 6)){
                 // Should be stripped already if via the HOST client configuration file
-                strcpy(environment->server_host2, &hostname[6]);    // Replace
+                memmove(environment->server_host2, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host2
                 putUdaClientSSLProtocol(1);
             } else {
                 if (host != nullptr && host->isSSL) {
@@ -515,13 +615,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     if (result) freeaddrinfo(result);
 
-    // Set the receive and send buffer sizes
-
-    setsockopt(client_socket, SOL_SOCKET, SO_SNDBUF, (char*)&window_size, sizeof(window_size));
-
-    setsockopt(client_socket, SOL_SOCKET, SO_RCVBUF, (char*)&window_size, sizeof(window_size));
-
-    // Other Socket Options
+    // Leave TCP buffer sizing to the operating system so it can autotune.
 
     int on = 1;
     if (setsockopt(client_socket, SOL_SOCKET, SO_KEEPALIVE, (char*)&on, sizeof(on)) < 0) {
@@ -539,27 +633,52 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     }
 
     // Add New Socket to the Socket's List
-    addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, environment->server_host, environment->server_port,
-              client_socket);
-    client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].Input = client_input;
-    client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].Output = client_output;
-	client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].user_timeout = user_timeout;
-    client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].tv_server_start = *tv_server_start;
-	client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].protocol_version = client_version;
-	client_socketlist.sockets[getSocketRecordId(&client_socketlist, client_socket)].server_version = 0;
+    int socketId = -1;
+    if (addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, environment->server_host, environment->server_port,
+                  client_socket) != 0
+        || (socketId = getSocketRecordId(&client_socketlist, client_socket)) < 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Unable to register the Socket Connection");
+        close(client_socket);
+        client_socket = -1;
+        return -1;
+    }
+    SOCKETS* socket_record = &client_socketlist.sockets[socketId];
+    socket_record->Input = client_input;
+    socket_record->Output = client_output;
+    socket_record->user_timeout = user_timeout;
+    socket_record->tv_server_start = *tv_server_start;
+    socket_record->protocol_version = client_version;
+    socket_record->server_version = 0;
     environment->server_reconnect = 0;
     environment->server_change_socket = 0;
     environment->server_socket = client_socket;
 	environment->protocol_version=client_version;
 	environment->server_version=0;
 
-    // Write the socket number to the SSL functions
+    // Write the socket number and resolved hostname to the SSL functions.
+    // putClientHostname() must be called with the final connected hostname so that
+    // TLS hostname verification works even when no host-list entry exists (g_host == nullptr).
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    putClientHostname(environment->server_host);
     putUdaClientSSLSocket(client_socket);
 #endif
 
+    canceller.publish(client_socket);
+
     return 0;
+}
+
+void closeOtherConnections()
+{
+    // Close every open connection but the current one: they share the XDR streams, and over TLS the SSL object, that
+    // the current connection has just replaced.
+    for (int i = 0; i < client_socketlist.nsocks; i++) {
+        const int fh = client_socketlist.sockets[i].fh;
+        if (client_socketlist.sockets[i].status == 1 && fh >= 0 && fh != client_socket) {
+            closeClientSocket(&client_socketlist, fh);
+        }
+    }
 }
 
 void closeAllConnections()
@@ -569,6 +688,12 @@ void closeAllConnections()
 
 void closeConnection(ClosedownType type)
 {
+    // Stop cancelConnection() using a descriptor before it can be closed and reused.
+    canceller.retract();
+    // The environment must not keep naming a socket that is closed. A pending switch to another open
+    // connection (server_socket differs from the one being closed) is left alone.
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const bool forget_environment_socket = type == ClosedownType::CLOSE_ALL || environment->server_socket == client_socket;
     if (client_socket >= 0 && type != ClosedownType::CLOSE_ALL) {
         closeClientSocket(&client_socketlist, client_socket);
     } else {
@@ -576,82 +701,50 @@ void closeConnection(ClosedownType type)
     }
 
     client_socket = -1;
+    if (forget_environment_socket) {
+        environment->server_socket = -1;
+    }
+    canceller.reset();
 }
 
 int clientWriteout(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 {
-#ifndef _WIN32
-    void (* OldSIGPIPEHandler)(int);
-#endif
+    // A write to a peer that has gone returns EPIPE rather than raising SIGPIPE, which would end the application with
+    // status 141. The guard keeps the signal from being delivered for this write only (see sigpipeGuard.h): the
+    // application's SIGPIPE handling is never changed, and other threads are unaffected.
     int rc = 0;
-    size_t BytesSent = 0;
+    int write_errno = 0;
+    {
+        uda::authentication::SigpipeGuard sigpipe_guard;
 
-    fd_set wfds;
-    struct timeval tv = {};
+        // Write all of it (continuing after a short write, and when interrupted as happens if called from IDL)
 
-    udaUpdateSelectParms(client_socket, &wfds, &tv);
+        errno = 0;
+        rc = udaWriteAll(client_socket, buf, count);
+        write_errno = errno;
+    }
 
-    errno = 0;
-
-    while (select(client_socket + 1, nullptr, &wfds, nullptr, &tv) <= 0) {
-
-        if (errno == ECONNRESET || errno == ENETUNREACH || errno == ECONNREFUSED) {
-            if (errno == ECONNRESET) {
+    if (rc < 0) {
+        switch (write_errno) {
+            case ECONNRESET:
+            case EPIPE:
                 UDA_LOG(UDA_LOG_DEBUG, "ECONNRESET error!\n");
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, -2,
                              "ECONNRESET: The server program has crashed or closed the socket unexpectedly");
                 return -2;
-            } else {
-                if (errno == ENETUNREACH) {
-                    UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
-                    return -3;
-                } else {
-                    UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
-                    addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
-                    return -4;
-                }
-            }
+            case ENETUNREACH:
+                UDA_LOG(UDA_LOG_DEBUG, "ENETUNREACH error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -3, "Server Unavailable: ENETUNREACH");
+                return -3;
+            case ECONNREFUSED:
+                UDA_LOG(UDA_LOG_DEBUG, "ECONNREFUSED error!\n");
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, -4, "Server Unavailable: ECONNREFUSED");
+                return -4;
+            default:
+                addIdamError(UDA_SYSTEM_ERROR_TYPE, __func__, write_errno, "");
+                return -1;
         }
-
-        udaUpdateSelectParms(client_socket, &wfds, &tv);
     }
-
-    /* UNIX version
-
-     Ignore the SIG_PIPE signal.  Standard behaviour terminates
-     the application with an error code of 141.  When the signal
-     is ignored, write calls (when there is no server process to
-     communicate with) will return with errno set to EPIPE
-    */
-
-#ifndef _WIN32
-    if ((OldSIGPIPEHandler = signal(SIGPIPE, SIG_IGN)) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to ignore SIG_PIPE");
-        return -1;
-    }
-#endif
-
-    // Write to socket, checking for EINTR, as happens if called from IDL
-
-    while (BytesSent < (unsigned int)count) {
-#ifndef _WIN32
-        while (((rc = (int)write(client_socket, buf, count)) == -1) && (errno == EINTR)) {}
-#else
-        while (((rc = send(client_socket, buf , count, 0)) == SOCKET_ERROR) && (errno == EINTR)) {}
-#endif
-        BytesSent += rc;
-        buf += rc;
-    }
-
-// Restore the original SIGPIPE handler set by the application
-
-#ifndef _WIN32
-    if (signal(SIGPIPE, OldSIGPIPEHandler) == SIG_ERR) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Error attempting to restore SIG_PIPE handler");
-        return -1;
-    }
-#endif
 
     return rc;
 }
@@ -659,20 +752,10 @@ int clientWriteout(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 int clientReadin(void* iohandle ALLOW_UNUSED_TYPE, char* buf, int count)
 {
     int rc;
-    fd_set rfds;
-    struct timeval tv = {};
-
-    int maxloop = 0;
 
     errno = 0;
 
-    /* Wait till it is possible to read from socket */
-
-    udaUpdateSelectParms(client_socket, &rfds, &tv);
-
-    while ((select(client_socket + 1, &rfds, nullptr, nullptr, &tv) <= 0) && maxloop++ < MAXLOOP) {
-        udaUpdateSelectParms(client_socket, &rfds, &tv);        // Keep trying ...
-    }
+    // The socket is blocking: read() waits until the server answers or hangs up, with no polling
 
     // Read from it, checking for EINTR, as happens if called from IDL
 

@@ -6,7 +6,7 @@
 #include <boost/noncopyable.hpp>
 #include <map>
 
-#include <clientserver/export.h>
+#include "export.hpp"
 #include "dim.hpp"
 #include "treenode.hpp"
 
@@ -22,7 +22,7 @@ namespace uda {
 
 class Data;
 
-class LIBRARY_API Result : private boost::noncopyable {
+class UDA_CXX_API Result : private boost::noncopyable {
 public:
     enum DataType {
         DATA, ERRORS
@@ -74,6 +74,9 @@ public:
     { return rank_; }
 
     const std::map<std::string, std::string>& meta()
+    { return meta_; }
+
+    const std::map<std::string, std::string>& meta() const
     { return meta_; }
 
     const std::vector<size_t> shape() const;

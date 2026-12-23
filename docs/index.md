@@ -12,28 +12,19 @@ universal data format.
 
 ## Architecture
 
-The architecture can be seen in the figure below and is described in more
-detail in the sections below. UDA exists in both a client-server and fat-client
-forms. The client-server form allows for remote servers to be connected to
-over TCP sockets, whereas the fat-client form requires the data to be accessible
-from the locally run plugins.
+The [C4 architecture explorer]({{ '/architecture/' | relative_url }}) shows the
+client-server and fat-client forms, including deployment, request paths, and
+the native plugin interface. The thin client connects to a remote server over TCP.
+The fat client runs plugins inside the calling application.
 
-UDA supports SSL certificate based authentication.
-
-### UDA architecture
-
-![UDA Architecture](UDA architecture.svg)
-
-### UDA fat-client architecture
-
-![UDA Architecture](UDA fatclient.svg)
+UDA supports TLS with client certificates and OIDC bearer tokens; see
+[Authentication]({{ '/authentication' | relative_url }}).
 
 ### Server
 
-The server runs behind [xinetd](https://linux.die.net/man/8/xinetd) which handles
-load balancing and creation of UDA server processes on demand. Each client socket
-connection is paired with a new UDA process, with that process living until the client
-socket is closed or until the server times out.
+The shipped socket-activated deployment starts a UDA server process on demand
+for each accepted client connection. The process serves that connection until
+it closes or the server times out.
 
 ### Plugins
 
@@ -54,16 +45,20 @@ to a remote server.
 
 ## Installing
 
-Information about installing a UDA client (including the pyuda Python wrapper)
-can be found [here](client_installation).
+The quickest way to start is the Python client:
 
-Information about installing and configuring a UDA server can be found
-[here](server_installation).
+```sh
+# Ubuntu: sudo apt install python3-venv python3-pip
+python3 -m venv venv && source venv/bin/activate
+python -m pip install pyuda
+```
+
+- [Client installation]({{ '/client_installation' | relative_url }}): pip, building the C and C++ client on Linux,
+  macOS and Windows, containers, and using an installed client from your own code.
+- [Server installation]({{ '/server_installation' | relative_url }}): the Ubuntu and Rocky/RHEL packages, building
+  from source, running and configuring a server.
 
 ## Development
 
-Information about developing new plugin functionality can be found 
-[here](creating_plugins).
-
-Information about general development of the UDA code can be found
-[here](development).
+- [Creating a UDA plugin]({{ '/creating_plugins' | relative_url }}): add new data access functionality.
+- [UDA development]({{ '/development' | relative_url }}): work on the UDA code itself.

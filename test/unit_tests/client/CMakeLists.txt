@@ -1,0 +1,18 @@
+if( TARGET client-shared )
+  add_executable( test_batch_local_error batch_local_error.test.cpp )
+  target_include_directories( test_batch_local_error PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_batch_local_error PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestBatchLocalError COMMAND test_batch_local_error )
+
+  add_executable( test_put_leak put_leak.test.cpp )
+  target_include_directories( test_put_leak PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_put_leak PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestPutLeak COMMAND test_put_leak )
+endif()
+
+if( TARGET client-shared )
+  add_executable( test_client_api clientAPI.test.cpp )
+  target_include_directories( test_client_api PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_client_api PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestClientAPI COMMAND test_client_api )
+endif()

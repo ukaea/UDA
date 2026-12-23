@@ -9,12 +9,29 @@ cdef extern from "client/udaClient.h":
     CLIENT_FLAGS* udaClientFlags();
     int getIdamServerVersion();
     const char* getIdamServerDOI();
+    int UDA_REQUEST_CANCELLED
 
     ctypedef struct CLIENT_FLAGS
 
 cdef extern from "client/udaGetAPI.h":
-    int idamGetAPI(const char* data_object, const char* data_source);
-    int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles);
+    int idamGetAPI(const char* data_object, const char* data_source) nogil;
+    int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles) nogil;
+    ctypedef enum UDA_BATCH_ERROR_POLICY:
+        UDA_BATCH_RAISE
+        UDA_BATCH_COLLECT
+    ctypedef struct UDA_BATCH_ERROR:
+        int index
+        int code
+        char message[1024]
+    ctypedef struct UDA_BATCH_ITEM:
+        int handle
+        UDA_BATCH_ERROR error
+    int idamGetBatchAPIEx(const char** signals, const char** sources, int count, UDA_BATCH_ERROR_POLICY policy,
+                          UDA_BATCH_ITEM* items, UDA_BATCH_ERROR* failure) nogil;
+    int udaCancelAPI() nogil;
+    int udaSetInterruptCancel(int enable);
+    int udaGetInterruptCancel();
+    int udaSetThreadInterruptCancel(int setting);
 
 cdef extern from "structures/genStructs.h":
     ctypedef struct NTREE:                  # N-ary Tree linking all related user defined data structures: definitions and data
@@ -167,7 +184,8 @@ IF CAPNP:
             cbool has_value
             size_t value
 
-        TreeReader* uda_capnp_deserialise(char* bytes, size_t size);
+        TreeReader* uda_capnp_deserialise(const char* bytes, size_t size) except +;
+        void uda_capnp_free_tree_reader(TreeReader* tree);
 
         NodeReader* uda_capnp_read_root(TreeReader* tree);
         size_t uda_capnp_num_children(NodeReader* node);

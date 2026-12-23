@@ -8,7 +8,6 @@
 #  include <strings.h>
 #  include <cmath>
 #else
-#  include <Windows.h>
 #  include <string.h>
 #  define strcasecmp _stricmp
 #  define strncasecmp _strnicmp

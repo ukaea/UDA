@@ -4,7 +4,7 @@
 #ifdef _WIN32
 _putenv_s("UDA_LOG", "@CMAKE_BINARY_DIR@/test");
 _putenv_s("UDA_LOG_MODE", "a");
-_putenv_s("UDA_PLUGIN_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/plugins/udaPlugins.conf");
+_putenv_s("UDA_PLUGIN_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/plugins/udaPlugins.test.conf");
 _putenv_s("UDA_SARRAY_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/udagenstruct.conf");
 _putenv_s("UDA_LOG_LEVEL", "DEBUG");
 _putenv_s("UDA_PLUGIN_DIR", "@CMAKE_INSTALL_PREFIX@/lib/plugins");
@@ -13,7 +13,7 @@ _putenv_s("UDA_IMAS_MACHINE_MAP", "@CMAKE_SOURCE_DIR@/source/plugins/imas/machin
 #else
 setenv("UDA_LOG", "@CMAKE_BINARY_DIR@/test", 1);
 setenv("UDA_LOG_MODE", "a", 1);
-setenv("UDA_PLUGIN_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/plugins/udaPlugins.conf", 1);
+setenv("UDA_PLUGIN_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/plugins/udaPlugins.test.conf", 1);
 setenv("UDA_SARRAY_CONFIG", "@CMAKE_INSTALL_PREFIX@/etc/udagenstruct.conf", 1);
 setenv("UDA_LOG_LEVEL", "DEBUG", 1);
 setenv("UDA_PLUGIN_DIR", "@CMAKE_INSTALL_PREFIX@/lib/plugins", 1);

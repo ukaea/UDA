@@ -1,0 +1,109 @@
+name: Build binary distributions
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+    tags:
+      - '*'
+  pull_request:
+    branches:
+      - develop
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+# a newer push or pull request run supersedes an older one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        distro:
+          - rocky8
+          - ubuntu24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: get version
+        id: version
+        run: |
+          VERSION=`git describe --tags`
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Build image for ${{ matrix.distro }}
+        run: |
+          docker build \
+            --build-arg INSTALL_DIR="/usr" \
+            --build-arg CLIENT_ONLY="OFF" \
+            -f docker/Dockerfile.${{ matrix.distro }} \
+            -t uda-${{ matrix.distro }}:${{ steps.version.outputs.version }} .
+
+      - name: extract binaries from container
+        run: |
+          shopt -s nullglob
+          dir=build_artifacts/${{ matrix.distro }}
+          mkdir -p $dir/pkg
+          id=`docker create uda-${{ matrix.distro }}:${{ steps.version.outputs.version }}`
+          docker cp $id:/uda/build $dir
+          docker rm $id
+
+          # Each distro builds the tarball and its own native package. CPack names every tarball
+          # uda-install-X.Y.Z.tar.gz, so the legs would collide in the release: put the distro in the name.
+          case ${{ matrix.distro }} in
+            rocky*) native=rpm ;;
+            ubuntu*) native=deb ;;
+            *) echo "no native package format known for ${{ matrix.distro }}"; exit 1 ;;
+          esac
+          tarballs=($dir/build/*.tar.gz)
+          natives=($dir/build/*.$native)
+          if [ ${#tarballs[@]} -eq 0 ] || [ ${#natives[@]} -eq 0 ]; then
+            echo "expected a .tar.gz and a .$native in the container build, found: $(ls $dir/build)"
+            exit 1
+          fi
+          for tarball in "${tarballs[@]}"; do
+            mv "$tarball" "$dir/pkg/$(basename "$tarball" .tar.gz)-${{ matrix.distro }}.tar.gz"
+          done
+          mv "${natives[@]}" $dir/pkg
+
+      - name: Upload packages for ${{ matrix.distro }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: uda-${{ steps.version.outputs.version }}-${{ matrix.distro }}
+          path: build_artifacts/${{ matrix.distro }}/pkg/
+          if-no-files-found: error
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
+
+  upload-release:
+    if: github.event_name == 'release'
+    needs:
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release_assets
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release_assets/**/*.{deb,rpm,tar.gz}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

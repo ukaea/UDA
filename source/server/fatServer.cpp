@@ -10,6 +10,7 @@
 #include <clientserver/manageSockets.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/protocolXML.h>
 #include <clientserver/xdrlib.h>
 #include <clientserver/mkstemp.h>
@@ -24,6 +25,7 @@
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
+#include "structureTypeIndex.h"
 #include "initPluginList.h"
 #include "createXDRStream.h"
 
@@ -44,18 +46,10 @@ unsigned int clientFlags = 0;
 int malloc_source = UDA_MALLOC_SOURCE_NONE;
 unsigned int private_flags = 0;
 
-int server_version = 10;
-static int protocol_version = 10;
+int server_version = UDA_PROTOCOL_VERSION;
+static int protocol_version = UDA_PROTOCOL_VERSION;
 
 SOCKETLIST socket_list;
-
-typedef struct MetadataBlock {
-    DATA_SOURCE data_source;
-    SIGNAL signal_rec;
-    SIGNAL_DESC signal_desc;
-    SYSTEM_CONFIG system_config;
-    DATA_SYSTEM data_system;
-} METADATA_BLOCK;
 
 #ifdef FATCLIENT
 extern "C" {
@@ -144,6 +138,8 @@ fatServer(CLIENT_BLOCK client_block, SERVER_BLOCK* server_block, REQUEST_BLOCK* 
     err = handleRequestFat(&request_block, request_block0, &client_block, server_block, &metadata_block, &data_blocks,
                            &actions_desc, &actions_sig);
     if (err != 0) {
+        // Make sure the failure is reported to the client with its detail, or with a fallback record if none
+        udaMoveErrorsToServerBlock(server_block, err);
         return err;
     }
 
@@ -333,6 +329,8 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
 
     int depth = 0;
 
+    std::vector<std::ptrdiff_t> type_index(request_block->num_requests, -1);
+
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
         assert(i == data_blocks->count);
@@ -341,9 +339,14 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
         initDataBlock(data_block);
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
-                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version);
+                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
+                         nullptr);   // no verified claims
+        type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
         ++data_blocks->count;
     }
+
+    // A request that came after a structured one may have moved the type list
+    rebindStructureTypes(type_index, data_blocks, user_defined_type_list);
 
     if (err != 0) {
         return err;
@@ -376,6 +379,9 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
     if (client_block->get_dimdble || client_block->get_timedble || client_block->get_scalar) {
         for (int i = 0; i < data_blocks->count; ++i) {
             auto data_block = &data_blocks->data[i];
+            if (int dim_err = checkDimsBeforeProcessing(data_block)) {
+                return dim_err;
+            }
             if (serverProcessing(*client_block, data_block) != 0) {
                 UDA_THROW_ERROR(779, "Server-Side Processing Error");
             }

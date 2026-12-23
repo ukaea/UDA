@@ -8,6 +8,20 @@ extern "C" {
 #endif
 
 //--------------------------------------------------------
+// Protocol versions
+
+// Both constants below are internal to UDA's wire-protocol handling. They are visible here only because this header is
+// installed; they are not a stable API and may change.
+
+// The protocol version this build speaks: the version a client or server starts a connection at.
+#define UDA_PROTOCOL_VERSION 11
+
+// The UDA 2.10 protocol, the first with the compressDim flag in the client block, the authentication block and the
+// extended batch reply. Features added then are gated on a peer's version being at least this
+// (docs/protocol/protocol-11.md); a peer below it is a legacy peer.
+#define UDA_PROTOCOL_2_10 11
+
+//--------------------------------------------------------
 // Size Definitions
 
 #define WORKDIR         tmp    // Location of the Work Directories
@@ -88,8 +102,21 @@ extern "C" {
 #define CLIENTFLAG_REUSELASTHANDLE     32u  // 0010 0000    Reuse the last issued handle value (for this thread) - assume application has freed heap
 #define CLIENTFLAG_FREEREUSELASTHANDLE 64u  // 0100 0000    Free the heap associated with the last issued handle and reuse the handle value
 #define CLIENTFLAG_FILECACHE 128u           // 1000 0000    Access data from and save data to local cache files
-#define CLIENTFLAG_DB_ONLY 256u              // 0001 0000 0000 Read fails for signals not in DB. No file lookup fallback
+#define CLIENTFLAG_DB_ONLY 256u             // 0001 0000 0000 Read fails for signals not in DB. No file lookup fallback
 #define CLIENTFLAG_IDLE_TIMEOUT 512u        // 0010 0000 0000 Switch between timeout mechanisms. default to total lifetime, this switch enables idletime instead.
+#define CLIENTFLAG_AUTHENTICATE 1024u       // 0100 0000 0000
+// Reserved for get-batch (protocol 11, no wire fields of their own): bit positions are fixed here so
+// that all 2.10 features agree. See docs/protocol/protocol-11.md.
+#define CLIENTFLAG_BATCH_REPLY 2048u        // 1000 0000 0000
+#define CLIENTFLAG_BATCH_COLLECT 4096u      // 0001 0000 0000 0000
+
+//--------------------------------------------------------
+// Authentication
+
+// AUTHENTICATION_BLOCK.authentication_type: what the payload carries. 1 is a bearer token
+// (an OAuth 2.0 / OIDC-issued JWT access token); the value is fixed by the wire protocol.
+#define UDA_AUTHENTICATION_UNKNOWN 0
+#define UDA_AUTHENTICATION_BEARER 1
 
 //--------------------------------------------------------
 // Error Models

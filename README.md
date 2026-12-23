@@ -1,107 +1,104 @@
 # Universal Data Access (UDA)
 
 ![Build Workflow](https://github.com/ukaea/UDA/actions/workflows/cmake.yml/badge.svg)
+[![DOI](https://zenodo.org/badge/534629249.svg)](https://doi.org/10.5281/zenodo.7750746)
 
-The UDA API provides plugin driven data abstraction.
+UDA is a plugin-driven data access system. A **client** library (with C, C++, Python and IDL interfaces)
+asks a **server** for data by name; the server loads **plugins** that read the underlying data stores and
+returns the result in one common form.
 
-The UDA can be either run as a client-server API, running as thin client with all functionality being handled on a
-remote server, or as fat-client API where both the client access and plugin functionality is run on the local machine.
+UDA runs either as a thin client talking to a remote server, or as a fat client, where the client and the
+plugins run together in the local process.
 
-## Licence
+Full documentation: <https://ukaea.github.io/UDA/>
 
-UDA is licenced under an Apache 2.0 licence. See [LICENCE.txt](https://github.com/ukaea/UDA/blob/main/LICENCE.txt) for details.
+## Get the client
 
-## Documentation
-
-See the github pages for current [Docs](https://ukaea.github.io/UDA/)
-
-## Contributing
-
-See [CONTRIBUTING.md](https://github.com/ukaea/UDA/blob/main/CONTRIBUTING.md) for contribution guidelines.
-
-## Getting UDA
-
-The source code can be downloaded from:
-
-    https://github.com/ukaea/UDA/releases/
-
-The UDA git repository can be cloned from:
-
-    git clone git@github.com:ukaea/UDA.git
-
-## Getting the UDA client
-
-The easiest way to obtain the client is to pip install the python wrapper (pyuda), wheels are uploaded for every tagged release from version 2.7.6. Further details are available on [pypi](https://pypi.org/project/pyuda/).
+The quickest route is the Python wrapper, [pyuda](https://pypi.org/project/pyuda/), which ships binary
+wheels for Linux, macOS and Windows:
 
 ```sh
-pip install pyuda
+# Ubuntu: sudo apt install python3-venv python3-pip
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install pyuda
 ```
 
-For any other use cases please see the documentation to build from source [here](https://ukaea.github.io/UDA/client_installation/).
+```python
+import pyuda
 
-## Building UDA Server from source
+pyuda.Client.server = "uda.example.org"   # your UDA server
+pyuda.Client.port = 56565
+client = pyuda.Client()
+result = client.get("help::help()", "")
+```
 
-There are some notes available [here](https://ukaea.github.io/UDA/server_installation/) in the documentation. 
+For the C or C++ libraries, `uda_cli`, or a platform without a wheel, build from source (below) or see
+[Client installation](https://ukaea.github.io/UDA/client_installation/).
 
-Note that the most up-to-date build script will be the one used for testing in the github CI tests [here](https://github.com/ukaea/UDA/blob/release/2.8.0/.github/workflows/cmake.yml). This will contain the relevant buld steps for Ubuntu and MacOS. There are also some dockerfiles available [here](https://github.com/ukaea/UDA/tree/release/2.8.0/docker) which will show the build steps for some other Linux flavours. 
+## Get the server
 
-An example installation for ubuntu 22.10 would be as follows.
+Release pages carry a `.deb` (Ubuntu 24.04) and an `.rpm` (Rocky Linux 8 / RHEL 8) holding the server,
+client, plugins and configuration: <https://github.com/ukaea/UDA/releases>. See
+[Server installation](https://ukaea.github.io/UDA/server_installation/) for installing, running and
+configuring it.
+
+## Build from source
+
+Linux and macOS build the server and client together; Windows builds the client only.
+The commands below are for Ubuntu 24.04; the documentation has Rocky/RHEL 8, macOS and Windows.
+
+```sh
+sudo apt update && sudo apt install -y \
+    git cmake build-essential ninja-build pkg-config \
+    libboost-dev libboost-program-options-dev libssl-dev libxml2-dev libfmt-dev libtirpc-dev
+
+git clone https://github.com/ukaea/UDA.git
+cd UDA
+git checkout 2.10.0          # a release tag; omit to build the default branch
+
+cmake -G Ninja -B build \
+    -DBUILD_SHARED_LIBS=ON \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DUDA_BUILD_TESTS=OFF \
+    -DCMAKE_INSTALL_PREFIX="$HOME/uda"
+cmake --build build
+cmake --install build
+
+"$HOME/uda/bin/uda_cli" --help
+```
+
+Keep the `.git` directory: the build takes its version from `git describe`. A GitHub source archive of a
+release tag also works.
 
 ### Dependencies
 
-UDA requires the following to packages in order to build:
+You need CMake 3.14 or later, a C++17 compiler (MSVC builds use C++20), Boost (CMake requires 1.60; tested from
+1.66), OpenSSL, libxml2, fmt and, on Linux, libtirpc. Cap'n Proto, libcurl (for OIDC) and the header-only
+nlohmann/json, jwt-cpp and toml++ (downloaded at configure time if not installed) are optional or fetched. The
+package names for Ubuntu, Rocky/RHEL 8 and macOS, the tested versions and the options (`-DCLIENT_ONLY=ON`,
+`-DENABLE_TLS=ON`, `-DENABLE_OIDC_AUTH=ON`, `-DENABLE_CAPNP=ON` ...) are in
+[Build from source](https://ukaea.github.io/UDA/server_installation/build/) and
+[Build options](https://ukaea.github.io/UDA/server_installation/build-options/); the client-only build is in
+[Client installation](https://ukaea.github.io/UDA/client_installation/). Installing pyuda from the built sources also
+needs Python 3.8 or later. The build steps CI runs are in
+[`.github/workflows/cmake.yml`](.github/workflows/cmake.yml).
 
-| Name | Version | Required For |
-| --- | --- | --- |
-| cmake | \> 3.0 | |
-| OpenSSL | | |
-| LibXml2 | | |
-| libfmt | | |
-| spdlog | | |
-| capnproto | | |
-| tirpc | | |
-| boost | | C++, Python & HTTP wrappers |
-| LibMemcached | | to enable caching |
-| python | \> 3.0 | Python wrapper |
+## Contributing
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[development guide](https://ukaea.github.io/UDA/development/).
 
-Start by installing all system-level dependencies.
-```sh
-sudo apt update && sudo apt install -y
-git
-libtirpc-dev
-libboost-dev
-libboost-program-options-dev
-libssl-dev
-cmake
-build-essential
-pkg-config
-libxml2-dev
-libspdlog-dev
-ninja-build
-capnproto
-libcapnp-dev
-python3-dev
-python3-pip
-python3-venv
-```
+## Licence
 
-Configure the cmake project
-```sh
-cmake -G Ninja -B build . \
--DBUILD_SHARED_LIBS=ON \
--DSSLAUTHENTICATION=ON \
--DCLIENT_ONLY=OFF \
--DENABLE_CAPNP=ON \
--DCMAKE_INSTALL_PREFIX=install
-```
+UDA is licensed under the Apache 2.0 licence. See [LICENCE.txt](LICENCE.txt).
 
-build and install
-```sh
-cmake --build build -j --config Release --target install
-```
+## Citing UDA
+
+Cite the Zenodo record: <https://doi.org/10.5281/zenodo.7750746>.
+
 ## Events and training
 
-Slide packs including some hands-on exercises are available from an UDA workshop delivered at ITER in 2023. These resources provide some additional details and working examples for working with UDA, especially in the context of the ITER Modelling and Analysis Suite (IMAS).
-
-See event details and resources [here](https://indico.iter.org/event/81/).
+Slide packs with hands-on exercises from the UDA workshop delivered at ITER in 2023 cover working with
+UDA, especially in the context of the ITER Modelling and Analysis Suite (IMAS):
+<https://indico.iter.org/event/81/>.

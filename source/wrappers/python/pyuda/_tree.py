@@ -24,7 +24,7 @@ class TreeDataEncoder(json.JSONEncoder):
                 'data': {
                     '_encoding': 'base64',
                     '_dtype': data.dtype.name,
-                    'value': base64.urlsafe_b64encode(data.tostring()).decode()
+                    'value': base64.urlsafe_b64encode(data.tobytes()).decode()
                 },
             }
             return obj
@@ -71,9 +71,7 @@ class Tree(Data):
         return self._name
 
     def _import_children(self):
-        self._children = []
-        for child in self._cnode.children():
-            self._children.append(Tree(child))
+        self._children = [Tree(child) for child in self._cnode.children()]
 
     def __repr__(self):
         return "<Tree: {0}>".format(self._name)

@@ -1,0 +1,93 @@
+{
+  "realm": "uda-partner",
+  "enabled": true,
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "uda-client",
+      "name": "UDA partner-realm token test client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "partner-test-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "uda-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "uda",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "uda-groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "roles": {
+    "realm": [
+      {
+        "name": "partner-reader"
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "pat",
+      "enabled": true,
+      "email": "pat@partner.example",
+      "firstName": "Pat",
+      "lastName": "Partner",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "pat-test-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "partner-reader"
+      ]
+    },
+    {
+      "username": "sam",
+      "enabled": true,
+      "email": "sam@partner.example",
+      "firstName": "Sam",
+      "lastName": "Partner",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "sam-test-password",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/uda-users"
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "name": "uda-users",
+      "path": "/uda-users"
+    }
+  ]
+}
