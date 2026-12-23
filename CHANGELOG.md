@@ -3,6 +3,16 @@
 This file lists what to check when upgrading. The client API and ABI changes are listed in
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
+## 2.10.1 (unreleased)
+
+### Fixes
+
+- `BYTES::size` now reports the size of a file of 4 GiB or more correctly, as a `LONG64` scalar. The size was cut to 32
+  bits and returned as a success. Smaller files still give a `LONG`.
+- Plugins: `setReturnData` now counts the elements of every dimension, and one for a scalar. With a rank of 2 or more it
+  counted only the first dimension, so the client received part of the data; with a rank of 0 the count was undefined.
+  It returns an error for more elements than a data block can describe.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 

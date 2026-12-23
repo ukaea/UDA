@@ -9,6 +9,7 @@
 #include <version.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdarg>
 #include <functional>
 #include <memory>
@@ -280,13 +281,22 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
 {
     initDataBlock(data_block);
 
+    // The number of elements: a scalar is one, except a string, which is its characters
+    long long count = rank == 0 && type == UDA_TYPE_STRING ? static_cast<long long>(size) : 1;
+    for (int i = 0; i < rank; i++) {
+        count *= shape[i];
+        if (count < 0 || count > INT_MAX) {
+            return 999;    // more than a data block can describe
+        }
+    }
+
     data_block->data_type = type;
     data_block->data = (char*)malloc(size);
 
     memcpy(data_block->data, value, size);
 
     data_block->rank = rank;
-    data_block->dims = (DIMS*)malloc(data_block->rank * sizeof(DIMS));
+    data_block->dims = rank > 0 ? (DIMS*)malloc(data_block->rank * sizeof(DIMS)) : nullptr;
 
     for (unsigned int i = 0; i < data_block->rank; i++) {
         initDimBlock(&data_block->dims[i]);
@@ -306,7 +316,7 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
         data_block->dims[i].method = 0;
     }
 
-    data_block->data_n = data_block->dims[0].dim_n;
+    data_block->data_n = static_cast<int>(count);
 
     return 0;
 }

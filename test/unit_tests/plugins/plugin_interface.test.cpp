@@ -639,3 +639,38 @@ TEST_CASE( "The warning is once per invocation, then once per plugin", "[plugin_
     }
     REQUIRE( captured.count == 2 );
 }
+
+TEST_CASE( "setReturnData counts the elements of every dimension, and a scalar as one", "[plugin-interface]" )
+{
+    int values[24] = {};
+    for (int i = 0; i < 24; ++i) values[i] = i;
+    char text[] = "text";
+    const int shape[] = {2, 3, 4};
+    DATA_BLOCK block;
+    auto release = [&block] { free(block.data); free(block.dims); };
+
+    for (const int rank : {1, 2, 3}) {
+        const int count = rank == 1 ? 2 : rank == 2 ? 6 : 24;
+        INFO( "rank " << rank );
+        REQUIRE( setReturnData(&block, values, count * sizeof(int), UDA_TYPE_INT, rank, shape, "array") == 0 );
+        CHECK( block.data_n == count );
+        REQUIRE( block.rank == static_cast<unsigned int>(rank) );
+        for (int i = 0; i < rank; ++i) CHECK( block.dims[i].dim_n == shape[i] );
+        CHECK( reinterpret_cast<int*>(block.data)[count - 1] == count - 1 );
+        release();
+    }
+
+    REQUIRE( setReturnData(&block, &values[5], sizeof(int), UDA_TYPE_INT, 0, nullptr, "scalar") == 0 );
+    CHECK( block.rank == 0 );
+    CHECK( block.data_n == 1 );
+    CHECK( block.dims == nullptr );
+    CHECK( *reinterpret_cast<int*>(block.data) == 5 );
+    release();
+
+    REQUIRE( setReturnData(&block, text, sizeof(text), UDA_TYPE_STRING, 0, nullptr, "string") == 0 );
+    CHECK( block.data_n == static_cast<int>(sizeof(text)) );
+    release();
+
+    const int too_many[] = {1 << 20, 1 << 20};
+    CHECK( setReturnData(&block, values, sizeof(values), UDA_TYPE_INT, 2, too_many, nullptr) != 0 );
+}
