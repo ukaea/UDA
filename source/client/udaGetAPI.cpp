@@ -26,6 +26,7 @@
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaErrors.h>
 
+#include "localErrors.h"
 #include "makeClientRequestBlock.h"
 #include "startup.h"
 #include "udaClient.h"
@@ -301,6 +302,7 @@ int idamGetAPIWithHost(const char* data_object, const char* data_source, const c
             UDA_LOG(UDA_LOG_ERROR, "Error identifying the Data Source [%s]\n", data_source);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         udaUnlockThread();
         return -err;
@@ -459,11 +461,7 @@ int idamGetBatchAPIWithHost(const char** signals, const char** sources, int coun
         if (udaNumErrors() == 0) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error identifying the Data Source");
         }
-        // Make this call's error the one the error accessors report, not that of an earlier server reply
-        auto* stack = getUdaServerErrorStack();
-        stack->nerrors = 0;
-        concatUdaError(stack);
-        closeUdaError();
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         udaUnlockThread();
         return -err;

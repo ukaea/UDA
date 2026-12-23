@@ -1219,6 +1219,9 @@ char* getIdamSyntheticData(int handle)
         return data_blocks[handle].data;
     }
     generateIdamSyntheticData(handle);
+    if (data_blocks[handle].synthetic == nullptr) {
+        return data_blocks[handle].data;    // none could be generated
+    }
     return data_blocks[handle].synthetic;
 }
 
@@ -2297,6 +2300,9 @@ char* getIdamSyntheticDimData(int handle, int ndim)
         return data_blocks[handle].dims[ndim].dim;
     }
     generateIdamSyntheticDimData(handle, ndim);
+    if (data_blocks[handle].dims[ndim].synthetic == nullptr) {
+        return data_blocks[handle].dims[ndim].dim;    // none could be generated
+    }
     return data_blocks[handle].dims[ndim].synthetic;
 }
 

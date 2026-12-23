@@ -13,8 +13,16 @@
 #include "generateErrors.h"
 
 #include <math.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <type_traits>
 
+#include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/errorLog.h>
 #include <clientserver/allocData.h>
@@ -117,912 +125,238 @@ int idamSyntheticModel(int model, int param_n, float* params, int data_n, float*
 #endif
 }
 
-int generateIdamSyntheticData(int handle)
+//--------------------------------------------------------------------------------------------------------------
+// Conversion between the typed arrays of a data block and the float arrays the models work on
+
+namespace {
+
+using FloatArray = std::unique_ptr<float[]>;
+
+FloatArray newFloatArray(int count)
 {
-    int err = 0;
+    return FloatArray(new (std::nothrow) float[count]);
+}
 
-    char* synthetic = nullptr;
+// Call function with a value of the C++ type of a (real) numeric type code. False if the code is not one.
+template <typename Function>
+bool withNumericType(int type, Function&& function)
+{
+    switch (type) {
+        case UDA_TYPE_FLOAT: function(float{}); return true;
+        case UDA_TYPE_DOUBLE: function(double{}); return true;
+        case UDA_TYPE_CHAR: function(char{}); return true;
+        case UDA_TYPE_SHORT: function(short{}); return true;
+        case UDA_TYPE_INT: function(int{}); return true;
+        case UDA_TYPE_LONG: function(long{}); return true;
+        case UDA_TYPE_LONG64: function((long long int)0); return true;
+        case UDA_TYPE_UNSIGNED_CHAR: function((unsigned char)0); return true;
+        case UDA_TYPE_UNSIGNED_SHORT: function((unsigned short)0); return true;
+        case UDA_TYPE_UNSIGNED_INT: function((unsigned int)0); return true;
+        case UDA_TYPE_UNSIGNED_LONG: function((unsigned long)0); return true;
+        case UDA_TYPE_UNSIGNED_LONG64: function((unsigned long long int)0); return true;
+        default: return false;
+    }
+}
 
-    //--------------------------------------------------------------------------------------------------------------
-    // Check the handle and model are ok
+bool copyToFloat(int type, const char* values, int count, float* out)
+{
+    return withNumericType(type, [&](auto zero) {
+        auto typed = reinterpret_cast<const decltype(zero)*>(values);
+        for (int i = 0; i < count; i++) out[i] = (float)typed[i];
+    });
+}
 
-    if (getIdamData(handle) == nullptr) return 0;
+// Integers are truncated, as by a cast, and limited to the range of the type (a cast of a value outside it is undefined)
+template <typename T>
+T fromFloat(float value)
+{
+    if constexpr (std::is_floating_point_v<T>) {
+        return (T)value;
+    } else {
+        if (std::isnan(value)) return 0;
+        if (value <= (float)(std::numeric_limits<T>::min)()) return (std::numeric_limits<T>::min)();
+        if (value >= (float)(std::numeric_limits<T>::max)()) return (std::numeric_limits<T>::max)();
+        return (T)value;
+    }
+}
 
-    int model;
-    int param_n;
-    float params[MAXERRPARAMS];
+void copyFromFloat(int type, const float* values, int count, char* out)
+{
+    withNumericType(type, [&](auto zero) {
+        using T = decltype(zero);
+        auto typed = reinterpret_cast<T*>(out);
+        for (int i = 0; i < count; i++) typed[i] = fromFloat<T>(values[i]);
+    });
+}
 
-    getIdamErrorModel(handle, &model, &param_n, params);
+//--------------------------------------------------------------------------------------------------------------
+// The signal (DATA_BLOCK) and its dimensions (DIMS) name their type, model and array fields alike: the functions below
+// serve both, and take everything from the block they are given.
 
-    if (model <= ERROR_MODEL_UNKNOWN || model >= ERROR_MODEL_UNDEFINED) return 0;    // No valid Model
+template <typename Block>
+bool hasModel(const Block& block)
+{
+    return block.error_model > ERROR_MODEL_UNKNOWN && block.error_model < ERROR_MODEL_UNDEFINED;
+}
 
-    if (getIdamDataNum(handle) <= 0) return 0;
+template <typename Block>
+int modelParameterCount(const Block& block)
+{
+    return (std::min)(block.error_param_n, MAXERRPARAMS);
+}
 
-    //--------------------------------------------------------------------------------------------------------------
-    // Allocate local float work arrays and copy the data array to the work array
+template <typename Block>
+bool isComplex(const Block& block)
+{
+    return block.data_type == UDA_TYPE_DCOMPLEX || block.data_type == UDA_TYPE_COMPLEX;
+}
 
-    if (getIdamDataType(handle) == UDA_TYPE_DCOMPLEX || getIdamDataType(handle) == UDA_TYPE_COMPLEX) {
-        err = 999;
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticData", err,
-                     "Not configured to Generate Complex Type Synthetic Data");
+// Make sure an error array can hold count elements of the block's data type. An existing array has elements of the
+// error type, or of the data type when the error type is unknown (allocData, allocDim).
+template <typename Block>
+bool reserveErrorArray(const Block& block, int count, char** array)
+{
+    const size_t size = getSizeOf((UDA_TYPE)block.data_type);
+    const int current_type = block.error_type == UDA_TYPE_UNKNOWN ? block.data_type : block.error_type;
+    if (*array != nullptr && getSizeOf((UDA_TYPE)current_type) >= size) {
+        return true;
+    }
+    auto resized = (char*)calloc(count, size);
+    if (resized == nullptr) {
+        return false;
+    }
+    free(*array);
+    *array = resized;
+    return true;
+}
+
+// No errors could be generated. Without errors from the server the array returned to the user has not been written to
+// yet: make it zero, as it is for data without a model.
+template <typename Block>
+void clearUnsetErrors(Block* block, int count)
+{
+    const size_t size = getSizeOf((UDA_TYPE)block->data_type);
+    if (block->error_type != UDA_TYPE_UNKNOWN || count <= 0 || size == 0) {
+        return;
+    }
+    block->errasymmetry = 0;
+    if (reserveErrorArray(*block, count, &block->errhi)) {
+        memset(block->errhi, '\0', count * size);
+    }
+}
+
+template <typename Block>
+int generateModelErrors(Block* block, const char* values, int count, const char* location)
+{
+    if (values == nullptr || count <= 0 || !hasModel(*block)) return 0;    // No Data or no valid Model
+
+    if (isComplex(*block)) {
+        addIdamError(UDA_CODE_ERROR_TYPE, location, 999, "Not configured to Generate Complex Type Synthetic Data");
         return 999;
     }
 
-    float* data = nullptr;
-    if ((data = (float*)malloc(getIdamDataNum(handle) * sizeof(float))) == nullptr) {
+    FloatArray data = newFloatArray(count);
+    FloatArray errhi = newFloatArray(count);
+    FloatArray errlo = newFloatArray(count);
+    if (!data || !errhi || !errlo) return 1;
+
+    if (!copyToFloat(block->data_type, values, count, data.get())) return 0;    // Not a numeric type
+
+    int asymmetry = 0;
+    int err = idamErrorModel(block->error_model, modelParameterCount(*block), block->errparams, count, data.get(),
+                             &asymmetry, errhi.get(), errlo.get());
+    if (err != 0) return err;
+
+    // Return the Error Arrays: they have the type of the data
+
+    if (!reserveErrorArray(*block, count, &block->errhi) ||
+        (asymmetry && !reserveErrorArray(*block, count, &block->errlo))) {
+        return ERROR_ALLOCATING_HEAP;
+    }
+    copyFromFloat(block->data_type, errhi.get(), count, block->errhi);
+    if (asymmetry) {
+        copyFromFloat(block->data_type, errlo.get(), count, block->errlo);
+    }
+    block->error_type = block->data_type;
+    block->errasymmetry = asymmetry;
+    return 0;
+}
+
+// values are the original data: synthetic data are made from them, not from an earlier synthetic set
+template <typename Block>
+int generateSynthetic(Block* block, const char* values, int count, const char* location)
+{
+    if (values == nullptr || count <= 0 || !hasModel(*block)) return 0;    // No Data or no valid Model
+
+    if (isComplex(*block)) {
+        addIdamError(UDA_CODE_ERROR_TYPE, location, 999, "Not configured to Generate Complex Type Synthetic Data");
+        return 999;
+    }
+
+    FloatArray data = newFloatArray(count);
+    if (!data) {
+        addIdamError(UDA_CODE_ERROR_TYPE, location, 1, "Problem Allocating Heap Memory for Synthetic Data");
         return 1;
     }
 
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = fp[i];        // Cast all data to Float
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)dp[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)ip[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            auto cp = (char*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)cp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)up[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float) lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)cp[i];
-            break;
-        }
+    if (!copyToFloat(block->data_type, values, count, data.get())) return 0;    // Not a numeric type
 
-        default:
-            free(data);
-            return 0;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Generate Synthetic Data
-
-    err = idamSyntheticModel(model, param_n, params, getIdamDataNum(handle), data);
-
+    int err = idamSyntheticModel(block->error_model, modelParameterCount(*block), block->errparams, count, data.get());
     if (err != 0) {
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticData", err,
-                     "Unable to Generate Synthetic Data");
-        free(data);
+        addIdamError(UDA_CODE_ERROR_TYPE, location, err, "Unable to Generate Synthetic Data");
         return err;
     }
 
-    //--------------------------------------------------------------------------------------------------------------
-    // Return the Synthetic Data
-
-    if (acc_getSyntheticData(handle) == nullptr) {
-        if ((err = allocArray(getIdamDataType(handle), getIdamDataNum(handle), &synthetic))) {
-            addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticData", err,
-                         "Problem Allocating Heap Memory for Synthetic Data");
-            return err;
-        }
-        acc_setSyntheticData(handle, synthetic);
+    if (block->synthetic == nullptr &&
+        (err = allocArray(block->data_type, count, &block->synthetic)) != 0) {
+        addIdamError(UDA_CODE_ERROR_TYPE, location, err, "Problem Allocating Heap Memory for Synthetic Data");
+        return err;
     }
-
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) fp[i] = data[i];        // Overwrite the Data
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) dp[i] = (double)data[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) sp[i] = (short)data[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) ip[i] = (int)data[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) lp[i] = (long)data[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) lp[i] = (long long int)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) sp[i] = (unsigned short)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) up[i] = (unsigned int)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) lp[i] = (unsigned long)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) lp[i] = (unsigned long long int) data[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            auto cp = (char*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) cp[i] = (char)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)acc_getSyntheticData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) cp[i] = (unsigned char)data[i];
-            break;
-        }
-
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Housekeeping
-
-    free(data);
-
+    copyFromFloat(block->data_type, data.get(), count, block->synthetic);
     return 0;
+}
+
+// The dimension, or null if there is none with this number
+DIMS* findDim(int handle, int ndim)
+{
+    DATA_BLOCK* block = getIdamDataBlock(handle);
+    if (block == nullptr || block->dims == nullptr || ndim < 0 || (unsigned int)ndim >= block->rank) {
+        return nullptr;
+    }
+    return &block->dims[ndim];
+}
+
+} // namespace
+
+int generateIdamSyntheticData(int handle)
+{
+    DATA_BLOCK* block = getIdamDataBlock(handle);
+    if (block == nullptr) return 0;
+    return generateSynthetic(block, block->data, block->data_n, __func__);
 }
 
 int generateIdamSyntheticDimData(int handle, int ndim)
 {
-    int err = 0;
-
-    char* synthetic = nullptr;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Check the handle and model are ok
-
-    if (getIdamData(handle) == nullptr) return 0;            // No Data Block available
-
-    if (ndim < 0 || ndim > getIdamRank(handle)) return 0;
-
-    int model;
-    int param_n;
-    float params[MAXERRPARAMS];
-
-    getIdamErrorModel(handle, &model, &param_n, params);
-
-    if (model <= ERROR_MODEL_UNKNOWN || model >= ERROR_MODEL_UNDEFINED) return 0; // No valid Model
-
-    if (getIdamDimNum(handle, ndim) <= 0) return 0;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Allocate local float work arrays and copy the data array to the work array
-
-    if (getIdamDataType(handle) == UDA_TYPE_DCOMPLEX || getIdamDataType(handle) == UDA_TYPE_COMPLEX) {
-        err = 999;
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticDimData", err,
-                     "Not configured to Generate Complex Type Synthetic Data");
-        return 999;
-    }
-
-    float* data;
-    if ((data = (float*)malloc(getIdamDimNum(handle, ndim) * sizeof(float))) == nullptr) {
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticDimData", 1,
-                     "Problem Allocating Heap Memory for Synthetic Dimensional Data");
-        return 1;
-    }
-
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = fp[i];        // Cast all data to Float
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)dp[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)ip[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            char* cp = (char*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)cp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)up[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float) lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)cp[i];
-            break;
-        }
-        default:
-            free(data);
-            return 0;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Generate Model Data
-
-    err = idamSyntheticModel(model, param_n, params, getIdamDimNum(handle, ndim), data);
-
-    if (err != 0) {
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticDimData", err,
-                     "Unable to Generate Synthetic Dimensional Data");
-        free(data);
-        return err;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Return the Synthetic Data
-
-    if (acc_getSyntheticDimData(handle, ndim) == nullptr) {
-        if ((err = allocArray(getIdamDimType(handle, ndim), getIdamDimNum(handle, ndim), &synthetic))) {
-            addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamSyntheticDimData", err,
-                         "Problem Allocating Heap Memory for Synthetic Dimensional Data");
-            return err;
-        }
-
-        acc_setSyntheticDimData(handle, ndim, synthetic);
-    }
-
-    switch (getIdamDimType(handle, ndim)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) fp[i] = data[i];
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) dp[i] = (double)data[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) sp[i] = (short)data[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) ip[i] = (int)data[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) lp[i] = (long)data[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) lp[i] = (long long int)data[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            auto cp = acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) cp[i] = (char)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) sp[i] = (unsigned short)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) up[i] = (unsigned int)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) lp[i] = (unsigned long)data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) lp[i] = (unsigned long long int) data[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)acc_getSyntheticDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) cp[i] = (unsigned char)data[i];
-            break;
-        }
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Housekeeping
-
-    free(data);
-
-    return 0;
+    DIMS* dim = findDim(handle, ndim);
+    if (dim == nullptr) return 0;
+    return generateSynthetic(dim, dim->dim, dim->dim_n, __func__);
 }
 
 int generateIdamDataError(int handle)
 {
-    int err = 0, asymmetry = 0;
-
-    char* perrlo = nullptr;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Check the handle and model are ok
-
-    if (getIdamData(handle) == nullptr) return 0;            // No Data Block available
-
-    int model;
-    int param_n;
-    float params[MAXERRPARAMS];
-
-    getIdamErrorModel(handle, &model, &param_n, params);
-
-    if (model <= ERROR_MODEL_UNKNOWN || model >= ERROR_MODEL_UNDEFINED) return 0;    // No valid Model
-
-    if (getIdamDataNum(handle) <= 0) return 0;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Allocate local float work arrays and copy the data array to the work array
-
-    if (getIdamDataType(handle) == UDA_TYPE_DCOMPLEX || getIdamDataType(handle) == UDA_TYPE_COMPLEX) {
-        err = 999;
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamDataError", err,
-                     "Not configured to Generate Complex Type Synthetic Data");
-        return 999;
-    }
-
-    float* data;
-    char* errhi;
-    char* errlo;
-
-    if ((data = (float*)malloc(getIdamDataNum(handle) * sizeof(float))) == nullptr) return 1;
-    if ((errhi = (char*)malloc(getIdamDataNum(handle) * sizeof(float))) == nullptr) return 1;
-    if ((errlo = (char*)malloc(getIdamDataNum(handle) * sizeof(float))) == nullptr) return 1;
-
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = fp[i];        // Cast all data to Float
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)dp[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)ip[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)up[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            char* cp = (char*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)cp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float) lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)getIdamData(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) data[i] = (float)cp[i];
-            break;
-        }
-        default:
-            free(data);
-            free(errhi);
-            free(errlo);
-            return 0;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Generate Error Data
-
-    err = idamErrorModel(model, param_n, params, getIdamDataNum(handle), data, &asymmetry, (float*)errhi,
-                         (float*)errlo);
-
-    if (err != 0) {
-        free(data);
-        free(errhi);
-        free(errlo);
-        return err;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Return the Error Array
-
-    acc_setIdamDataErrType(handle, getIdamDataType(handle));
-    acc_setIdamDataErrAsymmetry(handle, asymmetry);
-
-    if (asymmetry && getIdamDataErrLo(handle) == nullptr) {
-        if ((err = allocArray(getIdamDataType(handle), getIdamDataNum(handle), &perrlo))) return err;
-        acc_setIdamDataErrLo(handle, perrlo);
-    }
-
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto feh = (float*)getIdamDataErrHi(handle);
-            auto fel = (float*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                feh[i] = (float)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) fel[i] = (float)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto deh = (double*)getIdamDataErrHi(handle);
-            auto del = (double*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                deh[i] = (double)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) del[i] = (double)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ieh = (int*)getIdamDataErrHi(handle);
-            auto iel = (int*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                ieh[i] = (int)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) iel[i] = (int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto leh = (long*)getIdamDataErrHi(handle);
-            auto lel = (long*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                leh[i] = (long)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) lel[i] = (long)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto leh = (long long int*)getIdamDataErrHi(handle);
-            auto lel = (long long int*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                leh[i] = (long long int)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) lel[i] = (long long int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto seh = (short*)getIdamDataErrHi(handle);
-            auto sel = (short*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                seh[i] = (short)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) sel[i] = (short)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            char* ceh = getIdamDataErrHi(handle);
-            char* cel = getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                ceh[i] = errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) cel[i] = errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto ueh = (unsigned int*)getIdamDataErrHi(handle);
-            auto uel = (unsigned int*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                ueh[i] = (unsigned int)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) uel[i] = (unsigned int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto leh = (unsigned long*)getIdamDataErrHi(handle);
-            auto lel = (unsigned long*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                leh[i] = (unsigned long)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) lel[i] = (unsigned long)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto leh = (unsigned long long int *) getIdamDataErrHi(handle);
-            auto lel = (unsigned long long int *) getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                leh[i] = (unsigned long long int) errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) lel[i] = (unsigned long long int) errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto seh = (unsigned short*)getIdamDataErrHi(handle);
-            auto sel = (unsigned short*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                seh[i] = (unsigned short)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) sel[i] = (unsigned short)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto ceh = (unsigned char*)getIdamDataErrHi(handle);
-            auto cel = (unsigned char*)getIdamDataErrLo(handle);
-            for (int i = 0; i < getIdamDataNum(handle); i++) {
-                ceh[i] = (unsigned char)errhi[i];
-                if (getIdamDataErrAsymmetry(handle)) cel[i] = (unsigned char)errlo[i];
-            }
-            break;
-        }
-
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Housekeeping
-
-    free(data);
-    free(errhi);
-    free(errlo);
-
-    return 0;
+    DATA_BLOCK* block = getIdamDataBlock(handle);
+    if (block == nullptr) return 0;
+    // (getIdamData: the synthetic data if they are in use, and nothing if the data are bad)
+    const int err = generateModelErrors(block, getIdamData(handle), block->data_n, __func__);
+    clearUnsetErrors(block, block->data_n);
+    return err;
 }
 
 int generateIdamDimDataError(int handle, int ndim)
 {
-
-    int err = 0, asymmetry = 0;
-
-    char* perrlo = nullptr;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Check the handle and model are ok
-
-    if (getIdamData(handle) == nullptr) return 0;            // No Data Block available
-
-    if (ndim < 0 || ndim > getIdamRank(handle)) return 0;
-
-    int model;
-    int param_n;
-    float params[MAXERRPARAMS];
-
-    getIdamErrorModel(handle, &model, &param_n, params);
-
-    if (model <= ERROR_MODEL_UNKNOWN || model >= ERROR_MODEL_UNDEFINED) return 0;    // No valid Model
-
-    if (getIdamDimNum(handle, ndim) <= 0) return 0;
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Allocate local float work arrays and copy the data array to the work array
-
-    if (getIdamDataType(handle) == UDA_TYPE_DCOMPLEX || getIdamDataType(handle) == UDA_TYPE_COMPLEX) {
-        err = 999;
-        addIdamError(UDA_CODE_ERROR_TYPE, "generateIdamDimDataError", err,
-                     "Not configured to Generate Complex Type Synthetic Data");
-        return 999;
-    }
-
-    float* data;
-    char* errhi;
-    char* errlo;
-
-    if ((data = (float*)malloc(getIdamDimNum(handle, ndim) * sizeof(float))) == nullptr) return 1;
-    if ((errhi = (char*)malloc(getIdamDimNum(handle, ndim) * sizeof(float))) == nullptr) return 1;
-    if ((errlo = (char*)malloc(getIdamDimNum(handle, ndim) * sizeof(float))) == nullptr) return 1;
-
-    switch (getIdamDataType(handle)) {
-        case UDA_TYPE_FLOAT: {
-            auto fp = (float*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = fp[i];        // Cast all data to Float
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto dp = (double*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)dp[i];
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ip = (int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)ip[i];
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto lp = (long*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto lp = (long long int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto sp = (short*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            char* cp = getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)cp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto up = (unsigned int*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)up[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto lp = (unsigned long*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto lp = (unsigned long long int *) getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float) lp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto sp = (unsigned short*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)sp[i];
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto cp = (unsigned char*)getIdamDimData(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) data[i] = (float)cp[i];
-            break;
-        }
-        default:
-            free(data);
-            free(errhi);
-            free(errlo);
-            return 0;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Generate Model Data
-
-    err = idamErrorModel(model, param_n, params, getIdamDimNum(handle, ndim), data, &asymmetry, (float*)errhi,
-                         (float*)errlo);
-
-    if (err != 0) {
-        free(data);
-        free(errhi);
-        free(errlo);
-        return err;
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Return the Synthetic Data and Error Array
-
-    acc_setIdamDimErrType(handle, ndim, getIdamDimType(handle, ndim));
-    acc_setIdamDimErrAsymmetry(handle, ndim, asymmetry);
-
-    if (getIdamDimErrAsymmetry(handle, ndim) && getIdamDimErrLo(handle, ndim) == nullptr) {
-        if ((err = allocArray(getIdamDimType(handle, ndim), getIdamDimNum(handle, ndim), &perrlo))) return err;
-        acc_setIdamDimErrLo(handle, ndim, perrlo);
-    }
-
-    switch (getIdamDimType(handle, ndim)) {
-        case UDA_TYPE_FLOAT: {
-            auto feh = (float*)getIdamDimErrHi(handle, ndim);
-            auto fel = (float*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                feh[i] = (float)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))fel[i] = (float)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_DOUBLE: {
-            auto deh = (double*)getIdamDimErrHi(handle, ndim);
-            auto del = (double*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                deh[i] = (double)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))del[i] = (double)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_INT: {
-            auto ieh = (int*)getIdamDimErrHi(handle, ndim);
-            auto iel = (int*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                ieh[i] = (int)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))iel[i] = (int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_INT: {
-            auto ueh = (unsigned int*)getIdamDimErrHi(handle, ndim);
-            auto uel = (unsigned int*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                ueh[i] = (unsigned int)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))uel[i] = (unsigned int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_LONG: {
-            auto leh = (long*)getIdamDimErrHi(handle, ndim);
-            auto lel = (long*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                leh[i] = (long)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))lel[i] = (long)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_LONG64: {
-            auto leh = (long long int*)getIdamDimErrHi(handle, ndim);
-            auto lel = (long long int*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                leh[i] = (long long int)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))lel[i] = (long long int)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_SHORT: {
-            auto seh = (short*)getIdamDimErrHi(handle, ndim);
-            auto sel = (short*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                seh[i] = (short)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))sel[i] = (short)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_CHAR: {
-            char* ceh = (char*)getIdamDimErrHi(handle, ndim);
-            char* cel = (char*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                ceh[i] = (char)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))cel[i] = errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG: {
-            auto leh = (unsigned long*)getIdamDimErrHi(handle, ndim);
-            auto lel = (unsigned long*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                leh[i] = (unsigned long)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))lel[i] = (unsigned long)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_LONG64: {
-            auto leh = (unsigned long long int *) getIdamDimErrHi(handle, ndim);
-            auto lel = (unsigned long long int *) getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                leh[i] = (unsigned long long int) errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))lel[i] = (unsigned long long int) errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_SHORT: {
-            auto seh = (unsigned short*)getIdamDimErrHi(handle, ndim);
-            auto sel = (unsigned short*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                seh[i] = (unsigned short)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))sel[i] = (unsigned short)errlo[i];
-            }
-            break;
-        }
-        case UDA_TYPE_UNSIGNED_CHAR: {
-            auto ceh = (unsigned char*)getIdamDimErrHi(handle, ndim);
-            auto cel = (unsigned char*)getIdamDimErrLo(handle, ndim);
-            for (int i = 0; i < getIdamDimNum(handle, ndim); i++) {
-                ceh[i] = (unsigned char)errhi[i];
-                if (getIdamDimErrAsymmetry(handle, ndim))cel[i] = (unsigned char)errlo[i];
-            }
-            break;
-        }
-    }
-
-    //--------------------------------------------------------------------------------------------------------------
-    // Housekeeping
-
-    free(data);
-    free(errhi);
-    free(errlo);
-
-    return 0;
+    DIMS* dim = findDim(handle, ndim);
+    if (dim == nullptr) return 0;
+    const int err = generateModelErrors(dim, getIdamDimData(handle, ndim), dim->dim_n, __func__);
+    clearUnsetErrors(dim, dim->dim_n);
+    return err;
 }
-
