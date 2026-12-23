@@ -24,12 +24,15 @@ Actions page builds every platform and publishes nothing, so it can rehearse a r
 ## Cut a release candidate
 
 1. On the release branch, check that CI passes.
-2. Tag the commit with an annotated tag and push only that tag:
+2. Tag the commit with an [annotated tag](#always-use-annotated-tags), check it, and push only that tag:
 
    ```sh
    git tag -a 2.10.1rc1 -m "UDA 2.10.1rc1"
+   git archive 2.10.1rc1 CMakeLists.txt | tar -xOf - | grep GIT_ARCHIVE_DESCRIBE
    git push origin 2.10.1rc1
    ```
+
+   The check must print `set( GIT_ARCHIVE_DESCRIBE [[2.10.1rc1]] )`, with exactly the tag's name. It needs git 2.35 or later.
 
 3. When the wheel workflow has finished, ask testers to
    [install the candidate from TestPyPI]({{ '/client_installation/python#test-a-release-candidate' | relative_url }}).
@@ -45,5 +48,16 @@ become the latest release.
 
 ## Release
 
-Tag the commit `X.Y.Z` in the same way. It can be the commit of the last candidate: the release tag then takes
-precedence. This publishes to PyPI, where a version can never be replaced.
+Tag the commit `X.Y.Z` in the same way, with the same check. It can be the commit of the last candidate: the release tag
+then takes precedence. This publishes to PyPI, where a version can never be replaced.
+
+## Always use annotated tags
+
+Create release and candidate tags with `git tag -a`, never plain `git tag`. A GitHub source archive has no git history:
+its version is what `git archive` wrote into `CMakeLists.txt`, and git prefers annotated tags. If a commit has the
+annotated tag `2.10.1rc2` and the lightweight tag `2.10.1`, the archive of the release builds as `2.10.1rc2`. The build
+cannot detect this, because the archive records only one tag. (Up to 2.10.0 lightweight tags were ignored altogether, so
+the 2.10.0 archive builds as 2.9.3.106.)
+
+The wheel workflow repeats the check on the pushed tag and uploads nothing if it fails. Then delete the tag, locally
+and on GitHub, and create it again as an annotated one.

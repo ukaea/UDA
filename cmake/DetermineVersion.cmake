@@ -8,8 +8,11 @@
 #                           commit hash as a number, so that builds of different branches do not clash). This sorts
 #                           before 2.10.1rc2 and 2.10.1.
 
-if( NOT GIT_ARCHIVE_DESCRIBE )
-  message( FATAL_ERROR "GIT_ARCHIVE_DESCRIBE should be set before including ALDetermineVersion" )
+if( NOT GIT_ARCHIVE_DESCRIBE OR GIT_ARCHIVE_DESCRIBE MATCHES "^%" )
+  # Exported by git archive, which wrote nothing (no tag to describe the commit) or left the placeholder (git before 2.35)
+  message( FATAL_ERROR "This source archive does not record its UDA version (GIT_ARCHIVE_DESCRIBE in CMakeLists.txt is "
+    "\"${GIT_ARCHIVE_DESCRIBE}\"): it was made by a git older than 2.35, or from a repository without the release tags. "
+    "Use a git clone or the source archive of a release from GitHub, or write the version there, such as [[2.10.1]]." )
 endif()
 
 set( UDA_VERSION_PRERELEASE "" )

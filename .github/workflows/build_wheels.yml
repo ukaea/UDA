@@ -348,10 +348,27 @@ jobs:
           name: uda-wheels
           path: ${{github.workspace}}/source/wrappers/python/uda/dist/*
 
+  # GitHub's source archive of a tag takes its version from git archive, which can differ from the tag if the tag is not
+  # annotated (docs/development/releases.md). Uploads wait for this, so that such a tag can still be replaced.
+  check_tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check that a source archive of a release or release candidate tag has its version
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]+)?$ ]] || exit 0
+          git fetch --force origin '+refs/tags/*:refs/tags/*'    # checkout can leave an annotated tag as a lightweight one
+          recorded=$(git archive "$GITHUB_REF" CMakeLists.txt | tar -xOf - | sed -n 's/^set( GIT_ARCHIVE_DESCRIBE \[\[\(.*\)\]\] )$/\1/p')
+          echo "git archive records: $recorded"
+          [ "$recorded" = "$GITHUB_REF_NAME" ] || { echo "::error::expected $GITHUB_REF_NAME, found $recorded"; exit 1; }
+
   # Every upload depends on this job. Its outputs say where the packages may go (see check-wheels.py): "release" (PyPI)
   # is true only for a tag that is exactly X.Y.Z.
   check_wheels:
-    needs: build_wheels
+    needs: [build_wheels, check_tag]
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.check.outputs.release }}

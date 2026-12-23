@@ -69,7 +69,7 @@ cmake --install build
 ```
 
 Keep the `.git` directory: the build takes its version from `git describe`. A GitHub source archive of a
-release tag also works.
+release tag also works (for 2.10.0 use a clone: its archive builds as version 2.9.3.106).
 
 ### Dependencies
 
