@@ -44,6 +44,10 @@ A patch release: no protocol, plugin interface or ABI change. Two of the fixes c
 - The first `Result::dim(n, ERRORS)` returned a null dimension when the server sent an error model instead of error
   values. It now returns the errors computed from the model.
 
+**Composite signals: errors of a replaced dimension.**
+- When a composite signal takes one of its dimensions from a dimension of another signal, the errors of that dimension
+  now arrive with it. They were lost before. Asymmetric errors are still not sent in this case. The fix is in the server.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 

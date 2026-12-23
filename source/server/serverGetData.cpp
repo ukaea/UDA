@@ -29,7 +29,8 @@
 #endif
 
 static int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
-static int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
+// Not static, for its unit test
+int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
 static int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2,
                                  int asymmetry);
 static int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block, DATA_BLOCK* data_block,
@@ -838,8 +839,20 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
                 if ((cptr = (void*)data_block->dims[dimcomposite.to_dim].ints) != nullptr) free(cptr);
 
                 data_block->dims[dimcomposite.to_dim].dim = data_block2->dims[dimcomposite.from_dim].dim;    // straight swap!
-                data_block->dims[dimcomposite.to_dim].errhi = data_block2->dims[dimcomposite.from_dim].errhi;
-                data_block->dims[dimcomposite.to_dim].errlo = data_block2->dims[dimcomposite.from_dim].errlo;
+                // Asymmetric errors are held back: clients up to 2.10.0 do not handle a dimension that has them when
+                // another dimension follows it. They can be sent once the server knows that the client is new enough.
+                // Until then the dimension has no error arrays, as before, and the source block keeps (and frees) its own.
+                const bool take_errors = !data_block2->dims[dimcomposite.from_dim].errasymmetry;
+                if (take_errors) {
+                    data_block->dims[dimcomposite.to_dim].errhi = data_block2->dims[dimcomposite.from_dim].errhi;
+                    data_block->dims[dimcomposite.to_dim].error_type = data_block2->dims[dimcomposite.from_dim].error_type;
+                    data_block2->dims[dimcomposite.from_dim].errhi = nullptr;                      // Prevent Double Heap Free
+                } else {
+                    data_block->dims[dimcomposite.to_dim].errhi = nullptr;
+                    data_block->dims[dimcomposite.to_dim].error_type = UDA_TYPE_UNKNOWN;
+                }
+                data_block->dims[dimcomposite.to_dim].errlo = nullptr;
+                data_block->dims[dimcomposite.to_dim].errasymmetry = 0;
                 data_block->dims[dimcomposite.to_dim].sams = data_block2->dims[dimcomposite.from_dim].sams;
                 data_block->dims[dimcomposite.to_dim].offs = data_block2->dims[dimcomposite.from_dim].offs;
                 data_block->dims[dimcomposite.to_dim].ints = data_block2->dims[dimcomposite.from_dim].ints;
@@ -847,8 +860,6 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
                     data_block->dims[dimcomposite.to_dim].errparams[i] = data_block2->dims[dimcomposite.from_dim].errparams[i];
                 }
                 data_block2->dims[dimcomposite.from_dim].dim = nullptr;                        // Prevent Double Heap Free
-                data_block2->dims[dimcomposite.from_dim].errhi = nullptr;
-                data_block2->dims[dimcomposite.from_dim].errlo = nullptr;
                 data_block2->dims[dimcomposite.from_dim].sams = nullptr;
                 data_block2->dims[dimcomposite.from_dim].offs = nullptr;
                 data_block2->dims[dimcomposite.from_dim].ints = nullptr;
@@ -861,8 +872,6 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
                 data_block->dims[dimcomposite.to_dim].method = data_block2->dims[dimcomposite.from_dim].method;
                 data_block->dims[dimcomposite.to_dim].udoms = data_block2->dims[dimcomposite.from_dim].udoms;
 
-                data_block->dims[dimcomposite.to_dim].error_model = data_block2->dims[dimcomposite.from_dim].error_type;
-                data_block->dims[dimcomposite.to_dim].error_model = data_block2->dims[dimcomposite.from_dim].errasymmetry;
                 data_block->dims[dimcomposite.to_dim].error_model = data_block2->dims[dimcomposite.from_dim].error_model;
                 data_block->dims[dimcomposite.to_dim].error_param_n = data_block2->dims[dimcomposite.from_dim].error_param_n;
 
