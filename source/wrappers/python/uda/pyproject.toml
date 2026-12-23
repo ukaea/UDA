@@ -12,11 +12,10 @@ tracker = "https://github.com/ukaea/UDA/issues"
 
 [project]
 name = "uda"
-dynamic = ["version"]
+dynamic = ["version", "dependencies"]  # set in setup.py: pyuda of the same version
 description = "Universal Data Access (UDA)"
 readme = {file = 'README.md', content-type = "text/markdown"}
 license = {text = "Apache-2.0 license"}
-dependencies = ["pyuda"]
 requires-python = ">= 3.5"
 
 classifiers = [
