@@ -3,6 +3,7 @@
 // the select()-slice implementation.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -25,6 +26,7 @@
 #include <climits>
 
 #include <clientserver/socketIO.h>
+#include <server/handshake_deadline.h>
 #include <server/writer.h>
 #include <plugins/pluginStructs.h>
 
@@ -311,4 +313,89 @@ TEST_CASE("server_read and server_write work on a descriptor number above FD_SET
     INFO("child wait status " << wstatus);
     REQUIRE(WIFEXITED(wstatus));
     REQUIRE(WEXITSTATUS(wstatus) == 0);
+}
+
+namespace {
+
+// A handshake deadline on the socket for one test, ended even when the test fails
+struct HandshakeDeadline {
+    HandshakeDeadline(int fd, int seconds) { uda::server::startHandshakeDeadline(fd, udaMonotonicMs(), seconds); }
+    ~HandshakeDeadline() { uda::server::endHandshakeDeadline(); }
+};
+
+} // namespace
+
+// The handshake deadline is one limit for every wait together: neither a peer that always has another byte ready nor one
+// that sends slowly extends it
+TEST_CASE("server_read is cut off at the handshake deadline however the peer sends", "[socket_io][server][handshake]")
+{
+    const int interval_ms = GENERATE(0, 100);
+    CAPTURE(interval_ms);
+    SocketPair sp;
+    Io io(60);
+    ServerSocket s(sp.fd[0]);
+
+    std::atomic<bool> stop{false};
+    const auto t0 = Clock::now();
+    HandshakeDeadline deadline(sp.fd[0], 1);
+    std::thread sender([&] {
+        block_alarm();
+        fcntl(sp.fd[1], F_SETFL, O_NONBLOCK);
+        const char c = 'x';
+        while (!stop) {
+            (void)!write(sp.fd[1], &c, 1);
+            if (interval_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+        }
+    });
+    int reads = 0;
+    char byte;
+    while (ms_since(t0) < 5000 && server_read(&io.data, &byte, 1) == 1) ++reads;
+    const long long elapsed = ms_since(t0);
+    stop = true;
+    sender.join();
+
+    REQUIRE(reads > 3);
+    REQUIRE(elapsed >= 950);
+    REQUIRE(elapsed <= 1500);
+    REQUIRE(uda::server::handshakeDeadlineExpired());
+}
+
+TEST_CASE("server_write is cut off at the handshake deadline when the peer does not read", "[socket_io][server][handshake]")
+{
+    SocketPair sp;
+    Io io(60);
+    ServerSocket s(sp.fd[0]);
+    std::vector<char> data(8 * 1024 * 1024, 'x');    // more than the socket buffers hold
+
+    const auto t0 = Clock::now();
+    HandshakeDeadline deadline(sp.fd[0], 1);
+    const int rc = server_write(&io.data, data.data(), static_cast<int>(data.size()));
+    const long long elapsed = ms_since(t0);
+
+    REQUIRE(rc == -1);
+    REQUIRE(elapsed >= 950);
+    REQUIRE(elapsed <= 1500);
+}
+
+TEST_CASE("the socket and the idle limit are as before once the handshake has ended", "[socket_io][server][handshake]")
+{
+    SocketPair sp;
+    Io io(1);
+    ServerSocket s(sp.fd[0]);
+    const int flags = fcntl(sp.fd[0], F_GETFL);
+    char byte;
+
+    REQUIRE(uda::server::handshakeRemainingMs() == -1);
+    uda::server::startHandshakeDeadline(sp.fd[0], udaMonotonicMs() - 1000, 1);    // the time already used counts
+    REQUIRE(uda::server::handshakeDeadlineExpired());
+    REQUIRE(server_read(&io.data, &byte, 1) == -1);
+    uda::server::endHandshakeDeadline();
+
+    REQUIRE_FALSE(uda::server::handshakeDeadlineExpired());
+    REQUIRE(uda::server::handshakeRemainingMs() == -1);
+    REQUIRE(fcntl(sp.fd[0], F_GETFL) == flags);
+    const auto t0 = Clock::now();
+    REQUIRE(server_read(&io.data, &byte, 1) == -1);
+    REQUIRE(ms_since(t0) >= 950);
+    REQUIRE(io.tot_block_time > 1000);
 }

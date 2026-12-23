@@ -19,8 +19,9 @@ using HttpFetcher = std::function<std::string(const std::string& url)>;
 
 // Default HTTP fetcher for one provider's OIDC discovery and JWKS: http_get with the OIDC policy and the provider's
 // ca_bundle (when set) in place of the system trust store. There is deliberately no fetcher without a provider, so no
-// caller can fetch with no bundle. Throws AuthError(DiscoveryFailed|JwksFetchFailed, ...) on network or HTTP error.
-HttpFetcher curl_http_fetcher(const OidcConfig& cfg);
+// caller can fetch with no bundle. remaining_ms, if given, says how long the caller has left (-1: no limit): each request
+// takes no longer than that, or than its own timeout. Throws AuthError(DiscoveryFailed|JwksFetchFailed, ...) on network or HTTP error.
+HttpFetcher curl_http_fetcher(const OidcConfig& cfg, std::function<long long()> remaining_ms = {});
 
 // Validate a bearer token using the provided OIDC config and HTTP fetcher.
 // This is the primary testable entry point — inject a mock fetcher in tests.

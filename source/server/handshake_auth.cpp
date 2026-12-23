@@ -1,5 +1,6 @@
 #include "handshake_auth.h"
 #include "auth_block_scrub.h"
+#include "handshake_deadline.h"
 
 #include <authentication/auth_error.h>
 #include <authentication/auth_log.h>
@@ -190,7 +191,7 @@ AuthGateResult check_oidc_client_auth(
         const OidcConfig& cfg = select_provider(config, token);
         gate.cfg = &cfg;
         if (!fetcher) {
-            fetcher = curl_http_fetcher(cfg);
+            fetcher = curl_http_fetcher(cfg, handshakeRemainingMs);
         }
         result.auth_payload       = authenticate(token, cfg, fetcher);
         result.provider_name      = cfg.name;
@@ -199,6 +200,12 @@ AuthGateResult check_oidc_client_auth(
     } catch (const AuthError& e) {
         const int code = authErrorToUdaCode(e.code);
         AUTH_LOG(UDA_LOG_ERROR, "Auth: token validation failed [%d]: %s\n", code, e.what());
+        if (e.code == AuthErrorCode::IdpUnreachable && handshakeDeadlineExpired()) {
+            // The deadline cut the request short, so do not blame the provider alone
+            const std::string detail = handshakeTimeoutMessage("validating the token") + ": " + e.what();
+            AUTH_LOG(UDA_LOG_ERROR, "Auth: %s\n", detail.c_str());
+            return gate.refuse(RefusalReason::HandshakeTimeout, code, detail);
+        }
         return gate.refuse(oidc_refusal_reason(e.code), code, e.what(), RefusalStage::OidcAuth, e.sub);
     } catch (const std::exception& e) {
         AUTH_LOG(UDA_LOG_ERROR, "Auth: unexpected exception: %s\n", e.what());

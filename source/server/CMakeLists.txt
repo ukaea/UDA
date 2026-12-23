@@ -23,6 +23,7 @@ set( SRC_FILES
   createXDRStream.cpp
   getPluginAddress.cpp
   getServerEnvironment.cpp
+  handshake_deadline.cpp
   initPluginList.cpp
   landlock_config.cpp
   makeServerRequestBlock.cpp
@@ -45,6 +46,7 @@ set( HEADER_FILES
   getPluginAddress.h
   pluginLoader.h
   getServerEnvironment.h
+  handshake_deadline.h
   initPluginList.h
   landlock.h
   makeServerRequestBlock.h
@@ -342,7 +344,7 @@ install(
   COMPONENT server
 )
 
-# Not installed: landlock.h, serverParseServerSide.h (internal to the server). pluginInterface.h is: it declares the host
+# Not installed: handshake_deadline.h, landlock.h, serverParseServerSide.h (internal to the server). pluginInterface.h is: it declares the host
 # functions (udaInitHostPluginInterface(), udaInvokePlugin(), udaCreatePluginInterface(), ...) for a program that links
 # libuda_server and calls plugins; plugins themselves do not link them (libuda_plugins has no server).
 set( INSTALL_HEADER_FILES

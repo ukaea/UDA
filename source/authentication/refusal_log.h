@@ -16,6 +16,7 @@
 //   - TLS handshake / config failure  (udaServerSSL.cpp)
 //   - OIDC gate failure               (handshake_auth.cpp)
 //   - Client block decode failure      (udaServer.cpp)
+//   - Handshake deadline               (any of these, whichever it passed in)
 //
 // The record types below are always defined so that call-sites need no #ifdef guards.
 // The three functions are real only in a server build with TLS and/or OIDC compiled in;
@@ -35,6 +36,7 @@ enum class RefusalStage {
     ClientBlock,  // CLIENT_BLOCK XDR decode failure
     OidcAuth,     // OIDC / bearer-token gate failure
     Protocol,     // client / server protocol version incompatibility
+    ServerBlock,  // sending the server block, the end of the handshake
 };
 
 enum class RefusalReason {
@@ -64,6 +66,8 @@ enum class RefusalReason {
     // Protocol / client block
     ClientProtocolTooOld,
     ClientBlockMalformed,
+    // Any stage: the handshake deadline passed
+    HandshakeTimeout,
 };
 
 // ---------------------------------------------------------------------------

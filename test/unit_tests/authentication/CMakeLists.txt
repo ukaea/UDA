@@ -94,6 +94,8 @@ add_test( NAME TestProviderMatrix COMMAND test_provider_matrix )
 # handshake_auth unit tests (version check, auth_mode check, null-byte check)
 add_library( handshake-auth-test-objects OBJECT
     ${CMAKE_SOURCE_DIR}/source/server/handshake_auth.cpp
+    ${CMAKE_SOURCE_DIR}/source/server/handshake_deadline.cpp
+    ${CMAKE_SOURCE_DIR}/source/clientserver/socketIO.cpp
 )
 target_include_directories( handshake-auth-test-objects PRIVATE
     ${CMAKE_SOURCE_DIR}/source

@@ -9,6 +9,7 @@
 #include <clientserver/udaDefines.h>
 
 #include "createXDRStream.h"
+#include "handshake_deadline.h"
 
 #if !defined(__GNUC__)
 #  include <io.h>
@@ -59,8 +60,16 @@ void updateSelectParms(int fd, fd_set* rfds, struct timeval* tv, int server_tot_
 // clamped. The limit applies to this wait alone: server_tot_block_time is set to the time this wait took
 // (monotonic), starting again from zero on every call, so a long transfer made of short waits is never cut off.
 // Returns true if the socket is ready.
+// During the handshake its deadline applies instead: the whole handshake shares it, however many waits it takes.
 bool serverWaitForClient(int fd, bool for_write, IoData* io_data)
 {
+    if (uda::server::handshakeDeadlineActive()) {
+        const long long begun = udaMonotonicMs();
+        const int ready = uda::server::handshakeWait(fd, for_write);
+        *io_data->server_tot_block_time = static_cast<int>(udaMonotonicMs() - begun);
+        return ready == UDA_WAIT_READY;    // the caller reports a timeout: it knows what the handshake was waiting for
+    }
+
     const long long limit = udaIdleLimitMs(*io_data->server_timeout);
     const long long start = udaMonotonicMs();
     const int status = for_write ? udaWaitWritable(fd, limit) : udaWaitReadable(fd, limit);
@@ -84,15 +93,19 @@ int server_read(void* iohandle, char* buf, int count)
     int rc = 0;
     auto io_data = reinterpret_cast<IoData*>(iohandle);
 
-    // Block until there is something to read, or the idle limit is reached: no periodic wake-ups
+    do {
+        // Block until there is something to read, or the idle limit is reached: no periodic wake-ups
 
-    if (!serverWaitForClient(serverSocket, false, io_data)) {
-        return -1;
-    }
+        if (!serverWaitForClient(serverSocket, false, io_data)) {
+            return -1;
+        }
 
-    // Read from it, checking for EINTR, as happens if called from IDL
+        // Read from it, checking for EINTR, as happens if called from IDL
 
-    while (((rc = (int)read(serverSocket, buf, count)) == -1) && (errno == EINTR)) {}
+        while (((rc = (int)read(serverSocket, buf, count)) == -1) && (errno == EINTR)) {}
+
+        // The socket is non-blocking during the handshake: wait again if there was nothing to read after all
+    } while (rc == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
 
     // As we have waited to be told that there is data to be read, if nothing
     // arrives, then there must be an error
@@ -106,11 +119,33 @@ int server_read(void* iohandle, char* buf, int count)
     return rc;
 }
 
+// Write all of it within the handshake deadline: the socket is non-blocking, so a peer that does not read cannot hold it
+static int write_during_handshake(IoData* io_data, const char* buf, int count)
+{
+    int sent = 0;
+    while (sent < count) {
+        if (!serverWaitForClient(serverSocket, true, io_data)) {
+            return -1;
+        }
+        const int rc = static_cast<int>(write(serverSocket, buf + sent, count - sent));
+        if (rc > 0) {
+            sent += rc;
+        } else if (rc == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            return -1;
+        }
+    }
+    return count;
+}
+
 int server_write(void* iohandle, char* buf, int count)
 {
     // This routine is only called when there is something to write back to the Client
 
     auto io_data = reinterpret_cast<IoData*>(iohandle);
+
+    if (uda::server::handshakeDeadlineActive()) {
+        return write_during_handshake(io_data, buf, count);
+    }
 
     // Block until the socket is ready to write to the client, within the same idle limit
 
