@@ -60,6 +60,7 @@ set( SRC_FILES
   generateErrors.cpp
   makeClientRequestBlock.cpp
   udaPutAPI.cpp
+  putStructure.cpp
   udaClient.cpp
   udaClientHostList.cpp
 )

@@ -23,6 +23,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
   values, so errors of another type were read wrongly.
 - pyuda on Windows: arrays of the `LONG` and `UNSIGNED_LONG` types now have the 32-bit width that the client library
   stores them in. They were read as 64-bit integers. Nothing changes on Linux and macOS.
+- A put of a structure with a field that UDA cannot send is now refused by the client, with the type and name of the
+  field. The field was left out and the put reported success. It applies to fields of type `long`, `unsigned long`,
+  `COMPLEX`, `DCOMPLEX` and types that are not defined, and on macOS clients to `unsigned long long`. Use `long long`
+  for a `long`.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

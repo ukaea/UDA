@@ -8,6 +8,11 @@ if( TARGET client-shared )
   target_include_directories( test_put_leak PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
   target_link_libraries( test_put_leak PRIVATE client-shared Catch2::Catch2WithMain )
   add_test( NAME TestPutLeak COMMAND test_put_leak )
+
+  add_executable( test_put_structure put_structure.test.cpp )
+  target_include_directories( test_put_structure PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_put_structure PRIVATE client-shared Catch2::Catch2WithMain )
+  add_test( NAME TestPutStructure COMMAND test_put_structure )
 endif()
 
 if( TARGET client-shared )
