@@ -129,6 +129,7 @@ int allocDim(DATA_BLOCK* data_block)
     for (unsigned int i = 0; i < data_block->rank; i++) {
 
         ndata = (unsigned int)data_block->dims[i].dim_n;
+        ebl = nullptr; // set only for a dimension with asymmetric errors
 
         if (ndata == 0) return 1;   // Insufficient Data to Allocate!
 
