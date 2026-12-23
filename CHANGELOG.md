@@ -10,6 +10,11 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
   happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an
   array, unless another model passes the client's check and gives exactly the same values.
+- A `long` or `unsigned long` dimension with values beyond 32 bits is now always sent as the 64-bit type
+  (`UDA_TYPE_LONG64`, `UDA_TYPE_UNSIGNED_LONG64`). A regular one was sent as a model of the native type, which a client
+  whose `long` is 4 bytes (Windows) refused with error 44 or, before 2.10, expanded to wrong values. Clients see the
+  64-bit type code for these dimensions, as they already did for irregular ones. Clients older than 2.10 are sent the
+  array. Dimensions whose values fit 32 bits are sent as before.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

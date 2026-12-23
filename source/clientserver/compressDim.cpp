@@ -630,8 +630,8 @@ namespace {
 
 // UDA_TYPE_LONG and UDA_TYPE_UNSIGNED_LONG travel as 32 bits (xdr_long, xdr_u_long), whatever the size of the sender's
 // long: a value outside that range is written cut short and the transfer still succeeds. Where long is 64 bits, an
-// array holding such a value is sent as the 64-bit type instead, which the receiver allocates and decodes by its type
-// code. Values that fit keep the type, and so the wire bytes, they always had.
+// array holding such a value, or a model that produces one, is sent as the 64-bit type instead, which the receiver
+// allocates and decodes by its type code. Values that fit keep the type, and so the wire bytes, they always had.
 template <typename T>
 bool any_beyond_32_bits(const char* data, size_t n)
 {
@@ -670,15 +670,74 @@ int wide_type_of(int type)
     return type == UDA_TYPE_LONG ? UDA_TYPE_LONG64 : UDA_TYPE_UNSIGNED_LONG64;
 }
 
-// A model that is kept compressed carries long arrays too (methods 1 to 3), written 32 bits wide
+// Does a valid model of a native long dimension, whose 32-bit counterpart is N, carry or produce a value outside N?
+// A receiver whose long is 4 bytes reads it as a model of N and refuses it then.
+template <typename T, typename N>
+bool model_beyond(const DIMS* ddim)
+{
+    auto linear_beyond = [](int method, double origin, double step, int count) {
+        if (count <= 0) {
+            return false;
+        }
+        // The receiver's own check, and the last value itself: the fused methods can round it the other way
+        const T last = evaluate<T>(method, origin, step, count - 1);
+        return !linear_in_range<N>(origin, step, count) || last < std::numeric_limits<N>::lowest()
+               || last > std::numeric_limits<N>::max();
+    };
+
+    const T* offs = reinterpret_cast<const T*>(ddim->offs);
+    const T* ints = reinterpret_cast<const T*>(ddim->ints);
+
+    // The arrays of methods 1 to 3 are written 32 bits wide themselves, whether or not a value is used
+    if (ddim->method >= 1 && ddim->method <= 3) {
+        const size_t n = ddim->method == 3 ? 1 : ddim->udoms;
+        if (any_beyond_32_bits<T>(ddim->offs, n) || (ddim->method != 2 && any_beyond_32_bits<T>(ddim->ints, n))) {
+            return true;
+        }
+    }
+    if (validate_model<T>(ddim) != 0) {
+        return false;       // not a model any receiver expands
+    }
+
+    switch (ddim->method) {
+        case UDA_DIM_METHOD_LINEAR:
+        case UDA_DIM_METHOD_LINEAR_FMA:
+            return linear_beyond(ddim->method, ddim->dim0, ddim->diff, ddim->dim_n);
+        case 1:
+            for (unsigned int d = 0; d < ddim->udoms; ++d) {
+                if (linear_beyond(UDA_DIM_METHOD_LINEAR_FMA, static_cast<double>(offs[d]),
+                                  static_cast<double>(ints[d]), ddim->sams[d])) {
+                    return true;
+                }
+            }
+            return false;
+        case 3:
+            return linear_beyond(UDA_DIM_METHOD_LINEAR_FMA, static_cast<double>(offs[0]),
+                                 static_cast<double>(ints[0]), ddim->dim_n);
+        default:
+            return false;
+    }
+}
+
 bool model_beyond_32_bits(const DIMS* ddim)
 {
-    if (ddim->method < 1 || ddim->method > 3) {
-        return false;
+    if constexpr (sizeof(long) > 4) {
+        if (ddim->data_type == UDA_TYPE_LONG) {
+            return model_beyond<long, int32_t>(ddim);
+        }
+        if (ddim->data_type == UDA_TYPE_UNSIGNED_LONG) {
+            return model_beyond<unsigned long, uint32_t>(ddim);
+        }
     }
-    const size_t n = ddim->method == 3 ? 1 : ddim->udoms;
-    return any_beyond_32_bits(ddim->data_type, ddim->offs, n) ||
-           (ddim->method != 2 && any_beyond_32_bits(ddim->data_type, ddim->ints, n));
+    return false;
+}
+
+// Can the model be sent as it is once the dimension is called the 64-bit type? Methods 0 and 4 carry only doubles and are
+// evaluated in double for either type, so the values are the same. Peers older than protocol 11 have no 64-bit models.
+bool can_widen_model(const DIMS* ddim, int protocolVersion)
+{
+    return protocolVersion >= UDA_PROTOCOL_2_10
+           && (ddim->method == UDA_DIM_METHOD_LINEAR || ddim->method == UDA_DIM_METHOD_LINEAR_FMA);
 }
 
 void widen_for_wire(DIMS* ddim)
@@ -716,17 +775,29 @@ DimSendState* beginDimSend(DATA_BLOCK* data_block, int protocolVersion, int* err
         if (!ddim->compressed) {
             if (compress_requested) {
                 compressDimForProtocol(ddim, protocolVersion);     // Minimise Data Transfer if Regular
+                if (ddim->compressed && model_beyond_32_bits(ddim)) {
+                    if (can_widen_model(ddim, protocolVersion)) {
+                        ddim->data_type = wide_type_of(ddim->data_type);
+                    } else {
+                        *ddim = state->saved[i];    // the array, sent as the 64-bit type (widen_for_wire)
+                    }
+                }
             }
             continue;
         }
 
         // Already compressed (by a plugin, or received compressed and forwarded): send the model as it is only if
         // the client asked for compression and the receiving decoder reproduces it exactly.
-        bool expand = !compress_requested || model_beyond_32_bits(ddim);
+        // A native long model with values beyond 32 bits goes out as the 64-bit type.
+        const bool beyond = model_beyond_32_bits(ddim);
+        bool expand = !compress_requested || (beyond && !can_widen_model(ddim, protocolVersion));
         if (!expand && protocolVersion < UDA_PROTOCOL_2_10 && ddim->dim_n > 0) {
             expand = validateDim(ddim) != 0 || !legacy_peer_reproduces(ddim);
         }
         if (!expand) {
+            if (beyond) {
+                ddim->data_type = wide_type_of(ddim->data_type);
+            }
             continue;
         }
 

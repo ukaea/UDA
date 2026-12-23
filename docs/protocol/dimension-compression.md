@@ -57,6 +57,12 @@ compare against those constants.
 **Method 4 is only sent to peers at protocol 11 or later.** A server never sends it to a peer below 11, including
 when it forwards a dimension it received compressed: it expands the dimension first.
 
+**Native `long` dimensions.** `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG` are 32 bits wide on the wire and on receivers
+whose `long` is 4 bytes, which reject a model that leaves that range. A server whose `long` is 8 bytes therefore sends
+a dimension with any value outside it, the end point of a model included, as `UDA_TYPE_LONG64` or
+`UDA_TYPE_UNSIGNED_LONG64`: with the same `dim0` and `diff` for methods 0 and 4, and as an array otherwise, which is also
+what a peer below protocol 11 is sent. Both types are evaluated in `double`, so the values do not change.
+
 **Peers below protocol 11.** Their decoder knows methods 0-3, cannot decode 64-bit dimensions, and evaluates
 method 0 by cumulative addition in the native type of a step truncated to that type (`d[i] = d[i-1] + diff`), and
 methods 1 and 3 as `offs + (T)j*ints` in `T`. A server only sends such a peer a compressed dimension that this

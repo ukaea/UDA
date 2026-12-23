@@ -118,10 +118,12 @@ def wide_dims_client(library, port):
             dim_type = uda.getIdamDimType(handle, 0)
             compressed = uda.getIdamDimBlock(handle, 0)[6]        # DIMS::compressed, as received
             fits_32 = all(-(1 << 31) <= v < (1 << 31) if signed else v < (1 << 32) for v in expected)
-            if fits_32 or compressed:        # a regular dimension below 2^53 may travel as a model: its own type
+            if fits_32:
                 assert dim_type == (long_type if signed else ulong_type), (name, dim_type)
-            else:
+            else:        # model or array: a client with a 4-byte long refuses the native type
                 assert dim_type == (long64_type if signed else ulong64_type), (name, dim_type)
+            if name == "ulong":        # regular and below 2^53: still compressed when the client allows it
+                assert compressed == (1 if compression else 0), (name, compression, compressed)
             kind = ctypes.c_int64 if signed else ctypes.c_uint64
             data = ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))
             values = [data[i] for i in range(len(expected))]
