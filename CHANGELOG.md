@@ -18,6 +18,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a
   plugin supplies as compression methods 1 to 3. The request succeeded but the type was left as it was. As documented,
   a dimension the server holds as a plain array is not converted.
+- A client that receives a `char` dimension with values above 127 from a server older than 2.10 still refuses it, but the
+  error now says that server version 2.10 or later is required. Such servers send it as a model that a 2.10 client
+  cannot read if they were built where plain `char` is unsigned, for example on arm64 Linux.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
