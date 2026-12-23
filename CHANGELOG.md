@@ -66,6 +66,7 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 **Validation of replies.**
 - The error model in a received reply is checked, and an invalid one is refused with a protocol error. A negative number
   of parameters still means none, and is now reported as 0.
+- Handling of dimensions with asymmetric errors is more robust.
 
 ### Known issues in 2.10.1
 

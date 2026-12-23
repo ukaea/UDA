@@ -316,3 +316,50 @@ TEST_CASE("batch error reply: the failure index is validated", "[batch_reply]")
         CHECK(r.log.find("Protocol violation") != std::string::npos);
     }
 }
+
+// Sends one block as a single-request reply, and gives the handle the client makes of it
+static int receive_block(DATA_BLOCK& block)
+{
+    Pipe pipe;
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    DATA_BLOCK_LIST list{};
+    list.count = 1;
+    list.data = &block;
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, nullptr, nullptr, &list, V11, nullptr, 0, 0) == 0);
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    xdr_destroy(&x);
+    auto d = decode_reply(pipe, 1, false, false);
+    REQUIRE(d.rc == 0);
+    REQUIRE(d.handles[0] >= 0);
+    return d.handles[0];
+}
+
+TEST_CASE("a dimension without lower errors does not share those of the one before", "[errors]")
+{
+    double data[] = {1, 2, 3, 4};
+    float coordinates[] = {5, 7}, upper[] = {1, 2}, lower[] = {3, 4};
+    DIMS dims[2];
+    for (DIMS& dim : dims) {
+        initDimBlock(&dim);
+        dim.dim = reinterpret_cast<char*>(coordinates);
+        dim.dim_n = 2;
+        dim.data_type = UDA_TYPE_FLOAT;
+        dim.error_type = UDA_TYPE_FLOAT;
+        dim.errhi = reinterpret_cast<char*>(upper);
+    }
+    dims[0].errasymmetry = 1;
+    dims[0].errlo = reinterpret_cast<char*>(lower);
+    DATA_BLOCK block;
+    initDataBlock(&block);
+    block.data = reinterpret_cast<char*>(data);
+    block.data_n = 4;
+    block.data_type = UDA_TYPE_DOUBLE;
+    block.rank = 2;
+    block.dims = dims;
+
+    const int h = receive_block(block);
+    CHECK(getIdamDimBlock(h, 0)->errlo != nullptr);
+    CHECK(getIdamDimBlock(h, 1)->errlo == nullptr);
+    udaFree(h);
+}
