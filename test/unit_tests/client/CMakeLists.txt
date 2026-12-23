@@ -25,3 +25,14 @@ if( NOT WIN32 )
   add_test( NAME TestReplyCount COMMAND test_reply_count )
   set_tests_properties( TestReplyCount PROPERTIES TIMEOUT 120 )
 endif()
+
+# Several puts in one message, through the server and the test plugin of this build
+if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
+  add_executable( test_put_batch ${CMAKE_SOURCE_DIR}/test/batch/put_batch.test.cpp )
+  target_include_directories( test_put_batch PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_put_batch PRIVATE client-static Catch2::Catch2WithMain )
+  add_dependencies( test_put_batch server-exe testplugin_plugin )
+  add_test( NAME TestPutBatch COMMAND test_put_batch )
+  set_tests_properties( TestPutBatch PROPERTIES TIMEOUT 120
+    ENVIRONMENT "TEST_SERVER=$<TARGET_FILE:server-exe>;TEST_PLUGIN=$<TARGET_FILE:testplugin_plugin>" )
+endif()
