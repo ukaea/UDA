@@ -469,6 +469,10 @@ bool_t xdr_request(XDR* xdrs, REQUEST_BLOCK* str, int protocolVersion)
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "number of requests: %d\n", str->num_requests);
+    if (xdrs->x_op == XDR_DECODE && (!rc || str->num_requests < 0)) {
+        str->num_requests = 0;
+        return 0;
+    }
     return rc;
 }
 

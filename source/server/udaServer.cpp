@@ -881,6 +881,10 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     data_block_list->count = request_block->num_requests;
     data_block_list->data = (DATA_BLOCK*)calloc(data_block_list->count, sizeof(DATA_BLOCK));
+    if (data_block_list->data == nullptr && data_block_list->count > 0) {
+        data_block_list->count = 0;
+        UDA_THROW_ERROR(ERROR_ALLOCATING_HEAP, "Unable to allocate the data blocks of the request");
+    }
 
     //------------------------------------------------------------------------------------------------------------------
     // Prepend Proxy Host to Source to redirect client request

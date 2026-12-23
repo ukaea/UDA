@@ -1343,6 +1343,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         }
 
         DATA_BLOCK_LIST recv_data_block_list;
+        initDataBlockList(&recv_data_block_list);
 
         if ((err = protocol2(client_input, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, nullptr, g_log_malloc_list,
                              g_user_defined_type_list, &recv_data_block_list, environment->protocol_version,
@@ -1350,6 +1351,14 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             UDA_LOG(UDA_LOG_DEBUG, "Protocol 2 Error (Failure Receiving Data Block)\n");
 
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error (Failure Receiving Data Block)");
+            break;
+        }
+
+        // A server answers each request with a data block
+        if (recv_data_block_list.count < request_block->num_requests) {
+            err = UDA_PROTOCOL_ERROR_2;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Fewer data blocks received than requested");
+            freeDataBlockList(&recv_data_block_list);
             break;
         }
 

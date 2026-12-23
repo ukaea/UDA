@@ -1,0 +1,161 @@
+// A reply has to hold a data block for each request. The server here is a child process that answers a batch of two with
+// the number of blocks it is told to, over the protocol of a 2.9 server (10), in which the count is not otherwise checked.
+#include <catch2/catch_test_macros.hpp>
+
+#include <client/accAPI.h>
+#include <client/udaClient.h>
+#include <client/udaGetAPI.h>
+#include <clientserver/initStructs.h>
+#include <clientserver/protocol.h>
+#include <clientserver/udaErrors.h>
+#include <clientserver/udaStructs.h>
+#include <clientserver/udaTypes.h>
+#include <clientserver/xdrlib.h>
+#include <structures/struct.h>
+
+#include <arpa/inet.h>
+#include <csignal>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <vector>
+
+namespace {
+
+constexpr int PROTOCOL = 10;
+
+int read_socket(void* handle, void* buffer, int size)
+{
+    const auto n = ::read(*static_cast<int*>(handle), buffer, static_cast<size_t>(size));
+    return n > 0 ? static_cast<int>(n) : -1;
+}
+
+int write_socket(void* handle, void* buffer, int size)
+{
+    return static_cast<int>(::write(*static_cast<int*>(handle), buffer, static_cast<size_t>(size)));
+}
+
+void create_stream(XDR* xdrs, int* fd, enum xdr_op op)
+{
+#if defined(__APPLE__) || defined(__TIRPC__)
+    using Callback = int (*)(void*, void*, int);
+#else
+    using Callback = int (*)(char*, char*, int);
+#endif
+    xdrrec_create(xdrs, 4096, 4096, reinterpret_cast<char*>(fd), reinterpret_cast<Callback>(read_socket),
+                  reinterpret_cast<Callback>(write_socket));
+    xdrs->x_op = op;
+}
+
+// Answers one connection until the client closes it
+void serve(int fd, int blocks)
+{
+    XDR in, out;
+    create_stream(&in, &fd, XDR_DECODE);
+    create_stream(&out, &fd, XDR_ENCODE);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    const auto exchange = [&](XDR* xdrs, int id, int direction, void* what) {
+        return protocol2(xdrs, id, direction, nullptr, nullptr, nullptr, what, PROTOCOL, &structs, 0,
+                         UDA_MALLOC_SOURCE_NONE) == 0;
+    };
+    CLIENT_BLOCK client;
+    SERVER_BLOCK server;
+    initServerBlock(&server, PROTOCOL);
+    initClientBlock(&client, PROTOCOL, "");
+    if (!xdrrec_skiprecord(&in) || !exchange(&in, UDA_PROTOCOL_CLIENT_BLOCK, XDR_RECEIVE, &client) ||
+        !exchange(&out, UDA_PROTOCOL_SERVER_BLOCK, XDR_SEND, &server) || !xdrrec_endofrecord(&out, 1)) {
+        return;
+    }
+    while (xdrrec_skiprecord(&in)) {
+        REQUEST_BLOCK requests;
+        initRequestBlock(&requests);
+        if (!exchange(&in, UDA_PROTOCOL_CLIENT_BLOCK, XDR_RECEIVE, &client) ||
+            !exchange(&in, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, &requests)) {
+            return;
+        }
+        int value = 7;
+        std::vector<DATA_BLOCK> data(static_cast<size_t>(blocks) + 1);
+        for (auto& block : data) {
+            initDataBlock(&block);
+            block.data_type = UDA_TYPE_INT;
+            block.data_n = 1;
+            block.data = reinterpret_cast<char*>(&value);
+        }
+        DATA_BLOCK_LIST list = {blocks, data.data()};
+        if (!exchange(&out, UDA_PROTOCOL_SERVER_BLOCK, XDR_SEND, &server) ||
+            !exchange(&out, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, &list) || !xdrrec_endofrecord(&out, 1)) {
+            return;
+        }
+    }
+}
+
+class Server
+{
+  public:
+    explicit Server(int blocks)
+    {
+        const int listener = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;    // assigned by the system
+        socklen_t length = sizeof(address);
+        REQUIRE(bind(listener, reinterpret_cast<sockaddr*>(&address), length) == 0);
+        REQUIRE(listen(listener, 1) == 0);
+        REQUIRE(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        port_ = ntohs(address.sin_port);
+        pid_ = fork();
+        REQUIRE(pid_ >= 0);
+        if (pid_ == 0) {
+            alarm(30);
+            const int fd = accept(listener, nullptr, nullptr);
+            if (fd >= 0) serve(fd, blocks);
+            _exit(0);
+        }
+        close(listener);
+    }
+    Server(const Server&) = delete;
+    Server& operator=(const Server&) = delete;
+    ~Server()
+    {
+        kill(pid_, SIGKILL);
+        waitpid(pid_, nullptr, 0);
+    }
+    int port() const { return port_; }
+
+  private:
+    int port_ = 0;
+    pid_t pid_ = -1;
+};
+
+int get_two(int blocks, int* handles)
+{
+    Server server(blocks);
+    const char* signals[] = {"HELP::ping()", "HELP::ping()"};
+    const char* sources[] = {"", ""};
+    return idamGetBatchAPIWithHost(signals, sources, 2, handles, "127.0.0.1", server.port());
+}
+
+} // namespace
+
+TEST_CASE("a reply with a data block for each request is received", "[reply-count]")
+{
+    int handles[2] = {-1, -1};
+    REQUIRE(get_two(2, handles) == 0);
+    for (const int handle : handles) {
+        REQUIRE(handle >= 0);
+        CHECK(*reinterpret_cast<int*>(getIdamData(handle)) == 7);
+    }
+}
+
+TEST_CASE("a reply with fewer data blocks than requests is an error", "[reply-count]")
+{
+    for (const int blocks : {0, 1}) {
+        int handles[2] = {-1, -1};
+        CHECK(get_two(blocks, handles) != 0);
+    }
+}
