@@ -1,5 +1,8 @@
 [Unit]
 Description=@USER@-uda service
+# There is one instance per connection: do not keep those that failed (a client refused, or one that never completed the
+# handshake) loaded until "systemctl reset-failed". The journal still records each failure. Needs systemd 236.
+CollectMode=inactive-or-failed
 
 [Service]
 ExecStart=@UDA_INSTALL_FULL_SERVER_SCRIPTDIR@/udaserver.sh

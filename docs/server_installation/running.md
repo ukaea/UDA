@@ -35,6 +35,10 @@ With the packages the unit files are already installed: run the last two command
 `ListenStream` line of `uda.socket`, and the connection limits in the same file (`MaxConnections`,
 `MaxConnectionsPerSource`). The path of the script that starts a server is in `uda@.service`.
 
+There is one `uda@` instance per connection. Failed ones, such as refused clients, are removed as soon as they end
+(`CollectMode=inactive-or-failed`, systemd 236 or later), so look for them in the journal, `journalctl -u 'uda@*'`, and not
+in `systemctl --failed`.
+
 ## xinetd
 
 Copy `<etc>/xinetd.conf` into `/etc/xinetd.d`, renaming it, and start xinetd:
