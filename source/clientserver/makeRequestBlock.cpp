@@ -1,12 +1,10 @@
 #include "makeRequestBlock.h"
 
-#include <cerrno>
 #include <climits>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 #include <boost/algorithm/string.hpp>
 
 #if defined(__GNUC__)
@@ -19,14 +17,12 @@
 
 #include <logging/logging.h>
 #include <plugins/pluginStructs.h>
-#include <fmt/format.h>
 
 #include "errorLog.h"
 #include "udaDiagnostics.h"
 #include "stringUtils.h"
 #include "udaErrors.h"
 #include "udaStructs.h"
-#include "unique_resource.hpp"
 
 #if !defined(__GNUC__) && defined(_WIN32)
 #  include <direct.h>
@@ -260,6 +256,10 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
 
                 if (rc <= 0) {
                     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "File Format NOT identified from name extension!\n");
+                    if (rc == -2) {
+                        UDA_DIAG_THROW_ERROR(diag, 999, "The file format cannot be determined from the name, which has no extension. "
+                                                        "Give the format explicitly, for example NETCDF::/path/to/file");
+                    }
                     UDA_DIAG_THROW_ERROR(diag, 999, "No File Format identified: Please specify.");
                 }
 
@@ -779,37 +779,6 @@ int extract_function_name(const UDA_DIAGNOSTICS* diag, const char* str, REQUEST_
     return 0;
 }
 
-#ifndef _WIN32
-static int command_lines(const UDA_DIAGNOSTICS* diag, const std::string& command, size_t limit,
-                         std::vector<std::string>& lines)
-{
-    errno = 0;
-    uda::UniquePipe pipe{::popen(command.c_str(), "r")};
-    if (!pipe) {
-        const int error = errno;
-        if (error != 0) {
-            udaDiagAddError(diag, UDA_SYSTEM_ERROR_TYPE, "sourceFileFormatTest", error, "");
-        }
-        udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", 999, "Unable to Identify the File's Format");
-        return -999;
-    }
-
-    lines.clear();
-    char buffer[STRING_LENGTH];
-    while (lines.size() < limit && std::fgets(buffer, sizeof buffer, pipe.get()) != nullptr) {
-        convertNonPrintable2(buffer);
-        LeftTrimString(buffer);
-        TrimString(buffer);
-        lines.emplace_back(buffer);
-    }
-    if (std::ferror(pipe.get())) {
-        udaDiagAddError(diag, UDA_CODE_ERROR_TYPE, "sourceFileFormatTest", -999, "failed to read command output");
-        return -999;
-    }
-    return 0;
-}
-#endif
-
 /**
  * returns true if a format was identified, false otherwise.
  */
@@ -843,106 +812,65 @@ int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQ
         return rc;        // Not compliant with Portable Filename character set
     }
 
-    // Does the source have a file extension? If so choose the format using the extension, otherwise investigate the file.
+    // The format comes from the name's extension. A name without one is never opened or probed: it needs an explicit
+    // format (FORMAT::path), or it must be the default-format form handled below.
 
-    if ((test = strrchr(source, '.')) == nullptr) {
-
-        // No extension => test the first line of file, e.g. head -c10 <file>, but both netcdf and hdf5 use the same label HDF!
-
-#ifndef _WIN32
-        std::vector<std::string> lines;
-        rc = command_lines(diag, fmt::format("head -c10 {} 2>/dev/null", source), 1, lines);
-        if (rc != 0) return rc;
-
-        test = "   ";
-        const std::string header = lines.empty() ? "" : lines.front();
-        if (header == "CDF") {
-            test = " nc";    // Legacy netCDF file
-        } else if (header == "HDF") {
-            // Both netCDF-4 and plain HDF5 use the HDF signature.
-            const char* dump_netcdf = getenv("UDA_DUMP_NETCDF");
-            if (dump_netcdf != nullptr && dump_netcdf[0] != '\0') {
-                rc = command_lines(diag, fmt::format("{} -h {} 2>/dev/null | head -c10 2>/dev/null",
-                                              dump_netcdf, source), 1, lines);
-                if (rc != 0) return rc;
-
-                if (lines.empty() || lines.front().empty()) {
-                    test = " hf";
-                } else if (lines.front() == "netcdf" || lines.front().compare(0, 7, "netcdf ") == 0) {
-                    test = " nc";
-                }
-            }
-        } else if (!header.empty()) {
-            const char* dump_ida = getenv("UDA_DUMP_IDA");
-            if (dump_ida != nullptr && dump_ida[0] != '\0') {
-                constexpr size_t ida_header_lines = 5;
-                rc = command_lines(diag, fmt::format("{} -h {} 2>/dev/null", dump_ida, source),
-                                   ida_header_lines, lines);
-                if (rc != 0) return rc;
-
-                // The IDA tool reports the result of opening the file on line five.
-                if (lines.size() == ida_header_lines && !lines.back().empty() &&
-                    lines.back().compare(0, 14, "ida_open error") != 0) {
-                    test = " 99";
-                }
-            }
-        }
-
-#else
-        return rc;
-#endif
-    }
+    test = strrchr(source, '.');
+    const bool has_extension = test != nullptr;
 
     // Select the format
 
     do {
 
-        // Test against Registered File Extensions
-        // TO DO: make extensions a list of valid extensions to minimise plugin duplication
+        if (has_extension) {
 
-        int breakAgain = 0;
-        for (int i = 0; i < pluginList.count; i++) {
-            if (STR_IEQUALS(&test[1], pluginList.plugin[i].extension)) {
-                strcpy(request->format, pluginList.plugin[i].format);
-                breakAgain = 1;
+            // Test against Registered File Extensions
+            // TO DO: make extensions a list of valid extensions to minimise plugin duplication
+
+            int breakAgain = 0;
+            for (int i = 0; i < pluginList.count; i++) {
+                if (STR_IEQUALS(&test[1], pluginList.plugin[i].extension)) {
+                    strcpy(request->format, pluginList.plugin[i].format);
+                    breakAgain = 1;
+                    break;
+                }
+            }
+            if (breakAgain)break;
+
+            // Other regular types
+
+            if (strlen(&test[1]) == 2 && IsNumber(&test[1])) {        // an integer number?
+                strcpy(request->format, "IDA3");
                 break;
             }
-        }
-        if (breakAgain)break;
-
-        // Other regular types
-
-        if (strlen(&test[1]) == 2 && IsNumber(&test[1])) {        // an integer number?
-            strcpy(request->format, "IDA3");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "nc")) {
-            strcpy(request->format, "netcdf");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "cdf")) {
-            strcpy(request->format, "netcdf");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "hf")) {
-            strcpy(request->format, "hdf5");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "h5")) {
-            strcpy(request->format, "hdf5");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "hdf5")) {
-            strcpy(request->format, "hdf5");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "xml")) {
-            strcpy(request->format, "xml");
-            break;
-        }
-        if (STR_IEQUALS(&test[1], "csv")) {
-            strcpy(request->format, "csv");
-            break;
+            if (STR_IEQUALS(&test[1], "nc")) {
+                strcpy(request->format, "netcdf");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "cdf")) {
+                strcpy(request->format, "netcdf");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "hf")) {
+                strcpy(request->format, "hdf5");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "h5")) {
+                strcpy(request->format, "hdf5");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "hdf5")) {
+                strcpy(request->format, "hdf5");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "xml")) {
+                strcpy(request->format, "xml");
+                break;
+            }
+            if (STR_IEQUALS(&test[1], "csv")) {
+                strcpy(request->format, "csv");
+                break;
+            }
         }
 
         if (source[0] == '/' && source[1] != '\0' && isdigit(source[1])) {        // Default File Format?
@@ -953,7 +881,7 @@ int source_file_format_test(const UDA_DIAGNOSTICS* diag, const char* source, REQ
             }
         }
 
-        return -1;        // No format identified
+        return has_extension ? -1 : -2;        // No format identified: -2 when the name has no extension to go by
 
     } while (0);
 

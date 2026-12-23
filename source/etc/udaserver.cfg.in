@@ -68,8 +68,8 @@ export UDA_DOWNLOADABLE_PATHS=
 # Lists are colon-separated absolute paths that must exist when the server starts; empty entries are
 # ignored. Read and read/write grants never imply execute; directory grants include descendants;
 # grants combine.
-# The server runs "head" via /bin/sh to detect extensionless file formats (plus UDA_DUMP_NETCDF
-# and UDA_DUMP_IDA if set), so those, their ELF loader and /dev/null are granted here.
+# The server no longer runs programs to identify a file's format. /bin/sh, head, the dump tools (UDA_DUMP_NETCDF
+# and UDA_DUMP_IDA, if set), their ELF loader and /dev/null stay granted here for plugins that run them.
 # Startup failures are written to @UDA_INSTALL_FULL_LOGDIR@/server.log. See docs/server_sandboxing.md.
 #
 
