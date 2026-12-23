@@ -104,6 +104,20 @@ bool representable(double value)
     }
 }
 
+// Is every value of a linear model of count elements representable in T, by the rule receivers apply before they expand
+// it? (Linear models reach their extremes at the end points.) The end point is evaluated in double whatever T is.
+template <typename T>
+bool linear_in_range(double origin, double step, int count)
+{
+    // The step need not be a value of T (e.g. a negative step for an unsigned type), but it must be finite,
+    // and within range of the floating point type it is converted to for evaluation.
+    const bool step_ok = std::is_integral_v<T> ? std::isfinite(step) : representable<T>(step);
+    if (!representable<T>(origin) || !step_ok) {
+        return false;
+    }
+    return count <= 0 || representable<T>(origin + static_cast<double>(count - 1) * step);
+}
+
 template <typename T>
 T evaluate(int method, double dim0, double diff, int i)
 {
@@ -274,6 +288,11 @@ int compress(DIMS* ddim, bool legacy_client)
                 continue;
             }
         }
+        // The receiver checks the end point in double before it expands anything. Near the limits of float and double
+        // that can fail for a model whose own evaluation is exact, and the client would then refuse the dimension.
+        if (!linear_in_range<T>(origin, step, n)) {
+            continue;
+        }
         for (int m = 0; m < n_methods; ++m) {
             const int method = modern_methods[m];
             // A model sent to a legacy peer is also expanded by this release: it is cached at an older protocol and read
@@ -305,20 +324,10 @@ int validate_model(const DIMS* ddim)
     const T* offs = reinterpret_cast<const T*>(ddim->offs);
     const T* ints = reinterpret_cast<const T*>(ddim->ints);
 
-    auto linear_in_range = [](double origin, double step, int count) {
-        // The step need not be a value of T (e.g. a negative step for an unsigned type), but it must be finite,
-        // and within range of the floating point type it is converted to for evaluation.
-        const bool step_ok = std::is_integral_v<T> ? std::isfinite(step) : representable<T>(step);
-        if (!representable<T>(origin) || !step_ok) {
-            return false;
-        }
-        return count <= 0 || representable<T>(origin + static_cast<double>(count - 1) * step);
-    };
-
     switch (ddim->method) {
         case UDA_DIM_METHOD_LINEAR:
         case UDA_DIM_METHOD_LINEAR_FMA:
-            return linear_in_range(ddim->dim0, ddim->diff, n) ? 0 : UNCOMPRESS_INVALID_MODEL;
+            return linear_in_range<T>(ddim->dim0, ddim->diff, n) ? 0 : UNCOMPRESS_INVALID_MODEL;
         case 1: {
             if (ddim->udoms > 0 && (ddim->sams == nullptr || offs == nullptr || ints == nullptr)) {
                 return UNCOMPRESS_INVALID_MODEL;
@@ -326,7 +335,7 @@ int validate_model(const DIMS* ddim)
             int64_t total = 0;
             for (unsigned int d = 0; d < ddim->udoms; ++d) {
                 if (ddim->sams[d] < 0
-                    || !linear_in_range(static_cast<double>(offs[d]), static_cast<double>(ints[d]), ddim->sams[d])) {
+                    || !linear_in_range<T>(static_cast<double>(offs[d]), static_cast<double>(ints[d]), ddim->sams[d])) {
                     return UNCOMPRESS_INVALID_MODEL;
                 }
                 total += ddim->sams[d];
@@ -339,7 +348,7 @@ int validate_model(const DIMS* ddim)
             if (ddim->udoms != static_cast<unsigned int>(n) || offs == nullptr || ints == nullptr) {
                 return UNCOMPRESS_INVALID_MODEL;
             }
-            return linear_in_range(static_cast<double>(offs[0]), static_cast<double>(ints[0]), n)
+            return linear_in_range<T>(static_cast<double>(offs[0]), static_cast<double>(ints[0]), n)
                    ? 0 : UNCOMPRESS_INVALID_MODEL;
         default:
             return UNCOMPRESS_UNKNOWN_METHOD;

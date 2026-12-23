@@ -3,6 +3,14 @@
 This file lists what to check when upgrading. The client API and ABI changes are listed in
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
+## 2.10.1 (unreleased)
+
+### Fixes
+
+- The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
+  happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an
+  array, unless another model passes the client's check and gives exactly the same values.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 

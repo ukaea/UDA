@@ -45,6 +45,9 @@ round-to-nearest-even, with no extended precision intermediates.
   for `float` and `double`, not representable in `T`). An unknown `method` is rejected with `UNCOMPRESS_UNKNOWN_METHOD` (45). A compressed dimension of an unsupported data type is rejected with `UNKNOWN_DATA_TYPE` (41). Protocol 10 peers
   accepted a method 3 model with `udoms < dim_n` (and decoded only `udoms` elements); protocol 11 does not.
 
+A server applies the same end point check to every model it chooses, and sends the array when no candidate passes: near
+the largest `float` or `double` a model can evaluate exactly and still fail the check, which is made in `double`.
+
 For `float` and `double` dimensions, `dim0` and `diff` are converted from double to `T` first (exact for values the server derived from a `T` array).
 Implementations must not contract method 0 into a fused operation, and must not compute method 4 in a wider type and
 then narrow it (that double rounds). `test/compress_dims/gen_golden_vectors.py` generates bit-exact vectors
