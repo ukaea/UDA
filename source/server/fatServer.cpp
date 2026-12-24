@@ -25,7 +25,7 @@
 #include "serverGetData.h"
 #include "serverLegacyPlugin.h"
 #include "serverProcessing.h"
-#include "structureTypeIndex.h"
+#include "requestTypes.h"
 #include "initPluginList.h"
 #include "createXDRStream.h"
 
@@ -74,11 +74,11 @@ static int doFatServerClosedown(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* dat
 
 static int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0, CLIENT_BLOCK* client_block,
                             SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, DATA_BLOCK_LIST* data_block,
-                            ACTIONS* actions_desc, ACTIONS* actions_sig);
+                            ACTIONS* actions_desc, ACTIONS* actions_sig, std::vector<TypeList>& types);
 
 static int fatClientReturn(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_blocks, DATA_BLOCK_LIST* data_blocks0,
                            REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, METADATA_BLOCK* metadata_block,
-                           LOGSTRUCTLIST* log_struct_list, IoData* io_data);
+                           LOGSTRUCTLIST* log_struct_list, IoData* io_data, const std::vector<TypeList>& types);
 
 //--------------------------------------------------------------------------------------
 // Server Entry point
@@ -135,8 +135,9 @@ fatServer(CLIENT_BLOCK client_block, SERVER_BLOCK* server_block, REQUEST_BLOCK* 
 
     copyUserDefinedTypeList(&user_defined_type_list, &parseduserdefinedtypelist);
 
+    std::vector<TypeList> types;    // of each request
     err = handleRequestFat(&request_block, request_block0, &client_block, server_block, &metadata_block, &data_blocks,
-                           &actions_desc, &actions_sig);
+                           &actions_desc, &actions_sig, types);
     if (err != 0) {
         // Make sure the failure is reported to the client with its detail, or with a fallback record if none
         udaMoveErrorsToServerBlock(server_block, err);
@@ -144,7 +145,7 @@ fatServer(CLIENT_BLOCK client_block, SERVER_BLOCK* server_block, REQUEST_BLOCK* 
     }
 
     err = fatClientReturn(server_block, &data_blocks, data_blocks0, &request_block, &client_block, &metadata_block,
-                          &log_struct_list, &io_data);
+                          &log_struct_list, &io_data, types);
     if (err != 0) {
         return err;
     }
@@ -179,7 +180,8 @@ fatServer(CLIENT_BLOCK client_block, SERVER_BLOCK* server_block, REQUEST_BLOCK* 
  * @return
  */
 static int
-processHierarchicalData(DATA_BLOCK* data_block, LOGSTRUCTLIST* log_struct_list, IoData* io_data)
+processHierarchicalData(DATA_BLOCK* data_block, LOGSTRUCTLIST* log_struct_list, IoData* io_data,
+                        USERDEFINEDTYPELIST* types)
 {
     int err = 0;
 
@@ -210,7 +212,7 @@ processHierarchicalData(DATA_BLOCK* data_block, LOGSTRUCTLIST* log_struct_list, 
     // Write data to the temporary file
 
     int protocol_id = UDA_PROTOCOL_STRUCTURES;
-    protocolXML(&xdrServerOutput, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list, data_block,
+    protocolXML(&xdrServerOutput, protocol_id, XDR_SEND, nullptr, log_malloc_list, types, data_block,
                 protocol_version, log_struct_list, io_data, private_flags, malloc_source, serverCreateXDRStream);
 
     // Close the stream and file
@@ -235,7 +237,7 @@ processHierarchicalData(DATA_BLOCK* data_block, LOGSTRUCTLIST* log_struct_list, 
     // Read data from the temporary file
 
     protocol_id = UDA_PROTOCOL_STRUCTURES;
-    err = protocolXML(&xdrServerInput, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, user_defined_type_list,
+    err = protocolXML(&xdrServerInput, protocol_id, XDR_RECEIVE, nullptr, log_malloc_list, types,
                       data_block, protocol_version, log_struct_list, io_data, private_flags, malloc_source,
                       serverCreateXDRStream);
 
@@ -253,7 +255,7 @@ processHierarchicalData(DATA_BLOCK* data_block, LOGSTRUCTLIST* log_struct_list, 
 
 int fatClientReturn(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_blocks, DATA_BLOCK_LIST* data_blocks0,
                     REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, METADATA_BLOCK* metadata_block,
-                    LOGSTRUCTLIST* log_struct_list, IoData* io_data)
+                    LOGSTRUCTLIST* log_struct_list, IoData* io_data, const std::vector<TypeList>& types)
 {
     //----------------------------------------------------------------------------
     // Gather Server Error State
@@ -272,7 +274,7 @@ int fatClientReturn(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_blocks, DA
     for (int i = 0; i < data_blocks->count; ++i) {
         auto data_block = &data_blocks->data[i];
         if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES) {
-            processHierarchicalData(data_block, log_struct_list, io_data);
+            processHierarchicalData(data_block, log_struct_list, io_data, types[i].get());
         }
     }
 
@@ -283,7 +285,7 @@ int fatClientReturn(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_blocks, DA
 
 int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0, CLIENT_BLOCK* client_block,
                      SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, DATA_BLOCK_LIST* data_blocks,
-                     ACTIONS* actions_desc, ACTIONS* actions_sig)
+                     ACTIONS* actions_desc, ACTIONS* actions_sig, std::vector<TypeList>& types)
 {
     UDA_LOG(UDA_LOG_DEBUG, "Start of Server Error Trap #1 Loop\n");
 
@@ -329,7 +331,7 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
 
     int depth = 0;
 
-    std::vector<std::ptrdiff_t> type_index(request_block->num_requests, -1);
+    types = makeTypeLists(request_block->num_requests);
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
@@ -339,17 +341,13 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
         initDataBlock(data_block);
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
-                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
+                         &pluginList, log_malloc_list, types[i].get(), &socket_list, protocol_version,
                          nullptr);   // no verified claims
         if (err == 0) {
-            err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list);
+            err = checkStructuresBeforeSending(data_block, log_malloc_list, types[i].get());
         }
-        type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
         ++data_blocks->count;
     }
-
-    // A request that came after a structured one may have moved the type list
-    rebindStructureTypes(type_index, data_blocks, user_defined_type_list);
 
     if (err != 0) {
         return err;

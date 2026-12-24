@@ -14,6 +14,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   that arrived incomplete was taken as whole.
 - Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
+- Requests in one batch whose plugins give the same name to structures with different layouts each get their own data. The
+  later ones had been read with the first layout, and gave wrong values with no error. This needs only the server upgraded.
 - Reading a structure field of a type that UDA does not transfer in structures is an error. The types are `long`,
   `unsigned long`, `COMPLEX`, `DCOMPLEX` and, for a field held by value, any type the plugin did not declare. The field never had the server's value:
   it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and the functions that convert a field
