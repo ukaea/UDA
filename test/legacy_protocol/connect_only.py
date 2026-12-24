@@ -1,8 +1,9 @@
 """A client that connects with protocol version 6 or older gets one warning in the server log that it is not supported.
-The handshake still completes with a server block; requests, which do not work, are not tested here. A newer client gets
-no warning.
+The handshake still completes with a server block, and the server ends normally when no request follows; requests, which do
+not work, are not tested here. A newer client gets no warning.
 
-The client is a script that sends only the CLIENT_BLOCK of the handshake, reads the reply and hangs up. Each connection
+The client is a script that sends only the CLIENT_BLOCK of the handshake, reads the reply, closes its sending side and
+reads until the server closes: a server that writes to a client that has gone is ended by SIGPIPE. Each connection
 is accepted on this test's own listener, on a port the system chose, and handed to a server process started for it.
 
 usage: connect_only.py <uda_server>
@@ -57,11 +58,16 @@ def connect(server, root, version, user=b"olduser"):
                 data = peer.recv(4096)
                 assert data, f"version {version}: the server closed the connection without a server block"
                 reply += data
+            peer.shutdown(socket.SHUT_WR)
+            while peer.recv(4096):
+                pass
         process.wait(timeout=20 * SCALE)
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
+    # Below 0: a signal ended it, as when it used the request that never came
+    assert process.returncode == 0, f"version {version}: the server ended with status {process.returncode}"
     log = "\n".join(p.read_text(errors="replace") for p in sorted(logdir.iterdir()))
     return struct.unpack(">i", reply[4:8])[0], log
 
