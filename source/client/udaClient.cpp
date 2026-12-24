@@ -336,6 +336,17 @@ void copyClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags)
 */
 
 #ifndef FATCLIENT
+// Whether the first error recorded since the stack held `mark` of them is that a structure was refused on macOS
+// (structures/untransferredFields.h)
+static bool isStructureRefused(int mark)
+{
+    auto errors = std::make_unique<UDA_ERROR_STACK>();
+    errors->nerrors = 0;
+    concatUdaError(errors.get());
+    return mark >= 0 && static_cast<unsigned int>(mark) < errors->nerrors &&
+           errors->idamerror[mark].code == UDA_STRUCTURE_ERR_REFUSED;
+}
+
 /*
  * Fetch Hierarchical Data Structures
  *
@@ -362,8 +373,12 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
         UDA_LOG(UDA_LOG_DEBUG, "Receiving Hierarchical Data Structure from Server\n");
 
         int err = 0;
+        const int errors_before = udaNumErrors();
         if ((err = protocol2(client_input, protocol_id, XDR_RECEIVE, nullptr, g_log_malloc_list, g_user_defined_type_list,
                              data_block, proto_version, log_struct_list, private_flags, malloc_source)) != 0) {
+            if (isStructureRefused(errors_before)) {
+                err = UDA_STRUCTURE_ERR_REFUSED;    // rather than the code of any failure to receive
+            }
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Client Side Protocol Error (Opaque Structure Type)");
             return err;
         }
@@ -512,17 +527,6 @@ int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desy
     return index;
 }
 
-// Whether the first error recorded since the stack held `mark` of them is that a structure was refused on macOS
-// (structures/untransferredFields.h)
-static bool isStructureRefused(int mark)
-{
-    auto errors = std::make_unique<UDA_ERROR_STACK>();
-    errors->nerrors = 0;
-    concatUdaError(errors.get());
-    return mark >= 0 && static_cast<unsigned int>(mark) < errors->nerrors &&
-           errors->idamerror[mark].code == UDA_STRUCTURE_ERR_REFUSED;
-}
-
 // Reads the reply to a request sent with CLIENTFLAG_BATCH_REPLY (docs/protocol/protocol-11.md): the data block
 // list, one block per request in request order, then, if metadata was requested, one slot per block, then the
 // hierarchical data of the blocks that succeeded. A block with errcode != 0 is a failed request and carries no data;
@@ -572,7 +576,7 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
         if (data_block->errcode == 0) { // A failed request has no hierarchical data
             const int errors_before = udaNumErrors();
             err = fetchHierarchicalData(input, data_block, log_struct_list, private_flags, malloc_source, version);
-            if (err != 0 && collect && isStructureRefused(errors_before)) {
+            if (err == UDA_STRUCTURE_ERR_REFUSED && collect) {
                 // The fault is in the data of this request and the stream is in step: each of the others is received
                 // from the start of a record. Its block becomes that of a failed request
                 char message[STRING_LENGTH];

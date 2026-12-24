@@ -448,7 +448,7 @@ TEST_CASE("batch reply: a structure that is refused is a failure of its own requ
         encode_structures(other, is_unsigned);
         Decoded whole = decode_reply(other, 3, false, false);
 #ifdef __APPLE__
-        CHECK(whole.rc != 0);
+        CHECK(whole.rc == UDA_STRUCTURE_ERR_REFUSED);
         for (const int handle : whole.handles) CHECK(handle == -1);
 #else
         CHECK(whole.rc == 0);
