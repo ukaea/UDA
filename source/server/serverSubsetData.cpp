@@ -130,7 +130,8 @@ static int extract_member(const UDA_DIAGNOSTICS* diag, const USERDEFINEDTYPE* ty
     const int structures = data_block->data_n;
     const int count = member->count;
     const int member_rank = count == 1 ? 0 : std::max(member->rank, 1);
-    if (structures < 0 || count < 1 || data_block->data == nullptr || (member->shape == nullptr && member_rank > 1)) {
+    if (structures < 0 || count < 1 || (structures > 0 && data_block->data == nullptr) ||
+        (member->shape == nullptr && member_rank > 1)) {
         UDA_DIAG_THROW_ERROR(diag, 999, "Unable to extract the structure member: its data or its shape are missing");
     }
 

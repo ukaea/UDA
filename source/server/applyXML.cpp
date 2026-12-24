@@ -516,6 +516,9 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                 if (client_block.get_notoff || data_block->order < 0) {
                     break;
                 }
+                if (data_block->rank == 0 && data_block->data_n == 0) {
+                    break;      // no data, such as in an empty pulse
+                }
 
                 // Create a New Time Vector
 
