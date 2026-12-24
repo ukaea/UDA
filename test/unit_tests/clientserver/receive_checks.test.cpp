@@ -15,7 +15,10 @@
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
 
+#include <unistd.h>
+
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -604,6 +607,44 @@ TEST_CASE("a serialised data object is received, and one that is not whole is re
         CHECK(receive_points(out.message({{OBJECT_SIZE, stated}}), &received, flags) != 0);
         CHECK(received.opaque_block == nullptr);
     }
+}
+
+TEST_CASE("structured data sent as a file is received, and a file that is not whole is an error", "[receive-checks]")
+{
+    // As between servers: 20000 structures need more than one of the 100 kB blocks that a file is sent in
+    const int count = GENERATE(1, 20000);
+    const unsigned int flags = GENERATE(0u, static_cast<unsigned int>(PRIVATEFLAG_XDRFILE));    // unpacked, or forwarded
+    SentPoints sent(count);
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_STRUCTURES, XDR_SEND, &sent.block, &sent.mallocs, sent.types, PRIVATEFLAG_XDRFILE) == 0);
+    auto message = out.message();
+    DATA_BLOCK received = announced(count);
+    const auto next_descriptor = [] {
+        const int fd = dup(0);
+        close(fd);
+        return fd;
+    };
+    const int descriptor = next_descriptor();
+
+    SECTION("whole")
+    {
+        REQUIRE(receive_points(message, &received, flags) == 0);
+        if (flags == 0) {
+            check_points(&received, count);
+        } else {
+            CHECK(received.opaque_type == UDA_OPAQUE_TYPE_XDRFILE);
+            REQUIRE(received.opaque_block != nullptr);
+            CHECK(remove(static_cast<const char*>(received.opaque_block)) == 0);
+            free(received.opaque_block);
+        }
+    }
+    SECTION("not whole")
+    {
+        message.resize(message.size() - GENERATE(100, 400));
+        CHECK(receive_points(message, &received, flags) != 0);
+        CHECK(received.opaque_block == nullptr);
+    }
+    CHECK(next_descriptor() == descriptor);
 }
 
 TEST_CASE("a received XML document has room for its terminator", "[receive-checks]")

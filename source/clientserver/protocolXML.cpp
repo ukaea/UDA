@@ -69,6 +69,10 @@
 #include "protocol.h"
 #include "stringUtils.h"
 
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
+
 #ifdef HIERARCHICAL_DATA
 #  include "xmlStructs.h"
 #  include "allocXMLData.h"
@@ -83,6 +87,16 @@
         return _mktemp_s(template_str, len);
     }
 #endif
+
+// Create a temporary file, which is then opened by its name. Returns less than 0 on failure
+[[maybe_unused]] static int create_temporary_file(char* path)
+{
+    const int fd = mkstemp(path);
+#ifndef _WIN32    // where it is not always a descriptor
+    if (fd >= 0) close(fd);
+#endif
+    return fd;
+}
 
 int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIST* logmalloclist,
                 USERDEFINEDTYPELIST* userdefinedtypelist, void* str, int protocolVersion,
@@ -206,7 +220,7 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                         UDA_LOG(UDA_LOG_DEBUG, "protocolXML: creating temporary/cache XDR file\n");
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 999;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -353,7 +367,7 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                         // Create a temporary XDR file, receive and write data to the file - do not unpack data structures, pass the file onward
 
                         errno = 0;
-                        if (mkstemp(tempFile) < 0 || errno != 0) {
+                        if (create_temporary_file(tempFile) < 0 || errno != 0) {
                             err = 998;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -366,6 +380,8 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                         }
 
                         err = receiveXDRFile(xdrs, tempFile);        // Receive and write the file
+
+                        if (err != 0) break;
 
                         char* fname = (char*)malloc(sizeof(char) * (strlen(tempFile) + 1));
                         strcpy(fname, tempFile);
@@ -399,7 +415,7 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                             UDA_LOG(UDA_LOG_DEBUG, "protocolXML: creating temporary/cached XDR file\n");
 
                             errno = 0;
-                            if (mkstemp(tempFile) < 0 || errno != 0) {
+                            if (create_temporary_file(tempFile) < 0 || errno != 0) {
                                 err = 997;
                                 if (errno != 0) err = errno;
                                 addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -412,6 +428,8 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                             }
 
                             err = receiveXDRFile(xdrs, tempFile);        // Receive and write
+
+                            if (err != 0) break;
 
                             // Create input xdr file stream
 
@@ -534,7 +552,7 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                         char tempFile[MAXPATH] = "/tmp/idamXDRXXXXXX";
 
                         errno = 0;
-                        if (mkstemp(tempFile) < 0 || errno != 0) {
+                        if (create_temporary_file(tempFile) < 0 || errno != 0) {
                             err = 996;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -546,6 +564,8 @@ int protocolXML(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOC
                         }
 
                         err = receiveXDRFile(xdrs, tempFile);        // Receive and write the file
+
+                        if (err != 0) break;
 
                         if (private_flags & PRIVATEFLAG_XDRFILE) {    // Forward the file (option 3) again
 

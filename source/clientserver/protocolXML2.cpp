@@ -77,6 +77,9 @@
 #  include "udaErrors.h"
 #endif
 
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
 #include <openssl/sha.h>
 #include <fmt/format.h>
 
@@ -93,6 +96,16 @@ int sha1File(char* name, FILE* fh, unsigned char* md);
 }
 
 #define MAX_ELEMENT_SHA1        20
+
+// Create a temporary file, which is then opened by its name. Returns less than 0 on failure
+[[maybe_unused]] static int create_temporary_file(char* path)
+{
+    const int fd = mkstemp(path);
+#ifndef _WIN32    // where it is not always a descriptor
+    if (fd >= 0) close(fd);
+#endif
+    return fd;
+}
 
 // Receive a serialised data object: its size, its bytes and its hash. On failure nothing is left allocated
 static bool receive_xdr_object(XDR* xdrs, unsigned char** object, size_t* object_size, unsigned char* md)
@@ -241,7 +254,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         UDA_LOG(UDA_LOG_DEBUG, "creating temporary/cache XDR file\n");
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 999;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -536,7 +549,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         // structures, pass the file onward
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 998;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -613,7 +626,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             UDA_LOG(UDA_LOG_DEBUG, "creating temporary/cached XDR file\n");
 
                             errno = 0;
-                            if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                            if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                                 err = 997;
                                 if (errno != 0) err = errno;
                                 addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -626,6 +639,8 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             }
 
                             err = receiveXDRFile(xdrs, temp_file.c_str());        // Receive and write the file
+
+                            if (err != 0) break;
 
                             // Create input xdr file stream
 
@@ -926,7 +941,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         // Create a temporary XDR file, receive and write data to the file
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 996;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -939,6 +954,8 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         }
 
                         err = receiveXDRFile(xdrs, temp_file.c_str());        // Receive and write the file
+
+                        if (err != 0) break;
 
                         if (private_flags & PRIVATEFLAG_XDRFILE) {    // Forward the file (option 3) again
 
