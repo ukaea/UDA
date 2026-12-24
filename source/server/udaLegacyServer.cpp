@@ -25,6 +25,7 @@
 #include <clientserver/nativeLong.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/logText.h>
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
@@ -62,15 +63,11 @@ static void warn_unsupported_protocol(const CLIENT_BLOCK& client_block)
         getnameinfo(reinterpret_cast<sockaddr*>(&peer), length, address, sizeof(address), nullptr, 0, NI_NUMERICHOST) != 0) {
         strcpy(address, "-");
     }
-    // The user name is whatever the client sent: keep it from starting a new log line
-    char user[STRING_LENGTH];
-    snprintf(user, sizeof(user), "%s", client_block.uid);
-    convertNonPrintable2(user);
 
     UDA_LOG(UDA_LOG_WARN,
             "UNSUPPORTED CLIENT PROTOCOL: client %s (user %s) uses protocol version %d. Versions 6 and older are not "
             "supported: rebuild the client with a current UDA release\n",
-            address, user, client_block.version);
+            address, uda::logText(client_block.uid).c_str(), client_block.version);
     errno = saved_errno;
 }
 

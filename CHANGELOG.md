@@ -123,7 +123,12 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   general protocol error. The remaining code for them will be removed in UDA 3.0.
   Every client since UDA 0.2.0 (2017) uses version 7 or later, so only programs built from older sources, such as IDAM,
   are affected: rebuild them with a current UDA release. At log level `WARN` the server logs a warning containing
-  `UNSUPPORTED CLIENT PROTOCOL` for each such connection, with the client's address and user name.
+  `UNSUPPORTED CLIENT PROTOCOL` for each such connection, with the client's address and user name. To count them, search
+  for `>> UNSUPPORTED CLIENT PROTOCOL: client`, because a user name can contain the words too.
+- **The server's records of requests and errors in `Error.log` and `Access.log` are now one line each.** Control characters
+  in the text of a request, the user name or an error message, such as a line end or a tab, are written as spaces. All
+  other characters, including UTF-8, are written as before. Lines that plugins log themselves do not change. Check
+  scripts that parse these logs if they rely on such characters.
 - The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
   happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an array,
   unless another model passes the client's check and gives exactly the same values.
@@ -228,10 +233,11 @@ macOS any value could arrive wrong.
 **Structured data: errors that were hidden, and members read wrongly.**
 - Reading a structure field of a type that UDA does not transfer in structures is an error. The types are `long`,
   `unsigned long`, `COMPLEX`, `DCOMPLEX` and, for a field held by value, any type the plugin did not declare. The field
-  never had the server's value: it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and the functions that convert a field
-  return null and record an error, and pyuda raises `FieldNotReceivedError` (also an `AttributeError`) when the field is
-  read. Receiving the structure and reading its other fields work as before. The server logs one warning for each such
-  field it sends. C code that casts the structure must not use the field. In a plugin, use `long long`.
+  never had the server's value: it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and
+  the functions that convert a field return null and record an error, and pyuda raises `FieldNotReceivedError` (also an
+  `AttributeError`) when the field is read. Receiving the structure and reading its other fields work as before. The
+  server logs one warning for each such field it sends. C code that casts the structure must not use the field. In a
+  plugin, use `long long`.
 - **On macOS, a structure with an `unsigned long long` field is refused with an error** (code 720) that names the
   structure and the field. The server refuses to send it to any client, and the client refuses it from any server. A
   macOS server has always left the field out without saying so, and a macOS client has never read it, so a macOS client

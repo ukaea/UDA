@@ -21,6 +21,7 @@
 #  include <ws2tcpip.h>
 #endif
 
+#include <clientserver/logText.h>
 #include <clientserver/stringUtils.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/udaStructs.h>
@@ -171,7 +172,7 @@ void udaAccessLog(int init, CLIENT_BLOCK client_block, REQUEST_BLOCK request_blo
             % client_block.pid      // 21
             % server_block.pid      // 22
             % client_block.DOI;     // 23
-        auto str = fmt.str();
+        const std::string str = uda::logText(fmt.str()); // the client chooses most of the text
 
         udaLog(UDA_LOG_ACCESS, "%s\n", str.c_str());
     }
