@@ -1487,6 +1487,9 @@ char* getIdamAsymmetricError(int handle, int above)
                     }
                     break;
                 }
+                case UDA_TYPE_STRING:
+                case UDA_TYPE_CAPNP:
+                case UDA_TYPE_OPAQUE:
                 case UDA_TYPE_CHAR: {
                     char* ch, * cl = nullptr;
                     ch = data_blocks[handle].errhi;
@@ -2882,8 +2885,8 @@ char* getIdamDimAsymmetricError(int handle, int ndim, int above)
                     auto ch = data_blocks[handle].dims[ndim].errhi;
                     if (data_blocks[handle].dims[ndim].errasymmetry) cl = data_blocks[handle].dims[ndim].errlo;
                     for (int i = 0; i < ndata; i++) {
-                        *(ch + i) = ' ';
-                        if (data_blocks[handle].dims[ndim].errasymmetry) *(cl + i) = ' ';
+                        *(ch + i) = (char)0;
+                        if (data_blocks[handle].dims[ndim].errasymmetry) *(cl + i) = (char)0;
                     }
                     break;
                 }

@@ -108,6 +108,10 @@ effect when it is upgraded, except those for uncertainties and for `char` data, 
   error was reported. **Check results obtained this way on Linux arm64,** and on any other platform where the C type `char`
   is unsigned. Clients on x86-64 and macOS were not affected. This needs only the client upgraded.
 
+**Errors of data and dimensions that have none: returned values change.**
+- Data and dimensions without errors give errors of 0 from the client library for these types too: string data, for which
+  `getIdamError()` returned an array that was never set, and dimensions of type `char`, for which the errors were 32.
+
 ### Server administrators
 
 - **The server no longer opens a file or runs a program to find a file's format.** The format comes from the
@@ -403,9 +407,6 @@ macOS any value could arrive wrong.
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
-- Errors of data and dimensions that have none, in 2.10.0 too:
-  - For string data, `getIdamError()` returns an array that was never set. Do not read it. `getIdamFloatError()` gives zeros.
-  - For a dimension of type `char`, the errors are 32 instead of 0.
 - `getIdamSystemConfig()` always returns null, also when the property `get_meta` is set. This is so in earlier releases too.
 - A plugin that reports success with a rank above 0 but no dimensions ends the server process of that connection, and the
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
