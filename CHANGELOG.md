@@ -56,6 +56,13 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - A value of more than 32 bits that an older release has already cut cannot always be recognised. Upgrade both sides if
   such values are possible.
 
+**Time offsets and calibrations of 64-bit integer dimensions.**
+- The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
+  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset, without its fraction, as for the other integer
+  types. If a coordinate would leave the range of the type, the request fails with an error.
+- A dimension calibration was ignored in the same way if the dimension came from a plugin in a compressed form. It is now
+  applied.
+
 **C++ wrapper: errors of data with an error model.**
 - The first `Result::dim(n, ERRORS)` returned a null dimension when the server sent an error model instead of error
   values. It now returns the errors computed from the model.

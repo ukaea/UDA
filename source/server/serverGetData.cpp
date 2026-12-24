@@ -675,8 +675,11 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
         serverDeselectSignalXML(actions_desc, actions_sig);
 
-        serverApplySignalXML(client_block, data_source, signal_rec, signal_desc, data_block, *actions_desc);
-        serverApplySignalXML(client_block, data_source, signal_rec, signal_desc, data_block, *actions_sig);
+        if ((rc = serverApplySignalXML(client_block, data_source, signal_rec, signal_desc, data_block, *actions_desc)) != 0 ||
+            (rc = serverApplySignalXML(client_block, data_source, signal_rec, signal_desc, data_block, *actions_sig)) != 0) {
+            (*depth)--;
+            return rc;
+        }
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "#Timing After XML\n");

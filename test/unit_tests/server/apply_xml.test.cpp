@@ -2,9 +2,14 @@
 // model): method 4 (fma linear) is the same linear model as method 0, so it must be corrected the same way.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 #include <clientserver/compressDimInternal.h>
+#include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/parseXML.h>
 #include <clientserver/udaStructs.h>
@@ -33,7 +38,7 @@ DATA_BLOCK make_block(int method)
     return db;
 }
 
-void apply(DATA_BLOCK& db, ACTION& action)
+int apply(DATA_BLOCK& db, ACTION& action)
 {
     ACTIONS actions;
     actions.nactions = 1;
@@ -46,7 +51,7 @@ void apply(DATA_BLOCK& db, ACTION& action)
     initDataSource(&data_source);
     initSignal(&signal);
     initSignalDesc(&signal_desc);
-    serverApplySignalXML(client_block, &data_source, &signal, &signal_desc, &db, actions);
+    return serverApplySignalXML(client_block, &data_source, &signal, &signal_desc, &db, actions);
 }
 
 void release(DATA_BLOCK& db)
@@ -105,4 +110,150 @@ TEST_CASE("a dimension calibration scales and shifts a method 4 dimension as it 
         CHECK(db.dims[0].method == method);
         release(db);
     }
+}
+
+namespace {
+
+// A block whose time dimension holds the given 64-bit integers, as an array or as a method 1 model of one domain each
+template <typename T>
+DATA_BLOCK make_integer_block(int type, const std::vector<T>& values, bool model)
+{
+    DATA_BLOCK db = make_block(0);
+    DIMS& dim = db.dims[0];
+    const size_t n = values.size();
+    dim.data_type = type;
+    dim.dim_n = static_cast<int>(n);
+    dim.compressed = model ? 1 : 0;
+    dim.method = model ? 1 : 0;
+    char* copy = static_cast<char*>(malloc(n * sizeof(T)));
+    memcpy(copy, values.data(), n * sizeof(T));
+    if (model) {
+        dim.udoms = static_cast<unsigned int>(n);
+        dim.offs = copy;
+        dim.ints = static_cast<char*>(calloc(n, sizeof(T)));
+        dim.sams = static_cast<int*>(malloc(n * sizeof(int)));
+        std::fill(dim.sams, dim.sams + n, 1);
+    } else {
+        dim.dim = copy;
+    }
+    return db;
+}
+
+template <typename T>
+std::vector<T> take_dimension(DATA_BLOCK& db)
+{
+    DIMS& dim = db.dims[0];
+    REQUIRE(expandDim(&dim) == 0);
+    std::vector<T> values(static_cast<size_t>(dim.dim_n));
+    memcpy(values.data(), dim.dim, values.size() * sizeof(T));
+    free(dim.dim);
+    release(db);
+    return values;
+}
+
+ACTION time_offset(double offset)
+{
+    ACTION action;
+    initAction(&action);
+    action.actionType = UDA_TIME_OFFSET_TYPE;
+    action.inRange = 1;
+    action.actionId = 1;
+    action.timeoffset.method = 0;
+    action.timeoffset.offset = offset;
+    action.timeoffset.interval = 0.0;
+    return action;
+}
+
+int errors_reported()
+{
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    closeUdaError();
+    return static_cast<int>(errors.nerrors);
+}
+
+} // namespace
+
+TEST_CASE("a time offset is applied exactly to a 64-bit integer dimension", "[applyXML]")
+{
+    const std::vector<int64_t> values = {-5, 0, (INT64_C(1) << 60) + 1, 7};
+    const std::vector<uint64_t> large = {5, (UINT64_C(1) << 63) + 3, 1000};
+    for (bool model : {false, true}) {
+        CAPTURE(model);
+        closeUdaError();
+        for (double offset : {5.0, -3.0, 2.75, -2.75}) {        // a fraction is dropped, as for the other integer types
+            CAPTURE(offset);
+            const auto whole = static_cast<int64_t>(offset);
+            if (!model) {       // a model with values that large is not valid: its arithmetic is in double
+                DATA_BLOCK db = make_integer_block(UDA_TYPE_LONG64, values, false);
+                ACTION action = time_offset(offset);
+                apply(db, action);
+                CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{-5 + whole, whole, values[2] + whole, 7 + whole});
+                db = make_integer_block(UDA_TYPE_UNSIGNED_LONG64, large, false);
+                apply(db, action);
+                const auto shift = static_cast<uint64_t>(whole);
+                CHECK(take_dimension<uint64_t>(db) == std::vector<uint64_t>{large[0] + shift, large[1] + shift, large[2] + shift});
+            } else {
+                DATA_BLOCK db = make_integer_block<int64_t>(UDA_TYPE_LONG64, {-5, 0, 100, 7}, true);
+                ACTION action = time_offset(offset);
+                apply(db, action);
+                CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{-5 + whole, whole, 100 + whole, 7 + whole});
+            }
+            CHECK(errors_reported() == 0);
+        }
+    }
+}
+
+TEST_CASE("a time offset that a 64-bit integer dimension cannot hold is an error", "[applyXML]")
+{
+    closeUdaError();
+    ACTION too_large = time_offset(1e30);
+    ACTION up = time_offset(10.0);
+    ACTION down = time_offset(-10.0);
+
+    DATA_BLOCK db = make_integer_block<int64_t>(UDA_TYPE_LONG64, {1, 2}, false);
+    CHECK(apply(db, too_large) != 0);
+    CHECK(errors_reported() == 1);
+    take_dimension<int64_t>(db);
+
+    db = make_integer_block<int64_t>(UDA_TYPE_LONG64, {1, INT64_MAX - 5}, false);
+    CHECK(apply(db, up) != 0);
+    CHECK(errors_reported() == 1);
+    take_dimension<int64_t>(db);
+
+    db = make_integer_block<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, {100, 5}, false);
+    CHECK(apply(db, down) != 0);
+    CHECK(errors_reported() == 1);
+    take_dimension<uint64_t>(db);
+}
+
+TEST_CASE("a dimension calibration is applied to a 64-bit integer model", "[applyXML]")
+{
+    closeUdaError();
+    DIMENSION dimension = {};
+    dimension.dimType = UDA_DIM_CALIBRATION_TYPE;
+    dimension.dimid = 0;
+    dimension.dimcalibration.factor = 3.0;
+    dimension.dimcalibration.offset = 10.0;
+    ACTION action;
+    initAction(&action);
+    action.actionType = UDA_CALIBRATION_TYPE;
+    action.inRange = 1;
+    action.actionId = 1;
+    action.calibration.factor = 1.0;
+    action.calibration.offset = 0.0;
+    snprintf(action.calibration.target, sizeof(action.calibration.target), "data");
+    action.calibration.ndimensions = 1;
+    action.calibration.dimensions = &dimension;
+    for (bool model : {false, true}) {
+        CAPTURE(model);
+        DATA_BLOCK db = make_integer_block<int64_t>(UDA_TYPE_LONG64, {-5, 0, 100}, model);
+        apply(db, action);
+        CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{-5, 10, 310});
+        db = make_integer_block<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, {5, 0, 100}, model);
+        apply(db, action);
+        CHECK(take_dimension<uint64_t>(db) == std::vector<uint64_t>{25, 10, 310});
+    }
+    CHECK(errors_reported() == 0);
 }
