@@ -2801,10 +2801,11 @@ float* castNodeStructureComponentDatatoFloat(LOGMALLOCLIST* logmalloclist, NTREE
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
-    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname)) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
+    if (type == nullptr) return nullptr;    // a pointer with no data
 
     if (!strcmp(type, "float")) {
         return ((float*)getNodeStructureComponentData(logmalloclist, node, lastname));
@@ -2844,10 +2845,11 @@ double* castNodeStructureComponentDatatoDouble(LOGMALLOCLIST* logmalloclist, NTR
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
-    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname)) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
+    if (type == nullptr) return nullptr;    // a pointer with no data
 
     if (!strcmp(type, "double")) {
         return (double*)getNodeStructureComponentData(logmalloclist, node, lastname);
@@ -3327,10 +3329,11 @@ short* castNodeStructureComponentDatatoShort(LOGMALLOCLIST* logmalloclist, NTREE
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
-    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname)) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
+    if (type == nullptr) return nullptr;    // a pointer with no data
 
     if (!strcmp(type, "short")) {
         return (short*)getNodeStructureComponentData(logmalloclist, node, lastname);
