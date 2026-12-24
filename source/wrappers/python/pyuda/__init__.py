@@ -22,6 +22,7 @@ ProtocolException = cpyuda.ProtocolException
 ServerException = cpyuda.ServerException
 InvalidUseException = cpyuda.InvalidUseException
 CancelledException = cpyuda.CancelledException
+FieldNotReceivedError = cpyuda.FieldNotReceivedError
 Properties = cpyuda.Properties
 
 

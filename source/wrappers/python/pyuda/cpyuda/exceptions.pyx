@@ -45,5 +45,13 @@ class CancelledException(ClientException):
     pass
 
 
+class FieldNotReceivedError(UDAException, AttributeError):
+    """
+    Raised on reading a field of a structure whose type UDA does not transfer: the field exists on the server and has no
+    value here. It is an AttributeError so that hasattr() is False for such a field, and getattr() takes a default.
+    """
+    pass
+
+
 class InvalidUseException(UDAException):
     pass

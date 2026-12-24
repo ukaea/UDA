@@ -198,7 +198,8 @@ static T loadUnaligned(const void* src)
 template <typename T>
 static uda::Scalar getScalar(LOGMALLOCLIST* logmalloclist, NTREE* node, const char* name)
 {
-    return uda::Scalar(loadUnaligned<T>(getNodeStructureComponentData(logmalloclist, node, (char*)name)));
+    const void* data = getNodeStructureComponentData(logmalloclist, node, (char*)name);
+    return data != nullptr ? uda::Scalar(loadUnaligned<T>(data)) : uda::Scalar::Null;
 }
 
 template <>
@@ -292,12 +293,18 @@ uda::Scalar uda::TreeNode::atomicScalar(const std::string& target)
 template <typename T>
 static uda::Vector getVector(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int count)
 {
+    if (count <= 0) {
+        T none{};    // Vector copies from the address it is given, which must not be null even for no elements
+        return uda::Vector(&none, 0);
+    }
+    const void* data = getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str());
+    if (data == nullptr) {
+        return uda::Vector::Null;    // the type of the field is not transferred in structures
+    }
+
     // Copy to an aligned buffer first: the Vector constructor reads the elements through a typed pointer.
     std::vector<T> aligned((size_t)count);
-    if (count > 0) {
-        memcpy(aligned.data(), getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()),
-               (size_t)count * sizeof(T));
-    }
+    memcpy(aligned.data(), data, (size_t)count * sizeof(T));
 
     return uda::Vector(aligned.data(), (size_t)count);
 }
@@ -393,6 +400,9 @@ template <typename T>
 static uda::Array getArray(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int* shape, int rank)
 {
     auto data = reinterpret_cast<T*>(getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()));
+    if (data == nullptr) {
+        return uda::Array::Null;
+    }
 
     std::vector<uda::Dim> dims;
     for (int i = 0; i < rank; ++i) {

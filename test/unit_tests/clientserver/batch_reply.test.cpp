@@ -17,7 +17,10 @@
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
 #include <logging/logging.h>
+#include <structures/struct.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -448,4 +451,139 @@ TEST_CASE("batch reply: an invalid error model is refused with an error that say
     CHECK(std::string(errors.idamerror[0].msg).find("invalid error model") != std::string::npos);
     CHECK(std::string(errors.idamerror[0].msg).find("upgrade the server or correct its plugin") != std::string::npos);
     for (int h : d.handles) CHECK(h == -1);
+}
+
+namespace {
+
+struct WithLong
+{
+    int before;
+    long long value;
+    int after;
+};
+
+COMPOUNDFIELD plain_field(const char* name, const char* type, int atomictype, int size, size_t offset)
+{
+    COMPOUNDFIELD f;
+    initCompoundField(&f);
+    std::strcpy(f.name, name);
+    std::strcpy(f.type, type);
+    f.atomictype = atomictype;
+    f.count = 1;
+    f.size = size;
+    f.offset = static_cast<int>(offset);
+    f.alignment = getalignmentof(type);
+    return f;
+}
+
+// A reply with a structure for each request, as a server on Linux sends it. The field of those in `is_unsigned` is
+// unsigned long long: sent as long long, which has the same bytes, and changed in the definition that was sent
+void encode_structures(Pipe& pipe, const std::vector<bool>& is_unsigned)
+{
+    const int n = static_cast<int>(is_unsigned.size());
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    USERDEFINEDTYPELIST* types = nullptr;
+    getInitialUserDefinedTypeList(&types);
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    std::strcpy(type.name, "WITHLONG");
+    type.size = sizeof(WithLong);
+    addCompoundField(&type, plain_field("before", "int", UDA_TYPE_INT, sizeof(int), offsetof(WithLong, before)));
+    addCompoundField(&type, plain_field("value", "long long", UDA_TYPE_LONG64, 8, offsetof(WithLong, value)));
+    addCompoundField(&type, plain_field("after", "int", UDA_TYPE_INT, sizeof(int), offsetof(WithLong, after)));
+    addUserDefinedType(types, type);
+
+    std::vector<DATA_BLOCK> blocks(n);
+    for (int i = 0; i < n; ++i) {
+        auto* data = static_cast<WithLong*>(malloc(sizeof(WithLong)));    // freed with the log
+        *data = {10 + i, 20 + i, 30 + i};
+        addMalloc(&mallocs, data, 1, sizeof(WithLong), "WITHLONG");
+        initDataBlock(&blocks[i]);
+        blocks[i].data_type = UDA_TYPE_COMPOUND;
+        blocks[i].data_n = 1;
+        blocks[i].data = reinterpret_cast<char*>(data);
+        blocks[i].opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+        blocks[i].opaque_count = 1;
+        blocks[i].opaque_block = findUserDefinedType(types, "WITHLONG", 0);
+    }
+    DATA_BLOCK_LIST list = {n, blocks.data()};
+    LOGSTRUCTLIST structs{};
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, &mallocs, types, &list, V11, &structs, 0, 0) == 0);
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    for (int i = 0; i < n; ++i) {
+        const size_t begin = pipe.bytes.size();
+        REQUIRE(protocol2(&x, UDA_PROTOCOL_STRUCTURES, XDR_SEND, nullptr, &mallocs, types, &blocks[i], V11, &structs, 0, 0) == 0);
+        if (is_unsigned[i]) {
+            const char as_sent[] = "\0\0\0\013\0\0\0\0\0\0\0\0\0\0\0\001\0\0\0\011long long";    // atomic type, pointer, rank, count, name
+            const char name[] = "WITHLONG";    // other definitions have such fields too
+            const auto own = std::search(pipe.bytes.begin() + begin, pipe.bytes.end(), name, name + sizeof(name) - 1);
+            const auto at = std::search(own, pipe.bytes.end(), as_sent, as_sent + sizeof(as_sent) - 1);
+            REQUIRE(at != pipe.bytes.end());
+            at[3] = UDA_TYPE_UNSIGNED_LONG64;
+        }
+    }
+    xdr_destroy(&x);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedTypeList(types);
+    free(types);
+}
+
+int int_field(int handle, const char* name)
+{
+    REQUIRE(setIdamDataTree(handle) == 1);
+    auto* data = static_cast<int*>(getNodeStructureComponentData(getIdamLogMallocList(handle), getIdamDataTree(handle), name));
+    REQUIRE(data != nullptr);
+    return *data;
+}
+
+} // namespace
+
+// On macOS a structure with an unsigned long long field is refused (structures/untransferredFields.h)
+TEST_CASE("batch reply: a structure that is refused is a failure of its own request", "[batch_reply]")
+{
+    closeUdaError();    // of the tests before this one
+    for (int refused = 0; refused < 3; ++refused) {
+        CAPTURE(refused);
+        std::vector<bool> is_unsigned(3, false);
+        is_unsigned[refused] = true;
+
+        Pipe pipe;
+        encode_structures(pipe, is_unsigned);
+        Decoded d = decode_reply(pipe, 3, true, false);
+        REQUIRE(d.rc == 0);
+        CHECK(udaNumErrors() == 0);
+        for (int i = 0; i < 3; ++i) {
+            CAPTURE(i);
+            REQUIRE(d.handles[i] >= 0);
+#ifdef __APPLE__
+            if (i == refused) {
+                CHECK(getIdamErrorCode(d.handles[i]) == UDA_STRUCTURE_ERR_REFUSED);
+                CHECK(std::string(getIdamErrorMsg(d.handles[i])).find("Structure WITHLONG is refused: its field value") == 0);
+                CHECK(getIdamData(d.handles[i]) == nullptr);
+                CHECK(getIdamDataNum(d.handles[i]) == 0);
+                continue;
+            }
+#endif
+            CHECK(getIdamErrorCode(d.handles[i]) == 0);
+            CHECK(int_field(d.handles[i], "before") == 10 + i);
+            CHECK(int_field(d.handles[i], "after") == 30 + i);
+        }
+        release(d);    // int_field() selected one of these handles, and the next reply is read without selecting another
+
+        // A call that does not collect fails as a whole
+        Pipe other;
+        encode_structures(other, is_unsigned);
+        Decoded whole = decode_reply(other, 3, false, false);
+#ifdef __APPLE__
+        CHECK(whole.rc == UDA_STRUCTURE_ERR_REFUSED);
+        for (const int handle : whole.handles) CHECK(handle == -1);
+#else
+        CHECK(whole.rc == 0);
+#endif
+        release(whole);
+        closeUdaError();
+    }
 }

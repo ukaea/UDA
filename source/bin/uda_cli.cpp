@@ -126,6 +126,10 @@ void print_tree(const uda::TreeNode& node, const std::string& indent)
         boost::tie(name, pointer, rank, shape, type) = el;
 
         auto data = node.structureComponentData(name);
+        if (data == nullptr) {
+            std::cout << indent << "  " << name << " (" << type << "): no data\n";    // a null pointer, or a type that is not transferred
+            continue;
+        }
 
         if (type.substr(0, 6) == "STRING") {
             if (type == "STRING") {

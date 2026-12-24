@@ -146,3 +146,9 @@ add_executable( test_native_long native_long.test.cpp )
 target_include_directories( test_native_long PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_native_long PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestNativeLong COMMAND test_native_long )
+
+# Every field of a structure is received with its value, or known not to have been sent, and those after it are right
+add_executable( test_structured_fields structured_fields.test.cpp )
+target_include_directories( test_structured_fields PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_structured_fields PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestStructuredFields COMMAND test_structured_fields )

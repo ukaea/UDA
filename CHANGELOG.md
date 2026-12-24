@@ -142,6 +142,8 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   plugin that returns such a block of bytes with a rank of 0 must now give a rank of 1 and the number of bytes as the shape.
 
 **Checks of what is received, structured data and puts.**
+- A server on macOS refuses to send a structure with an `unsigned long long` field, and any server logs a warning for a
+  structure field that UDA does not transfer. See "Structured data" under "Client users".
 - The client and server check the counts, sizes and structure layout in what they receive before using them. A message
   that is not consistent is refused with an error, and so is a reply with fewer data blocks than requests.
   This includes a structure definition whose fields overlap, an array whose shape has more elements than its count, and a
@@ -224,6 +226,28 @@ macOS any value could arrive wrong.
   if such values are possible.
 
 **Structured data: errors that were hidden, and members read wrongly.**
+- Reading a structure field of a type that UDA does not transfer in structures is an error. The types are `long`,
+  `unsigned long`, `COMPLEX`, `DCOMPLEX` and, for a field held by value, any type the plugin did not declare. The field
+  never had the server's value: it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and the functions that convert a field
+  return null and record an error, and pyuda raises `FieldNotReceivedError` (also an `AttributeError`) when the field is
+  read. Receiving the structure and reading its other fields work as before. The server logs one warning for each such
+  field it sends. C code that casts the structure must not use the field. In a plugin, use `long long`.
+- **On macOS, a structure with an `unsigned long long` field is refused with an error** (code 720) that names the
+  structure and the field. The server refuses to send it to any client, and the client refuses it from any server. A
+  macOS server has always left the field out without saying so, and a macOS client has never read it, so a macOS client
+  of a Linux server could get wrong values in the fields after it. This applies to a field that is a scalar, an array or a
+  pointer, to a `void` pointer to such data, and to a structure held within another. On Linux nothing changes.
+  - Upgrade macOS clients. A macOS client of an earlier version is not protected by upgrading a Linux server: it still
+    gets wrong values from such a structure, with no error.
+  - What is lost: between two macOS peers the other fields of such a structure could be read before, and now cannot.
+    This includes every netCDF enumeration, whatever its integer type, because UDA sends its values as
+    `unsigned long long`. It also includes a netCDF group that holds an enumeration, or a variable, an attribute or a
+    compound member of type `uint64`.
+  - What still works: a `uint64` netCDF variable or attribute read by its own name, and the other variables of the same
+    file read one by one. In a batch that collects errors, only the request for such a structure fails.
+  - Use `long long` in the plugin, or read the data with a client on Linux from a server on Linux.
+- Releasing a structured result that was the last one selected with `setIdamDataTree()`, as the C++ and Python wrappers do
+  for each result, no longer affects later reads of other results.
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.
@@ -318,6 +342,12 @@ macOS any value could arrive wrong.
     form `...[-1]`. Use `[-1:]` for the last element.
   - `abs` does not swap the upper and lower errors of the negative values.
   - `minimum` and `maximum` do not handle NaN: it is skipped, unless it is the first value compared, and then the result is NaN.
+- A structure field that is a pointer to a type the plugin did not declare is null at the client, with no error there.
+  The server logs a warning. Declare the type in the plugin.
+- `newoffset()` and `defineField()` place `long`, `unsigned long` and `unsigned long long` fields on multiples of 4 bytes,
+  where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
+  and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
+  8-byte fields first in the structure. `long long` is not affected.
 
 ## 2.10.0 (2026-12-23)
 

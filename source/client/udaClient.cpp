@@ -4,6 +4,7 @@
 #endif
 
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/errorLogInternal.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/nativeLong.h>
 #include <clientserver/userid.h>
@@ -335,6 +337,17 @@ void copyClientBlock(CLIENT_BLOCK* str, const CLIENT_FLAGS* client_flags)
 */
 
 #ifndef FATCLIENT
+// Whether the first error recorded since the stack held `mark` of them is that a structure was refused on macOS
+// (structures/untransferredFields.h)
+static bool isStructureRefused(int mark)
+{
+    auto errors = std::make_unique<UDA_ERROR_STACK>();
+    errors->nerrors = 0;
+    concatUdaError(errors.get());
+    return mark >= 0 && static_cast<unsigned int>(mark) < errors->nerrors &&
+           errors->idamerror[mark].code == UDA_STRUCTURE_ERR_REFUSED;
+}
+
 /*
  * Fetch Hierarchical Data Structures
  *
@@ -361,8 +374,12 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
         UDA_LOG(UDA_LOG_DEBUG, "Receiving Hierarchical Data Structure from Server\n");
 
         int err = 0;
+        const int errors_before = udaNumErrors();
         if ((err = protocol2(client_input, protocol_id, XDR_RECEIVE, nullptr, g_log_malloc_list, g_user_defined_type_list,
                              data_block, proto_version, log_struct_list, private_flags, malloc_source)) != 0) {
+            if (isStructureRefused(errors_before)) {
+                err = UDA_STRUCTURE_ERR_REFUSED;    // rather than the code of any failure to receive
+            }
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Client Side Protocol Error (Opaque Structure Type)");
             return err;
         }
@@ -579,7 +596,20 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
         data_block->client_block.get_meta = data_block->data_source != nullptr;
         const bool refused = refusedOnReceipt(*data_block);
         if (data_block->errcode == 0 || refused) { // A request that failed at the server has no hierarchical data
+            const int errors_before = udaNumErrors();
             err = fetchHierarchicalData(input, data_block, log_struct_list, private_flags, malloc_source, version);
+            if (err == UDA_STRUCTURE_ERR_REFUSED && collect) {
+                // The fault is in the data of this request and the stream is in step: each of the others is received
+                // from the start of a record. Its block becomes that of a failed request
+                char message[STRING_LENGTH];
+                udaDiscardErrorsSince(errors_before, message, sizeof(message));
+                udaFree(handle);
+                data_block->handle = handle;
+                copyClientBlock(&data_block->client_block, client_flags);
+                data_block->errcode = UDA_STRUCTURE_ERR_REFUSED;
+                snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s", message);
+                err = 0;
+            }
         }
         if (refused) {
             // Now that all of it has been read, keep the error only
@@ -1830,6 +1860,7 @@ void udaFree(int handle)
                     free(general_block->userdefinedtype);
                 }
 
+                releaseLastMallocIndexValue(&general_block->lastMallocIndex);
                 free(general_block);
 #endif
             }

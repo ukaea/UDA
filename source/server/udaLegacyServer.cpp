@@ -404,6 +404,9 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                                  &signal_desc, &actions_desc, &actions_sig, pluginlist, logmalloclist,
                                  userdefinedtypelist, socket_list, protocolVersion,
                                  nullptr); // a protocol <= 6 client cannot carry a token, so no claims
+                if (err == 0) {
+                    err = checkStructuresBeforeSending(&data_block, logmalloclist, userdefinedtypelist);
+                }
             }
 
             UDA_LOG(UDA_LOG_DEBUG,

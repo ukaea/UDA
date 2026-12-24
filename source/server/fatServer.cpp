@@ -342,6 +342,9 @@ int handleRequestFat(REQUEST_BLOCK* request_block, REQUEST_BLOCK* request_block0
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
                          &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
                          nullptr);   // no verified claims
+        if (err == 0) {
+            err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list);
+        }
         first_err = first_err != 0 ? first_err : err;
         type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
         ++data_blocks->count;

@@ -15,6 +15,7 @@
 #endif
 
 #include "struct.h"
+#include "untransferredFields.h"
 
 // NOTE: this file mirrors the traversal and the type rules of xdrUserDefinedData.cpp (which fields are followed,
 // how strings and string arrays are sized, the 'unknown' type handling, MAXRECURSIVEDEPTH). A change to the type
@@ -33,7 +34,17 @@ struct SizeContext {
     std::unordered_set<const void*> visited_unlogged; // pointers not found in the log
     int depth = 0;
     size_t total = 0;
+    const USERDEFINEDTYPE* refused_type = nullptr;  // the first structure met that is refused on this platform
+    const COMPOUNDFIELD* refused = nullptr;         // and the field it is refused for
 };
+
+void note_refused(SizeContext& ctx, const USERDEFINEDTYPE& udt, const COMPOUNDFIELD* field)
+{
+    if (ctx.refused == nullptr && field != nullptr) {
+        ctx.refused_type = &udt;
+        ctx.refused = field;
+    }
+}
 
 void build_index(SizeContext& ctx)
 {
@@ -121,8 +132,10 @@ void add_allocation(SizeContext& ctx, void* field)
 
 void size_structure(SizeContext& ctx, USERDEFINEDTYPE* udt, char* base);
 
-// Count a heap array of structures (or voided atomic data) pointed to by the pointer stored at `field`.
-void size_pointer_to_type(SizeContext& ctx, void* field, const char* field_type)
+// Count a heap array of structures (or voided atomic data) pointed to by the pointer stored at `field`. `holder` is the
+// structure that has the pointer and `held` its field, or null for the root.
+void size_pointer_to_type(SizeContext& ctx, void* field, const char* field_type, const USERDEFINEDTYPE* holder,
+                          const COMPOUNDFIELD* held)
 {
     int count;
     int size;
@@ -139,6 +152,11 @@ void size_pointer_to_type(SizeContext& ctx, void* field, const char* field_type)
     }
 
     USERDEFINEDTYPE* utype = findUserDefinedType(ctx.userdefinedtypelist, type, 0);
+    if (utype != nullptr) {
+        note_refused(ctx, *utype, refused_field(*utype));
+    } else if (REFUSES_UNSIGNED_LONG64 && holder != nullptr && STR_EQUALS(field_type, "void") && named_unsigned_long64(type)) {
+        note_refused(ctx, *holder, held);
+    }
     if (utype == nullptr || utype->size <= 0) {
         return;     // voided atomic data: no further pointers to follow
     }
@@ -213,6 +231,7 @@ void size_structure(SizeContext& ctx, USERDEFINEDTYPE* udt, char* base)
         return;
     }
     ++ctx.depth;
+    note_refused(ctx, *udt, refused_field(*udt));
 
     for (int j = 0; j < udt->fieldcount; ++j) {
         const COMPOUNDFIELD& field = udt->compoundfield[j];
@@ -253,7 +272,7 @@ void size_structure(SizeContext& ctx, USERDEFINEDTYPE* udt, char* base)
             default:
                 // User defined types, void pointers and other atomic types
                 if (field.pointer) {
-                    size_pointer_to_type(ctx, p, field.type);
+                    size_pointer_to_type(ctx, p, field.type, udt, &field);
                 } else {
                     // Inline sub-structures: bytes already counted, but follow their pointers
                     USERDEFINEDTYPE* utype = findUserDefinedType(ctx.userdefinedtypelist, field.type, 0);
@@ -272,21 +291,20 @@ void size_structure(SizeContext& ctx, USERDEFINEDTYPE* udt, char* base)
 
 } // namespace
 
-size_t udaSizeOfUserDefinedData(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
-                                USERDEFINEDTYPE* userdefinedtype, void* data, int data_n)
+static SizeContext traverse(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
+                            USERDEFINEDTYPE* userdefinedtype, void* data, int data_n)
 {
-    if (logmalloclist == nullptr || userdefinedtypelist == nullptr || userdefinedtype == nullptr || data == nullptr) {
-        return 0;
-    }
-
     SizeContext ctx{logmalloclist, userdefinedtypelist};
+    if (logmalloclist == nullptr || userdefinedtypelist == nullptr || userdefinedtype == nullptr || data == nullptr) {
+        return ctx;
+    }
     build_index(ctx);
 
     // The root is sent as the data pointer field of an SARRAY carrier, so it is sized like any other pointer field
     int root = find_allocation(ctx, data);
 
     if (root >= 0 && logmalloclist->logmalloc[root].count > 0 && logmalloclist->logmalloc[root].size > 0) {
-        size_pointer_to_type(ctx, (void*)&data, userdefinedtype->name);
+        size_pointer_to_type(ctx, (void*)&data, userdefinedtype->name, nullptr, nullptr);
     } else if (data_n > 0) {
         // Not in the malloc log: fall back to the data block's own description of the root array
         mark_visited(ctx, data, root);
@@ -296,5 +314,24 @@ size_t udaSizeOfUserDefinedData(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIS
         }
     }
 
-    return ctx.total;
+    return ctx;
 }
+
+size_t udaSizeOfUserDefinedData(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
+                                USERDEFINEDTYPE* userdefinedtype, void* data, int data_n)
+{
+    return traverse(logmalloclist, userdefinedtypelist, userdefinedtype, data, data_n).total;
+}
+
+#ifndef UDA_COMMON_BUILD    // for the server only
+bool udaFindRefusedField(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
+                         USERDEFINEDTYPE* userdefinedtype, void* data, int data_n, const USERDEFINEDTYPE** type,
+                         const COMPOUNDFIELD** field)
+{
+    if (!REFUSES_UNSIGNED_LONG64) return false;
+    const SizeContext ctx = traverse(logmalloclist, userdefinedtypelist, userdefinedtype, data, data_n);
+    *type = ctx.refused_type;
+    *field = ctx.refused;
+    return ctx.refused != nullptr;
+}
+#endif

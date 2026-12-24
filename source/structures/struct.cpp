@@ -42,6 +42,8 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <memory>
+#include <string>
 #include <stddef.h>
 #include <string_view>
 #include <unordered_map>
@@ -66,6 +68,7 @@
 #include "xdrUserDefinedData.h"
 #include "xdrReceiveChecks.h"
 #include "accessors.h"
+#include "untransferredFields.h"
 #include "detail/copyImage.h"
 
 #if defined(SERVERBUILD)
@@ -1409,7 +1412,9 @@ void printAtomicType(LOGMALLOCLIST* logmalloclist, NTREE* tree, const char* targ
     int fieldcount = tree->userdefinedtype->fieldcount;
     for (int i = 0; i < fieldcount; i++) {
         if (!strcmp(userdefinedtype->compoundfield[i].name, target)) {
-            if (userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
+            if (untransferred_atomic_type(userdefinedtype->compoundfield[i]) != nullptr) {
+                UDA_LOG(UDA_LOG_DEBUG, "%40s: not received\n", target);
+            } else if (userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
                 p = (char*)tree->data;
                 if (userdefinedtype->compoundfield[i].pointer ||
                     !strcmp(userdefinedtype->compoundfield[i].type, "STRING *")) {  // Strings are an exception!
@@ -2555,11 +2560,70 @@ const char* getNodeStructureComponentDataDataType(LOGMALLOCLIST* logmalloclist, 
     return type;
 }
 
+// The field of this node named by target if it has no data because its type is not transferred. A field of an undeclared
+// type held by value has no child node. (One held as a pointer looks the same as a null pointer to a structure.)
+static const COMPOUNDFIELD* untransferred_field(const NTREE* node, const char* target)
+{
+    const USERDEFINEDTYPE* type = node->userdefinedtype;
+    for (int i = 0; i < type->fieldcount; i++) {
+        const COMPOUNDFIELD& field = type->compoundfield[i];
+        if (strcmp(field.name, target) != 0) continue;
+        if (untransferred_atomic_type(field) != nullptr) return &field;
+        if (transferred_atomic_type(field) || field.pointer || !strcmp(field.type, "void")) return nullptr;
+        for (int j = 0; j < node->branches; j++) {
+            if (!strcmp(node->children[j]->name, target)) return nullptr;
+        }
+        return &field;
+    }
+    return nullptr;
+}
+
+// The untransferred field named by target, where findNTreeStructureComponent2 found node and lastname for it in ntree. It
+// finds no node for a field of an undeclared type, so that is looked for here
+static const COMPOUNDFIELD* find_untransferred_field(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const char* target,
+                                                     const NTREE* node, const char* lastname)
+{
+    if (node != nullptr) {
+        return strcmp(node->name, lastname) != 0 ? untransferred_field(node, lastname) : nullptr;
+    }
+
+    const char* separator = strpbrk(target, "./") != nullptr ? target + std::string(target).find_last_of("./") : nullptr;
+    if (separator != nullptr) {
+        node = findNTreeStructureComponent2(logmalloclist, ntree, std::string(target, separator).c_str(), &lastname);
+        return node != nullptr ? untransferred_field(node, separator + 1) : nullptr;
+    }
+
+    std::vector<const NTREE*> nodes = {ntree};    // in the order of the search above
+    while (!nodes.empty()) {
+        const NTREE* next = nodes.back();
+        nodes.pop_back();
+        if (const COMPOUNDFIELD* field = untransferred_field(next, target)) return field;
+        for (int i = next->branches; i > 0; i--) nodes.push_back(next->children[i - 1]);
+    }
+    return nullptr;
+}
+
+// Whether the field has no data because its type is not transferred: that is an error, recorded once however often it is read
+static bool refuse_untransferred(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const char* target, const NTREE* node,
+                                 const char* lastname)
+{
+    const COMPOUNDFIELD* field = find_untransferred_field(logmalloclist, ntree, target, node, lastname);
+    if (field == nullptr) return false;
+
+    auto error = std::make_unique<UDA_ERROR_STACK>();
+    error->nerrors = 1;
+    error->idamerror[0] = udaMakeError(UDA_CODE_ERROR_TYPE, "getNodeStructureComponentData", 999,
+                                       untransferred_reason(*field).c_str());
+    udaMoveErrorsFromStack(error.get());
+    return true;
+}
+
 /** Return a pointer to a User Defined Structure Component's data.
 *
 * @param ntree A pointer to a tree node. If nullptr the root node is assumed.
 * @param target The name of a User Defined Structure Component.
-* @return the User Defined Structure Component's data.
+* @return the User Defined Structure Component's data. This is null, with an error recorded, when the type of the component
+* is one that is not transferred in structures (long, unsigned long, COMPLEX, DCOMPLEX or a type that was not declared).
 */
 void* getNodeStructureComponentData(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const char* target)
 {
@@ -2569,10 +2633,11 @@ void* getNodeStructureComponentData(LOGMALLOCLIST* logmalloclist, NTREE* ntree, 
     char* p;
     void* data = nullptr;
     if (ntree == nullptr) ntree = udaGetFullNTree();
-    ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
-    if (ntree == nullptr) {
+    NTREE* node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) {
         return nullptr;
     }
+    ntree = node;
 
     userdefinedtype = ntree->userdefinedtype;
     const int i = located_member(ntree, lastname);
@@ -2775,6 +2840,7 @@ float* castNodeStructureComponentDatatoFloat(LOGMALLOCLIST* logmalloclist, NTREE
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
@@ -2818,6 +2884,7 @@ double* castNodeStructureComponentDatatoDouble(LOGMALLOCLIST* logmalloclist, NTR
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
@@ -3267,6 +3334,7 @@ void getNodeStructureComponentDataShape_f(LOGMALLOCLIST* logmalloclist, NTREE* n
 void getNodeStructureComponentShortData_f(LOGMALLOCLIST* logmalloclist, NTREE* node, const char* target, short* data_f)
 {
     auto data = (short*)getNodeStructureComponentData(logmalloclist, node, target);
+    if (data == nullptr) return;
     int count = getNodeStructureComponentDataCount(logmalloclist, node, target);
     for (int i = 0; i < count; i++)data_f[i] = data[i];
 }
@@ -3274,6 +3342,7 @@ void getNodeStructureComponentShortData_f(LOGMALLOCLIST* logmalloclist, NTREE* n
 void getNodeStructureComponentFloatData_f(LOGMALLOCLIST* logmalloclist, NTREE* node, const char* target, float* data_f)
 {
     float* data = (float*)getNodeStructureComponentData(logmalloclist, node, target);
+    if (data == nullptr) return;
     int count = getNodeStructureComponentDataCount(logmalloclist, node, target);
     for (int i = 0; i < count; i++)data_f[i] = data[i];
 }
@@ -3299,6 +3368,7 @@ short* castNodeStructureComponentDatatoShort(LOGMALLOCLIST* logmalloclist, NTREE
 
     node = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname);
     if (ntree == nullptr) return nullptr;
+    if (refuse_untransferred(logmalloclist, ntree, target, node, lastname) || node == nullptr) return nullptr;
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);

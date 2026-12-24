@@ -10,13 +10,26 @@
 #include <clientserver/udaErrors.h>
 #include <climits>
 #include <structures/xdrReceiveChecks.h>
+#include <set>
+#include <string>
 
 #include "struct.h"
+#include "untransferredFields.h"
 
 // NOTE: sizeUserDefinedData.cpp (udaSizeOfUserDefinedData) mirrors this traversal and its type rules to size the
 // payload for access logging. A change to which fields are encoded, or how, must also be made there.
 
 static int recursiveDepth = 0;    // Keep count of recursive calls
+
+// The receiver has no data for this field: say so where the plugin's author can see it, once for each definition
+static void warn_not_sent(const XDR* xdrs, const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field, const std::string& reason)
+{
+    if (xdrs->x_op != XDR_ENCODE) return;
+    static thread_local std::set<std::string> warned;
+    if (warned.insert(std::string(type.name) + "." + field.name).second) {
+        UDA_LOG(UDA_LOG_WARN, "Structure %s is sent without one of its fields. %s\n", type.name, reason.c_str());
+    }
+}
 
 int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* log_struct_list,
                        USERDEFINEDTYPELIST* userdefinedtypelist, USERDEFINEDTYPE* userdefinedtype,
@@ -56,6 +69,13 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
     }
 
     if (!passdata) return rc;
+
+    // Refused before any of its fields. A server has looked already, before it began to reply (udaFindRefusedField)
+    if (const COMPOUNDFIELD* refused = refused_field(*userdefinedtype)) {
+        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", UDA_STRUCTURE_ERR_REFUSED,
+                     refused_reason(*userdefinedtype, *refused).c_str());
+        return 0;
+    }
 
     // If the recursive depth is too large then perhaps an infinite loop is in play!
 
@@ -1382,6 +1402,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                 if ((utype = findUserDefinedType(userdefinedtypelist, type, 0)) == nullptr &&
                     strcmp(userdefinedtype->compoundfield[j].type, "void") != 0) {
 
+                    warn_not_sent(xdrs, *userdefinedtype, userdefinedtype->compoundfield[j],
+                                  untransferred_reason(userdefinedtype->compoundfield[j]));
                     UDA_LOG(UDA_LOG_DEBUG, "**** Error #1: User Defined Type %s not known!\n",
                               userdefinedtype->compoundfield[j].type);
                     UDA_LOG(UDA_LOG_DEBUG, "structure Name: %s\n", userdefinedtype->name);
@@ -1500,6 +1522,12 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                     // Must be a voided atomic type
 
+                    if (REFUSES_UNSIGNED_LONG64 && named_unsigned_long64(type)) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", UDA_STRUCTURE_ERR_REFUSED,
+                                     refused_reason(*userdefinedtype, userdefinedtype->compoundfield[j]).c_str());
+                        rc = 0;
+                        break;
+                    }
                     if (gettypeof(type) != UDA_TYPE_UNKNOWN) {
                         char* z = (char*)*p;
                         rc = rc && xdrAtomicData(logmalloclist, xdrs, type, count, size, &z);        // Must be an Atomic Type

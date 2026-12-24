@@ -635,6 +635,9 @@ static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADAT
     if (err == 0) {
         err = checkDimsBeforeProcessing(data_block);
     }
+    if (err == 0) {
+        err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list);
+    }
 
     if (err == 0 && !cache_hit) {
         cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
@@ -1183,6 +1186,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             first_err = first_err != 0 ? first_err : err;
             reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
+        }
+
+        if ((err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list)) != 0) {
+            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
+            continue;    // the error is on the error stack, and nothing is cached
         }
 
         // Serialising a block whose dimension model is invalid fails part way through the record, and the writer does
