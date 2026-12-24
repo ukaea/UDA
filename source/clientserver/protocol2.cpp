@@ -32,6 +32,7 @@
 #include "allocData.h"
 #include "compressDimInternal.h"
 #include "printStructs.h"
+#include <structures/xdrReceiveChecks.h>
 #include "xdrlib.h"
 #include "initStructs.h"
 #include "nativeLong.h"
@@ -315,6 +316,11 @@ static int handle_dataobject(XDR* xdrs, int direction, const void* str)
             }
             if (data_object->hashLength > 0) {
                 data_object->md = (char*)malloc(data_object->hashLength * sizeof(char));
+            }
+            if ((data_object->objectSize > 0 && data_object->object == nullptr) ||
+                (data_object->hashLength > 0 && data_object->md == nullptr)) {
+                err = UDA_PROTOCOL_ERROR_22;
+                break;
             }
             if (!xdr_data_object2(xdrs, data_object)) {
                 err = UDA_PROTOCOL_ERROR_22;
@@ -688,8 +694,13 @@ static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMA
                     putData.opaque_block = general_block->userdefinedtype;
                 }
 
+                const unsigned int blocks_before = putDataBlockList->blockCount;
                 ambiguous = ambiguous || uda::hasAmbiguousLong(putData);
                 addIdamPutDataBlockList(&putData, putDataBlockList);        // Add to the growing list
+                if (putDataBlockList->blockCount == blocks_before) {
+                    err = ERROR_ALLOCATING_HEAP;
+                    break;
+                }
 
             }
             if (err == 0 && ambiguous) {
@@ -1023,24 +1034,25 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
     auto data_block_list = (DATA_BLOCK_LIST*)str;
 
     switch (direction) {
-        case XDR_RECEIVE:
-            if (!xdr_data_block_list(xdrs, data_block_list, protocolVersion)) {
-                err = UDA_PROTOCOL_ERROR_1;
-                break;
-            }
-            if (data_block_list->count < 0) {
+        case XDR_RECEIVE: {
+            if (!xdr_data_block_list(xdrs, data_block_list, protocolVersion) || data_block_list->count < 0) {
                 err = UDA_PROTOCOL_ERROR_1;
                 data_block_list->count = 0;
                 break;
             }
-            data_block_list->data = (DATA_BLOCK*)malloc(data_block_list->count * sizeof(DATA_BLOCK));
-            // Every block is initialised before the first is decoded, so that a failure part way leaves the rest in a
-            // state the caller can free
-            for (int i = 0; i < data_block_list->count; ++i) {
-                initDataBlock(&data_block_list->data[i]);
+            const int count = data_block_list->count;
+            data_block_list->count = 0;
+            data_block_list->data = (DATA_BLOCK*)received_alloc(count, sizeof(DATA_BLOCK), 0);
+            if (data_block_list->data == nullptr) {
+                err = ERROR_ALLOCATING_HEAP;
+                break;
             }
-            for (int i = 0; i < data_block_list->count; ++i) {
+            // The list counts the blocks initialised so far, so that a failure part way leaves it in a state the caller
+            // can free
+            for (int i = 0; i < count; ++i) {
                 DATA_BLOCK* data_block = &data_block_list->data[i];
+                initDataBlock(data_block);
+                ++data_block_list->count;
                 err = handle_data_block(xdrs, XDR_RECEIVE, data_block, protocolVersion);
                 if (err != 0) {
                     if (err != UDA_AMBIGUOUS_LONG && err != UDA_INVALID_ERROR_MODEL) {
@@ -1049,8 +1061,8 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
                     break;
                 }
             }
-            if (err) break;
             break;
+        }
 
         case XDR_SEND: {
             if (!xdr_data_block_list(xdrs, data_block_list, protocolVersion)) {
@@ -1085,21 +1097,30 @@ static int handle_request_block(XDR* xdrs, int direction, const void* str, int p
     auto request_block = (REQUEST_BLOCK*)str;
 
     switch (direction) {
-        case XDR_RECEIVE:
+        case XDR_RECEIVE: {
             if (!xdr_request(xdrs, request_block, protocolVersion)) {
                 err = UDA_PROTOCOL_ERROR_1;
                 break;
             }
-            request_block->requests = (REQUEST_DATA*)malloc(request_block->num_requests * sizeof(REQUEST_DATA));
-            for (int i = 0; i < request_block->num_requests; ++i) {
+            const int num_requests = request_block->num_requests;
+            request_block->num_requests = 0;
+            request_block->requests = (REQUEST_DATA*)received_alloc(num_requests, sizeof(REQUEST_DATA), 0);
+            if (request_block->requests == nullptr) {
+                err = ERROR_ALLOCATING_HEAP;
+                break;
+            }
+            // The block counts the requests initialised so far, so that a failure part way leaves it in a state the
+            // caller can free
+            for (int i = 0; i < num_requests; ++i) {
                 initRequestData(&request_block->requests[i]);
+                ++request_block->num_requests;
                 if (!xdr_request_data(xdrs, &request_block->requests[i], protocolVersion)) {
                     err = UDA_PROTOCOL_ERROR_2;
                     break;
                 }
             }
-            if (err) break;
             break;
+        }
 
         case XDR_SEND:
             if (!xdr_request(xdrs, request_block, protocolVersion)) {

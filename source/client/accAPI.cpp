@@ -976,7 +976,12 @@ unsigned int getIdamTotalDataBlockSize(int handle)
         auto ntree = (NTREE*)data_block.data;
         auto sarray = (SARRAY*)ntree->data;
         if (sarray != nullptr && general_block->userdefinedtypelist != nullptr) {
-            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, sarray->type, 0);
+            // The type the data was received and stored as, which is what the carrier names
+            int stored_count = 0, stored_size = 0;
+            const char* type = nullptr;
+            findMalloc(general_block->logmalloclist, (void*)&sarray->data, &stored_count, &stored_size, &type);
+            if (stored_count == 0 || type == nullptr) type = sarray->type;
+            USERDEFINEDTYPE* udt = findUserDefinedType(general_block->userdefinedtypelist, type, 0);
             count += udaSizeOfUserDefinedData(general_block->logmalloclist, general_block->userdefinedtypelist,
                                               udt, sarray->data, sarray->count);
         }
@@ -3406,16 +3411,23 @@ void getIdamClientSerialisedDataBlock(int handle, void** object, size_t* objectS
 // Accessor Functions to General/Arbitrary Data Structures
 //----------------------------------------------------------------
 
+// The definitions and heap log received with structured data, or null when the data is not structured or was not received
+static GENERAL_BLOCK* getStructuredDataBlock(int handle)
+{
+    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return nullptr;
+    return (GENERAL_BLOCK*)getIdamDataOpaqueBlock(handle);
+}
+
 int setIdamDataTree(int handle)
 {
-    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return 0;    // Return FALSE
+    GENERAL_BLOCK* general_block = getStructuredDataBlock(handle);
+    if (general_block == nullptr) return 0;    // Return FALSE
     if (getIdamData(handle) == nullptr) return 0;
 
     udaSetFullNTree((NTREE*)getIdamData(handle));
-    void* opaque_block = getIdamDataOpaqueBlock(handle);
-    setUserDefinedTypeList(((GENERAL_BLOCK*)opaque_block)->userdefinedtypelist);
-    setLogMallocList(((GENERAL_BLOCK*)opaque_block)->logmalloclist);
-    setLastMallocIndexValue(&(((GENERAL_BLOCK*)opaque_block)->lastMallocIndex));
+    setUserDefinedTypeList(general_block->userdefinedtypelist);
+    setLogMallocList(general_block->logmalloclist);
+    setLastMallocIndexValue(&(general_block->lastMallocIndex));
     return 1; // Return TRUE
 }
 
@@ -3423,31 +3435,27 @@ int setIdamDataTree(int handle)
 
 NTREE* getIdamDataTree(int handle)
 {
-    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return nullptr;
-    return (NTREE*)getIdamData(handle);
+    return getStructuredDataBlock(handle) != nullptr ? (NTREE*)getIdamData(handle) : nullptr;
 }
 
 // Return a user defined data structure definition
 
 USERDEFINEDTYPE* getIdamUserDefinedType(int handle)
 {
-    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return nullptr;
-    void* opaque_block = getIdamDataOpaqueBlock(handle);
-    return ((GENERAL_BLOCK*)opaque_block)->userdefinedtype;
+    GENERAL_BLOCK* general_block = getStructuredDataBlock(handle);
+    return general_block != nullptr ? general_block->userdefinedtype : nullptr;
 }
 
 USERDEFINEDTYPELIST* getIdamUserDefinedTypeList(int handle)
 {
-    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return nullptr;
-    void* opaque_block = getIdamDataOpaqueBlock(handle);
-    return ((GENERAL_BLOCK*)opaque_block)->userdefinedtypelist;
+    GENERAL_BLOCK* general_block = getStructuredDataBlock(handle);
+    return general_block != nullptr ? general_block->userdefinedtypelist : nullptr;
 }
 
 LOGMALLOCLIST* getIdamLogMallocList(int handle)
 {
-    if (getIdamDataOpaqueType(handle) != UDA_OPAQUE_TYPE_STRUCTURES) return nullptr;
-    void* opaque_block = getIdamDataOpaqueBlock(handle);
-    return ((GENERAL_BLOCK*)opaque_block)->logmalloclist;
+    GENERAL_BLOCK* general_block = getStructuredDataBlock(handle);
+    return general_block != nullptr ? general_block->logmalloclist : nullptr;
 }
 
 NTREE* findIdamNTreeStructureDefinition(NTREE* node, const char* target)

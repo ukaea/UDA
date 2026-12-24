@@ -65,26 +65,30 @@ int sendXDRFile(XDR* xdrs, const char* xdrfile)
 
         UDA_LOG(UDA_LOG_DEBUG, "Buffer size %d\n", bufsize);
 
-        while (!feof(fh)) {
-            nchar = (int)fread(bp, sizeof(char), bufsize, fh);
+        // An empty block ends the file for the receiver, so only the one below is sent: a second one, as for a file of a
+        // whole number of blocks, would be read as the start of the next message
+        while ((nchar = (int)fread(bp, sizeof(char), bufsize, fh)) > 0) {
             rc = rc && xdr_int(xdrs, &nchar);                // Number of Bytes to send
 
             UDA_LOG(UDA_LOG_DEBUG, "File block size %d\n", nchar);
 
-            if (nchar > 0) {        // Send the bytes
-                rc = rc && xdr_vector(xdrs, (char*)bp, nchar, sizeof(char), (xdrproc_t)xdr_char);
-            }
-
+            rc = rc && xdr_vector(xdrs, (char*)bp, nchar, sizeof(char), (xdrproc_t)xdr_char); // Send the bytes
             rc = rc && xdrrec_endofrecord(xdrs, 1);
 
             count = count + nchar;
+        }
+
+        if (ferror(fh)) {
+            err = 999;
+            addIdamError(UDA_CODE_ERROR_TYPE, "sendXDRFile", err, "Unable to Read the XDR File");
         }
 
         UDA_LOG(UDA_LOG_DEBUG, "Total File size %d\n", count);
 
     } while (0);
 
-    nchar = 0;                    // No more bytes to send
+    // No more bytes to send. After a read error the file is not whole: every version refuses a block larger than the buffer
+    nchar = ferror(fh) ? bufsize + 1 : 0;
     rc = rc && xdr_int(xdrs, &nchar);
     rc = rc && xdrrec_endofrecord(xdrs, 1);
 
@@ -133,8 +137,9 @@ int receiveXDRFile(XDR* xdrs, const char* xdrfile)
 
         nchar = 0;
 
+        bufsize = 0;
         rc = xdrrec_skiprecord(xdrs);
-        rc = xdr_int(xdrs, &bufsize);    // Server buffer size, e.g., 100k bytes
+        rc = rc && xdr_int(xdrs, &bufsize);    // Server buffer size, e.g., 100k bytes
 
         UDA_LOG(UDA_LOG_DEBUG, "receiveXDRFile: Buffer size %d\n", bufsize);
 
@@ -154,7 +159,7 @@ int receiveXDRFile(XDR* xdrs, const char* xdrfile)
         count = 0;
 
         do {
-            errno = 0;
+            nchar = 0;
 
             if (doLoopLimit > 0) rc = rc && xdrrec_skiprecord(xdrs);
 
@@ -162,7 +167,7 @@ int receiveXDRFile(XDR* xdrs, const char* xdrfile)
 
             UDA_LOG(UDA_LOG_DEBUG, "receiveXDRFile: [%d] File block size %d\n", doLoopLimit, nchar);
 
-            if (nchar > bufsize) {
+            if (nchar < 0 || nchar > bufsize) {
                 err = 999;
                 addIdamError(UDA_CODE_ERROR_TYPE, "receiveXDRFile", err,
                              "File block size inconsistent with buffer size");
@@ -171,11 +176,24 @@ int receiveXDRFile(XDR* xdrs, const char* xdrfile)
 
             if (nchar > 0) {
                 rc = rc && xdr_vector(xdrs, (char*)bp, nchar, sizeof(char), (xdrproc_t)xdr_char); //Bytes
-                count = count + (int)fwrite(bp, sizeof(char), nchar, fh);
+                if (rc && fwrite(bp, sizeof(char), nchar, fh) != (size_t)nchar) {
+                    err = 999;
+                    addIdamError(UDA_SYSTEM_ERROR_TYPE, "receiveXDRFile", errno, "Unable to write the XDR File");
+                    break;
+                }
+                count = count + nchar;
             }
-        } while (nchar > 0 && errno == 0 && doLoopLimit++ < MAXDOLOOPLIMIT);
 
-        if (doLoopLimit >= MAXDOLOOPLIMIT) {
+            if (!rc) {
+                err = 999;
+                addIdamError(UDA_CODE_ERROR_TYPE, "receiveXDRFile", err, "The XDR File was not received whole");
+                break;
+            }
+        } while (nchar > 0 && doLoopLimit++ < MAXDOLOOPLIMIT);
+
+        if (err != 0) break;
+
+        if (nchar > 0) {    // stopped before the empty block that ends the file
             err = 999;
             addIdamError(UDA_CODE_ERROR_TYPE, "receiveXDRFile", err,
                          "Maximum XDR file size reached: ~50MBytes");
@@ -188,19 +206,18 @@ int receiveXDRFile(XDR* xdrs, const char* xdrfile)
 
         UDA_LOG(UDA_LOG_DEBUG, "receiveXDRFile: Total File size %d\n", count);
 
-        if (errno != 0) {
-            err = 999;
-            addIdamError(UDA_SYSTEM_ERROR_TYPE, "receiveXDRFile", errno, "Problem receiving XDR File");
-            break;
-        }
-
     } while (0);
 
     //----------------------------------------------------------------------
     // Housekeeping
 
-    fclose(fh);        // Close the File
+    if (fclose(fh) != 0 && err == 0) {        // Close the File
+        err = 999;
+        addIdamError(UDA_SYSTEM_ERROR_TYPE, "receiveXDRFile", errno, "Unable to write the XDR File");
+    }
     free(bp);
+
+    if (err != 0) remove(xdrfile);    // a part of the data is of no use
 
     return err;
 }

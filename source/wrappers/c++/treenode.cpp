@@ -428,7 +428,7 @@ uda::Array uda::TreeNode::atomicArray(const std::string& target)
 
     for (int i = 0; i < acount; i++) {
         if (target == anames[i]) {
-            if (std::string("STRING") == atypes[i]) return getArray<char*>(logmalloclist, node, target, ashape[i], arank[i]);
+            if (std::string("STRING") == atypes[i]) return getArray<char>(logmalloclist, node, target, ashape[i], arank[i]);
             if (std::string("short") == atypes[i]) return getArray<short>(logmalloclist, node, target, ashape[i], arank[i]);
             if (std::string("double") == atypes[i]) return getArray<double>(logmalloclist, node, target, ashape[i], arank[i]);
             if (std::string("float") == atypes[i]) return getArray<float>(logmalloclist, node, target, ashape[i], arank[i]);

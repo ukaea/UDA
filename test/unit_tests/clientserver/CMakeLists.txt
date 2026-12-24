@@ -43,6 +43,14 @@ target_include_directories( test_cache_write_failure PRIVATE ${CMAKE_SOURCE_DIR}
 target_link_libraries( test_cache_write_failure PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestCacheWriteFailure COMMAND test_cache_write_failure )
 
+# The counts, sizes and text received from a peer are checked before they are used
+add_executable( test_receive_checks receive_checks.test.cpp )
+target_include_directories( test_receive_checks PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_receive_checks PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestReceiveChecks COMMAND test_receive_checks )
+# Fill new storage, on macOS and with glibc, so that reading what was not received shows
+set_tests_properties( TestReceiveChecks PROPERTIES ENVIRONMENT "MallocPreScribble=1;MallocScribble=1;MALLOC_PERTURB_=85" )
+
 add_executable( test_batch_reply batch_reply.test.cpp )
 target_include_directories( test_batch_reply PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_batch_reply PRIVATE client-static Catch2::Catch2WithMain )

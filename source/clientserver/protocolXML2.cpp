@@ -57,6 +57,7 @@
 #include <cerrno>
 
 #include <structures/struct.h>
+#include <structures/xdrReceiveChecks.h>
 #include <logging/logging.h>
 #include <clientserver/memstream.h>
 
@@ -76,6 +77,9 @@
 #  include "udaErrors.h"
 #endif
 
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
 #include <openssl/sha.h>
 #include <fmt/format.h>
 
@@ -93,6 +97,37 @@ int sha1File(char* name, FILE* fh, unsigned char* md);
 
 #define MAX_ELEMENT_SHA1        20
 
+// Create a temporary file, which is then opened by its name. Returns less than 0 on failure
+[[maybe_unused]] static int create_temporary_file(char* path)
+{
+    const int fd = mkstemp(path);
+#ifndef _WIN32    // where it is not always a descriptor
+    if (fd >= 0) close(fd);
+#endif
+    return fd;
+}
+
+// Receive a serialised data object: its size, its bytes and its hash. On failure nothing is left allocated
+static bool receive_xdr_object(XDR* xdrs, unsigned char** object, size_t* object_size, unsigned char* md)
+{
+    int count = 0;
+    if (!xdrrec_skiprecord(xdrs) || !xdr_int(xdrs, &count)) {
+        return false;
+    }
+    char* bytes = received_alloc(count, sizeof(char), 0);    // refuses a negative count
+    if (bytes == nullptr) {
+        return false;
+    }
+    if (!xdr_opaque(xdrs, bytes, (unsigned int)count) ||
+        !xdr_vector(xdrs, (char*)md, MAX_ELEMENT_SHA1, sizeof(char), (xdrproc_t)xdr_char)) {
+        free(bytes);
+        return false;
+    }
+    *object = (unsigned char*)bytes;
+    *object_size = (size_t)count;
+    return true;
+}
+
 int
 protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIST* logmalloclist,
              USERDEFINEDTYPELIST* userdefinedtypelist, void* str, int protocolVersion,
@@ -100,9 +135,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 {
     DATA_BLOCK* data_block;
 
-    int rc, err = 0, count = 0;
+    int rc, err = 0;
 
 #ifndef FATCLIENT
+    int count = 0;
+    const int hashSize = MAX_ELEMENT_SHA1;
     XDR XDRInput;                    // stdio xdr files
     XDR XDROutput;
 #endif
@@ -117,7 +154,6 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
     unsigned char md[MAX_ELEMENT_SHA1 + 1];        // SHA1 Hash
     md[MAX_ELEMENT_SHA1] = '\0';
     strcpy((char*)md, "12345678901234567890");
-    int hashSize = MAX_ELEMENT_SHA1;
     unsigned char mdr[MAX_ELEMENT_SHA1];        // SHA1 Hash of data received
 
     if ((private_flags & PRIVATEFLAG_XDRFILE) && protocolVersion >= 5) {        // Intermediate XDR File, not stream
@@ -218,7 +254,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         UDA_LOG(UDA_LOG_DEBUG, "creating temporary/cache XDR file\n");
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 999;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -513,7 +549,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         // structures, pass the file onward
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 998;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -541,16 +577,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                         // Receive size, bytes, hash
 
-                        rc = xdrrec_skiprecord(xdrs);
-
-                        count = 0;
-                        rc = rc && xdr_int(xdrs, &count);
-                        objectSize = (size_t)count;
-
-                        if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                        rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize)
-                             && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                        if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                            err = 999;
+                            addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                            break;
+                        }
 
                         data_block->data = nullptr;                // No Data - not unpacked
                         data_block->opaque_block = (void*)object;            // data object (needs to be freed when the Data_Block is sent)
@@ -595,7 +626,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             UDA_LOG(UDA_LOG_DEBUG, "creating temporary/cached XDR file\n");
 
                             errno = 0;
-                            if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                            if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                                 err = 997;
                                 if (errno != 0) err = errno;
                                 addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -608,6 +639,8 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             }
 
                             err = receiveXDRFile(xdrs, temp_file.c_str());        // Receive and write the file
+
+                            if (err != 0) break;
 
                             // Create input xdr file stream
 
@@ -626,16 +659,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                             // Receive size, bytes, hash
 
-                            rc = xdrrec_skiprecord(xdrs);
-
-                            count = 0;
-                            rc = rc && xdr_int(xdrs, &count);
-                            objectSize = (size_t)count;
-
-                            if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                            rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize)
-                                 && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                            if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                                err = 999;
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                                break;
+                            }
 
                             // Check the hash
                             sha1Block(object, objectSize, mdr);
@@ -731,11 +759,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                             auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                            auto s = (SARRAY*)data;
-                            if (s->count != data_block->data_n) {                // check for consistency
+                            if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                 err = 999;
-                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                             "Inconsistent S Array Counts");
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                 break;
                             }
                             data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -794,16 +820,11 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                         // Receive size, bytes, hash
 
-                        rc = xdrrec_skiprecord(xdrs);
-
-                        count = 0;
-                        rc = rc && xdr_int(xdrs, &count);
-                        objectSize = (size_t)count;
-
-                        if (rc) object = (unsigned char*)malloc(objectSize * sizeof(unsigned char));
-
-                        rc = rc && xdr_opaque(xdrs, (char*)object, (unsigned int)objectSize);
-                        rc = rc && xdr_vector(xdrs, (char*)md, hashSize, sizeof(char), (xdrproc_t)xdr_char);
+                        if (!receive_xdr_object(xdrs, &object, &objectSize, md)) {
+                            err = 999;
+                            addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, "Failure receiving an XDR Object");
+                            break;
+                        }
 
                         // Check the hash
                         sha1Block(object, objectSize, mdr);
@@ -888,11 +909,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                                 GENERAL_BLOCK* general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                                SARRAY* s = (SARRAY*)data;
-                                if (s->count != data_block->data_n) {                // check for consistency
+                                if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                     err = 999;
-                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                                 "Inconsistent S Array Counts");
+                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                     break;
                                 }
                                 data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -922,7 +941,7 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         // Create a temporary XDR file, receive and write data to the file
 
                         errno = 0;
-                        if (mkstemp(temp_file.data()) < 0 || errno != 0) {
+                        if (create_temporary_file(temp_file.data()) < 0 || errno != 0) {
                             err = 996;
                             if (errno != 0) err = errno;
                             addIdamError(UDA_SYSTEM_ERROR_TYPE, "protocolXML", err,
@@ -935,6 +954,8 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         }
 
                         err = receiveXDRFile(xdrs, temp_file.c_str());        // Receive and write the file
+
+                        if (err != 0) break;
 
                         if (private_flags & PRIVATEFLAG_XDRFILE) {    // Forward the file (option 3) again
 
@@ -1021,11 +1042,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                                            "SARRAY")) {            // expecting this carrier structure
 
                                 auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
-                                auto s = (SARRAY*)data;
-                                if (s->count != data_block->data_n) {                // check for consistency
+                                if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                     err = 999;
-                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err,
-                                                 "Inconsistent S Array Counts");
+                                    addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML", err, problem);
                                     break;
                                 }
                                 data_block->data = (char*)udaGetFullNTree();        // Global Root Node with the Carrier Structure containing data
@@ -1067,8 +1086,9 @@ protocolXML2(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             err = UDA_PROTOCOL_ERROR_5;
                             break;
                         }
-                        if ((data_block->opaque_block = (char*)malloc(
-                                (data_block->opaque_count + 1) * sizeof(char))) == nullptr) {
+                        // Two more: xdr_meta accepts text one longer than the stated length, and then terminates it
+                        if ((data_block->opaque_block =
+                                     received_alloc(data_block->opaque_count, sizeof(char), 2)) == nullptr) {
                             err = 991;
                             break;
                         }
@@ -1214,10 +1234,9 @@ int unpackXDRFile(LOGMALLOCLIST* logmalloclist, XDR* xdrs, unsigned char* filena
 
         auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-        auto s = (SARRAY*)data;
-        if (s->count != data_block->data_n) {                // check for consistency
+        if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
             err = 999;
-            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRFile", err, "Inconsistent SARRAY Counts");
+            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRFile", err, problem);
             return err;
         }
 
@@ -1319,10 +1338,9 @@ int unpackXDRObject(LOGMALLOCLIST* logmalloclist, XDR* xdrs, unsigned char* obje
 
         auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-        auto s = (SARRAY*)data;
-        if (s->count != data_block->data_n) {                // check for consistency
+        if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
             err = 999;
-            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRObject", err, "Inconsistent SARRAY Counts");
+            addIdamError(UDA_CODE_ERROR_TYPE, "unpackXDRObject", err, problem);
             return err;
         }
 

@@ -36,7 +36,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
     char* p0, * d;
     const char* type;
 
-    char rudtype[MAXELEMENTNAME];        // Received name of the user defined type
+    char rudtype[MAXELEMENTNAME] = "";        // Received name of the user defined type
     const char* chartype = "char";
 
     VOIDTYPE* p;            // Type Needs to be the same size as a local pointer, e.g.,  int* on 32 and long long* on 64 bit
@@ -63,6 +63,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
     if (recursiveDepthPut++ > MAXRECURSIVEDEPTH) {
         addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", 999, "Maximum Recursive Depth reached!");
+        recursiveDepthPut--;
         return 0;
     }
 
@@ -83,7 +84,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
         UDA_LOG(UDA_LOG_DEBUG, "index: %d   datacount: %d\n", index, datacount);
 
         if (index == 0 && datacount > 0) {
-            *data = userdefinedtype->size >= 0 ? received_alloc(datacount, static_cast<size_t>(userdefinedtype->size), 0) : nullptr;
+            *data = userdefinedtype->size >= 0 ? received_alloc(datacount, static_cast<size_t>(userdefinedtype->size), 0, true) : nullptr;
             if (*data == nullptr) {
                 addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data could not be stored!");
                 recursiveDepthPut--;
@@ -117,7 +118,13 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
     // Start of the Structure Array Element
 
-    p0 = *((char**)data) + index * userdefinedtype->size;
+    if (xdrs->x_op == XDR_DECODE && *data == nullptr) {    // storage is allocated with the first element of an array
+        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data is not valid!");
+        recursiveDepthPut--;
+        return 0;
+    }
+
+    p0 = *((char**)data) + static_cast<ptrdiff_t>(index) * userdefinedtype->size;
 
     if (xdrs->x_op == XDR_DECODE) {
         newNTree->data = (void*)p0;
@@ -1280,7 +1287,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             }
                             rc = rc &&
                                  xdr_vector(xdrs, (char*)structShape, structRank, sizeof(int), (xdrproc_t)xdr_int);
-                            if (!rc && xdrs->x_op == XDR_DECODE) {
+                            if (xdrs->x_op == XDR_DECODE && !(rc && received_shape_fits(structRank, structShape, count))) {
+                                rc = 0;
                                 free(structShape);
                                 structShape = nullptr;
                                 break;
@@ -1335,16 +1343,27 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
                 if (utype != nullptr) {
 
-                    // A structure held within this one lies within it, whatever size it was given while the list was received
-                    if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
-                        static_cast<long long>(loopcount) * utype->size >
-                                static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset) {
+                    // Those who read this element as an atomic type, by the name of its type, would not find a structure
+                    if (xdrs->x_op == XDR_DECODE && userdefinedtype->compoundfield[j].atomictype != UDA_TYPE_UNKNOWN &&
+                        received_named_size(userdefinedtype->compoundfield[j].type) > 0) {
                         addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data is not valid!");
                         rc = 0;
                         break;
                     }
 
+                    // A structure held within this one lies within it, whatever size it was given while the list was received
+                    if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
+                        (!received_before_holder(*userdefinedtypelist, utype, userdefinedtype) ||
+                         static_cast<long long>(loopcount) * utype->size >
+                                 static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset)) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedDataPut", 999, "Received structured data is not valid!");
+                        rc = 0;
+                        break;
+                    }
+
+                    bool nodes_allocated = false;    // tree nodes for this field
                     for (int i = 0; i < loopcount; i++) {
+                        subNTree = nullptr;    // set only if the element has data
                         if (!rc) break;
 
 // Has this structure already been sent/received (e.g. in a linked list)
@@ -1380,7 +1399,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
                             if (xdrs->x_op == XDR_DECODE && subNTree != nullptr) {
                                 strcpy(subNTree->name, userdefinedtype->compoundfield[j].name);
-                                if (i == 0 && loopcount > 0) {
+                                if (!nodes_allocated) {
+                                    nodes_allocated = true;
                                     if (newNTree->children == nullptr && newNTree->branches == 0) {
                                         newNTree->children = (NTREE**)received_alloc(
                                                 loopcount, sizeof(NTREE*), 0);        // Allocate the node array
@@ -1686,11 +1706,9 @@ int protocolXML2Put(XDR* xdrs, int protocol_id, int direction, int* token, LOGMA
 
                             auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-                            auto s = (SARRAY*)data;
-                            if (s->count != data_block->data_n) {                // check for consistency
+                            if (const char* problem = received_carrier_problem(*udt_received, data, data_block->data_n)) {
                                 err = 999;
-                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML2Put", err,
-                                             "Inconsistent S Array Counts");
+                                addIdamError(UDA_CODE_ERROR_TYPE, "protocolXML2Put", err, problem);
                                 break;
                             }
 

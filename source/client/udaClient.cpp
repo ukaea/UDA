@@ -366,6 +366,10 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Client Side Protocol Error (Opaque Structure Type)");
             return err;
         }
+    } else if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES) {
+        // No structures follow data of another type (a server sends them for compound data only)
+        data_block->opaque_type = UDA_OPAQUE_TYPE_UNKNOWN;
+        data_block->opaque_count = 0;
     }
 
     return 0;
@@ -1377,6 +1381,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         }
 
         DATA_BLOCK_LIST recv_data_block_list;
+        initDataBlockList(&recv_data_block_list);
 
         if ((err = protocol2(client_input, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, nullptr, g_log_malloc_list,
                              g_user_defined_type_list, &recv_data_block_list, environment->protocol_version,
@@ -1404,9 +1409,19 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             break;
         }
 
+        // A server answers each request with a data block
+        if (recv_data_block_list.count < request_block->num_requests) {
+            err = UDA_PROTOCOL_ERROR_2;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Fewer data blocks received than requested");
+            freeDataBlockList(&recv_data_block_list);
+            break;
+        }
+
         // Flush (mark as at EOF) the input socket buffer (All regular Data has been received)
 
         printDataBlockList(recv_data_block_list);
+
+        std::vector<int> issued; // the handles that own what has been received so far
 
         for (int i = 0; i < request_block->num_requests; ++i) {
             //------------------------------------------------------------------------------
@@ -1430,6 +1445,8 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             //           }
 
             copyDataBlock(data_block, &recv_data_block_list.data[i]);
+            initDataBlock(&recv_data_block_list.data[i]); // the handle owns it now
+            issued.push_back(data_block_idx);
             copyClientBlock(&data_block->client_block, client_flags);
 
             if (client_block.get_meta) {
@@ -1448,7 +1465,10 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                 *data_block->signal_desc = *signal_desc;
             }
 
-            fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source, environment->protocol_version);
+            if ((err = fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source,
+                                             environment->protocol_version)) != 0) {
+                break;
+            }
 
             //------------------------------------------------------------------------------
             // Cache the data if the server has passed permission and the application (client) has enabled caching
@@ -1471,6 +1491,14 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 #  endif // !NOLIBMEMCACHED
 
             data_block_indices[i] = data_block_idx;
+        }
+
+        if (err != 0) { // the call fails, so none of its handles is returned
+            for (const int handle : issued) {
+                udaFree(handle);
+            }
+            freeDataBlockList(&recv_data_block_list);
+            break;
         }
 
         data_received = true;

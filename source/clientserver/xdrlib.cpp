@@ -16,6 +16,7 @@
 #include <clientserver/udaDefines.h>
 #include <logging/logging.h>
 #include <structures/struct.h>
+#include <structures/xdrReceiveChecks.h>
 
 #include "compressDimInternal.h"
 #include "errorLog.h"
@@ -469,6 +470,10 @@ bool_t xdr_request(XDR* xdrs, REQUEST_BLOCK* str, int protocolVersion)
     }
 
     UDA_LOG(UDA_LOG_DEBUG, "number of requests: %d\n", str->num_requests);
+    if (xdrs->x_op == XDR_DECODE && (!rc || str->num_requests < 0)) {
+        str->num_requests = 0;
+        return 0;
+    }
     return rc;
 }
 
@@ -705,10 +710,9 @@ bool_t xdr_serialise_object(XDR* xdrs, LOGMALLOCLIST* logmalloclist, USERDEFINED
 
             auto general_block = (GENERAL_BLOCK*)malloc(sizeof(GENERAL_BLOCK));
 
-            auto s = (SARRAY*)data;
-            if (s->count != str->data_n) { // check for consistency
+            if (const char* problem = received_carrier_problem(*udt_received, data, str->data_n)) {
                 err = 999;
-                addIdamError(UDA_CODE_ERROR_TYPE, "protocolDataObject", err, "Inconsistent S Array Counts");
+                addIdamError(UDA_CODE_ERROR_TYPE, "protocolDataObject", err, problem);
                 return 0;
             }
             str->data = (char*)udaGetFullNTree(); // Global Root Node with the Carrier Structure containing data

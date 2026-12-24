@@ -63,6 +63,22 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   excepted). An array passed with a rank of 0 has to give its rank and shape. This includes `CAPNP` and `OPAQUE` data: a
   plugin that returns such a block of bytes with a rank of 0 must now give a rank of 1 and the number of bytes as the shape.
 
+**Checks of what is received, structured data and puts.**
+- The client and server check the counts, sizes and structure layout in what they receive before using them. A message
+  that is not consistent is refused with an error, and so is a reply with fewer data blocks than requests.
+  This includes a structure definition whose fields overlap, an array whose shape has more elements than its count, and a
+  member whose type is named as one with larger elements than its data.
+- The netCDF plugin defines overlapping fields when its non-pointer option (`NC_NOTPOINTERTYPE`) is set and a group
+  attribute that is not text has more than one element. The data already arrived wrong, and is now refused with "Received
+  structured data is not valid!". Leave the option unset, which gives those attributes as pointers, or fix the plugin.
+- After structured data passed on as a file with a size of an exact multiple of 100 kB, the next request on the
+  connection could fail. A server or client of an earlier version that sends such a file still has the fault. A file that
+  the sender cannot read to its end is now refused by the receiver, also by one of an earlier version.
+- `parseIncludeFile()` reads structure members that are arrays of more than one dimension. It crashed. The server does not
+  call it: this concerns plugins that do.
+- Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
+- Several put requests in one message are each received with their own data. The server had given all of it to the first.
+
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
   `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset. For a dimension sent as values, or in a
@@ -163,6 +179,22 @@ macOS any value could arrive wrong.
   recognised. Nor can an uncertain dimension that a 2.10.0 server received from an older server and passed on, because
   the client sees only the version of the server it is connected to. Upgrade both sides, and every server in the chain,
   if such values are possible.
+
+**Structured data: errors that were hidden, and members read wrongly.**
+- A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
+  handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
+  that arrived incomplete was taken as whole.
+- Structure members with the same name, as an attribute and a variable of a netCDF group may have, are now read as one of
+  them: the first that is not itself a structure. The type of one could be given with the data of another.
+- `getNodeStructureComponentData()` and `getNodeStructureComponentDataCount()` now give the member when a structure has a
+  member of its own name that is not a structure, as for a netCDF group with an attribute of the same name. They gave the
+  structure, with the type and shape of the member. If the member is a structure they still give the outer one, and its
+  type is now null and its rank 0, as for any structure found by its own name.
+- A structure member with a dot or slash in its name, which netCDF allows, is read by that name from the structure that has
+  it. The name was taken as a path, and could give the type and shape of the member with the data of another.
+- Reading a pointer member without data as float, double or short, with the functions that cast it, gives null. It crashed.
+- C++ wrapper: `TreeNode::atomicArray()` gives a text member as an array of `char`, to be read with `as<char>()`. It gave
+  an array of `char*` that took the characters for pointers and read beyond the text.
 
 **C++ wrapper: errors of data with an error model.**
 - The first `Result::dim(n, ERRORS)` returned a null dimension when the server sent an error model instead of error

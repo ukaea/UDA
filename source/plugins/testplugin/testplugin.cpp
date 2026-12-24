@@ -147,6 +147,7 @@ static int do_plugin(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_errortest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_putechotest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
@@ -365,6 +366,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_errortest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "scalartest")) {
         err = do_scalartest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "putechotest")) {
+        err = do_putechotest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "sleeptest")) {
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
@@ -3940,6 +3943,51 @@ static int do_errortest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     }
 
     UDA_PLUGIN_RAISE_ERROR_CODE(plugin_interface, 9990 + test, "Test of Error State Management");
+}
+
+// The number of blocks that were put with this request, then the values of each (just 0 for a get). A block holds integers
+// or a structure of type PUTECHO
+static int do_putechotest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const PUTDATA_BLOCK_LIST& list = plugin_interface->request_data->putDataBlockList;
+    std::vector<int> values = {static_cast<int>(list.blockCount)};
+    for (unsigned int i = 0; i < list.blockCount; ++i) {
+        const PUTDATA_BLOCK& block = list.putDataBlock[i];
+        if (block.data_type == UDA_TYPE_COMPOUND && block.data != nullptr) {
+            struct PutEcho
+            {
+                int b;
+                unsigned char a;
+                int c;
+            };
+            auto tree = (NTREE*)((const DATA_BLOCK*)block.data)->data;
+            if (tree == nullptr || tree->branches != 1 || tree->children[0]->data == nullptr ||
+                !STR_EQUALS(tree->children[0]->userdefinedtype->name, "PUTECHO") ||
+                tree->children[0]->userdefinedtype->size != sizeof(PutEcho)) {
+                UDA_PLUGIN_RAISE_ERROR(plugin_interface, "putechotest: the structure put must be a PUTECHO");
+            }
+            auto echo = (const PutEcho*)tree->children[0]->data;
+            values.insert(values.end(), {echo->b, echo->a, echo->c});
+            continue;
+        }
+        if (block.data_type != UDA_TYPE_INT) {
+            UDA_PLUGIN_RAISE_ERROR(plugin_interface, "putechotest: the data put must be integers or a structure");
+        }
+        auto data = reinterpret_cast<const int*>(block.data);
+        values.insert(values.end(), data, data + block.count);
+    }
+
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+    auto p = (int*)malloc(values.size() * sizeof(int));
+    if (p == nullptr) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "putechotest: unable to allocate the reply");
+    }
+    memcpy(p, values.data(), values.size() * sizeof(int));
+    data_block->data = (char*)p;
+    data_block->data_n = static_cast<int>(values.size());
+    data_block->data_type = UDA_TYPE_INT;
+    return 0;
 }
 
 static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface)
