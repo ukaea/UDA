@@ -37,6 +37,10 @@ def replace_dim(to_dim, from_dim, signal="ONE"):
     return f'<composite_dim to_dim="{to_dim}" from_dim="{from_dim}" data="{signal}"/>'
 
 
+def subsets(*operations):
+    return "".join(f'<subset operation="{operation}" bound="0" dimid="0"/>' for operation in operations)
+
+
 # Requests with a number or an argument that does not fit: each must get an error reply with this text
 NO_TIME_DIM, NO_DIM = "no dimension with the number given for its time dimension", "no dimension with the number given by"
 REFUSED = [
@@ -44,6 +48,7 @@ REFUSED = [
     (composite("SCALAR", 'order="0"', after=offset()), NO_TIME_DIM),
     *((composite("ONE", inside=replace_dim(to_dim, from_dim)), NO_DIM)
       for to_dim, from_dim in ((1, 0), (100, 0), (0, 1), (0, 100), (1, -1), (100, -1))),
+    (composite("ONE", inside=subsets("1:1", "#")), "an empty dimension has no last element"),
 ]
 
 # Requests that fit, with the data and the first dimension expected
@@ -54,6 +59,23 @@ ACCEPTED = [
     (composite("ONE", inside=replace_dim(0, 0)), list(range(10)), list(range(10))),
     (composite("ONE", inside=replace_dim(0, -1)), list(range(10)), list(range(10))),
     (composite("ONE", inside=replace_dim(-1, 0)), list(range(10)), list(range(10))),
+    (composite("ONE", inside=subsets("1:4", "#")), [3], [3]),
+    (composite("ONE", inside=subsets("1:1")), [], None),
+]
+
+
+# The same for the functions of SUBSET, on signals of the test plugin: ten values 0..9; 4 x 3 values, by columns; a scalar
+def subset(signal, operation, function):
+    return f'SS::SUBSET("TESTPLUGIN::{signal}()", [{operation}], function="{function}")'
+
+
+FUNCTIONS_REFUSED = [
+    (subset("scalartest", "0", "count(dim_id=0)"), "Function count"),
+]
+FUNCTIONS_ACCEPTED = [
+    (subset("scalartest", "0", "count()"), [1], None),
+    *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
+    (subset("asymerrtest", "1:1", "count(dim_id=0)"), [0], None),
 ]
 
 
@@ -107,6 +129,8 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
     number_types = {3: ctypes.c_int, 4: ctypes.c_uint, 6: ctypes.c_float, 7: ctypes.c_double}    # clientserver/udaTypes.h
 
     def values(handle):
+        if uda.getIdamDataNum(handle) == 0:
+            return []
         kind = number_types[uda.getIdamDataType(handle)]
         return list(ctypes.cast(uda.getIdamData(handle), ctypes.POINTER(kind))[:uda.getIdamDataNum(handle)])
 
@@ -114,7 +138,22 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
         kind = number_types[uda.getIdamDimType(handle, 0)]
         return list(ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))[:uda.getIdamDimNum(handle, 0)])
 
+    def check_requests(refused, accepted):
+        for request, text in refused:
+            assert get(request) < 0, f"accepted: {request}"
+            assert text in " ".join(errors()), (request, errors())
+            normal_request()
+        for request, expected, dimension in accepted:
+            handle = get(request)
+            assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, (request, errors())
+            assert values(handle) == expected, (request, values(handle))
+            if dimension is not None:
+                assert dim_values(handle) == dimension, (request, dim_values(handle))
+        normal_request()
+
     if with_test_plugin == "1":
+        check_requests(FUNCTIONS_REFUSED, FUNCTIONS_ACCEPTED)
+
         # TESTPLUGIN::asymerrtest(): data i, upper errors 100 + i, lower errors 200 + i, i = 0..9
         for signal in ("TESTPLUGIN::asymerrtest()[2:8:2]", 'SS::SUBSET("TESTPLUGIN::asymerrtest()", [2:8:2])'):
             handle = get(signal)
@@ -171,17 +210,7 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
             normal_request()
 
     if with_signals == "1":
-        for request, text in REFUSED:
-            assert get(request) < 0, f"accepted: {request}"
-            assert text in " ".join(errors()), (request, errors())
-            normal_request()
-        for request, expected, dimension in ACCEPTED:
-            handle = get(request)
-            assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, (request, errors())
-            assert values(handle) == expected, (request, values(handle))
-            if dimension is not None:
-                assert dim_values(handle) == dimension, (request, dim_values(handle))
-        normal_request()
+        check_requests(REFUSED, ACCEPTED)
 
     # forms the parser has no branch for, an index that does not fit, and text that is not a number
     for operation in (">=1", "<=0.5", "!=3", "=2", "abc", "99999999999999999999", "1:abc"):
