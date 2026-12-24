@@ -277,17 +277,32 @@ int setReturnDataString(DATA_BLOCK* data_block, const char* value, const char* d
     return 0;
 }
 
+// Record an error of a helper that is not given the plugin interface with the plugin now running on this thread, if any
+static int raise_helper_error(const char* helper, const char* msg);
+
 int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE type, int rank, const int* shape, const char* description)
 {
     initDataBlock(data_block);
 
     // The number of elements: a scalar is one, except a string, which is its characters
-    long long count = rank == 0 && type == UDA_TYPE_STRING ? static_cast<long long>(size) : 1;
+    const bool text = rank == 0 && type == UDA_TYPE_STRING;
+    if (rank < 0 || (text && size > INT_MAX)) {
+        return raise_helper_error(__func__, "the rank is negative, or the string is too long");
+    }
+    long long count = text ? static_cast<long long>(size) : 1;
     for (int i = 0; i < rank; i++) {
         count *= shape[i];
-        if (count < 0 || count > INT_MAX) {
-            return 999;    // more than a data block can describe
+        if (shape[i] < 0 || count > INT_MAX) {
+            return raise_helper_error(__func__, "the shape has a negative extent, or more elements than a data block can describe");
         }
+    }
+
+    const size_t element = getSizeOf(type);    // 0 for a type of no fixed size
+    if (element != 0 && static_cast<size_t>(count) > size / element) {
+        return raise_helper_error(__func__, "the size in bytes is smaller than the rank and shape need");
+    }
+    if (element != 0 && rank == 0 && !text && size > element) {
+        return raise_helper_error(__func__, "the size is larger than one element, but the rank is 0: give the rank and shape of an array");
     }
 
     data_block->data_type = type;
@@ -332,6 +347,20 @@ struct ActiveHostInterface {
     bool warned = false;    // this invocation has already been through the warning below
 };
 thread_local ActiveHostInterface active_host_interface;
+
+} // namespace
+
+static int raise_helper_error(const char* helper, const char* msg)
+{
+    if (active_host_interface.interface != nullptr) {
+        // The interface is the plugin's to write to: only the pointer kept here is const
+        udaPluginAddError(const_cast<IDAM_PLUGIN_INTERFACE*>(active_host_interface.interface), UDA_CODE_ERROR_TYPE, helper,
+                          999, msg);
+    }
+    return 999;
+}
+
+namespace {
 
 std::mutex& warned_mutex()
 {

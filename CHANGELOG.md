@@ -11,7 +11,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
   bits and returned as a success. Smaller files still give a `LONG`.
 - Plugins: `setReturnData` now counts the elements of every dimension, and one for a scalar. With a rank of 2 or more it
   counted only the first dimension, so the client received part of the data; with a rank of 0 the count was undefined.
-  It returns an error for more elements than a data block can describe.
+  It returns an error for more elements than a data block can describe, for a negative rank or extent, and for a size in
+  bytes that does not match: smaller than the rank and shape need, or larger than one element for a rank of 0 (strings
+  excepted). An array passed with a rank of 0 has to give its rank and shape.
 - pyuda: 64-bit integers put to the server (`int64`, `uint64`) now arrive complete. On Linux and macOS they were sent as
   32 bits, so larger values were wrong with no error reported. A plugin now receives them as `LONG64` and
   `UNSIGNED_LONG64` instead of `LONG` and `UNSIGNED_LONG`, as it already did for `int64` from Windows clients. Servers

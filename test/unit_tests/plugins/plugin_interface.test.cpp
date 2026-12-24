@@ -674,3 +674,44 @@ TEST_CASE( "setReturnData counts the elements of every dimension, and a scalar a
     const int too_many[] = {1 << 20, 1 << 20};
     CHECK( setReturnData(&block, values, sizeof(values), UDA_TYPE_INT, 2, too_many, nullptr) != 0 );
 }
+
+TEST_CASE( "setReturnData refuses a size that does not match the rank and shape", "[plugin-interface]" )
+{
+    int values[6] = {};
+    char text[8] = "text";
+    const int shape[] = {2, 3};
+    const int negative[] = {0, -1};
+    DATA_BLOCK block;
+    Fixture f;
+    HostInterface host(f.parent.get());
+    auto refused = [&](size_t size, UDA_TYPE type, int rank, const int* extents) {
+        f.parent->error_stack.nerrors = 0;
+        const int rc = setReturnData(&block, values, size, type, rank, extents, nullptr);
+        CHECK( block.data == nullptr );
+        return rc == 999 && f.parent->error_stack.nerrors == 1;
+    };
+
+    CHECK( refused(sizeof(values) - 1, UDA_TYPE_INT, 2, shape) );
+    CHECK( refused(2 * sizeof(int), UDA_TYPE_INT, 2, shape) );
+    CHECK( refused(5, UDA_TYPE_STRING, 2, shape) );
+    CHECK( refused(sizeof(values), UDA_TYPE_INT, -1, shape) );
+    CHECK( refused(sizeof(values), UDA_TYPE_INT, 2, negative) );
+    CHECK( refused(2, UDA_TYPE_INT, 0, nullptr) );
+
+    // an array passed as a scalar: the message says what to do
+    CHECK( refused(sizeof(values), UDA_TYPE_INT, 0, nullptr) );
+    REQUIRE( f.parent->error_stack.nerrors == 1 );
+    CHECK( std::string(f.parent->error_stack.idamerror[0].msg).find("rank and shape") != std::string::npos );
+
+    // a buffer larger than the shape needs, a table of strings, and a type of unknown size are accepted
+    REQUIRE( setReturnData(&block, values, sizeof(values), UDA_TYPE_INT, 1, shape, nullptr) == 0 );
+    CHECK( block.data_n == 2 );
+    free(block.data); free(block.dims);
+    const int strings[] = {4, 2};
+    REQUIRE( setReturnData(&block, text, sizeof(text), UDA_TYPE_STRING, 2, strings, nullptr) == 0 );
+    CHECK( block.data_n == 8 );
+    free(block.data); free(block.dims);
+    REQUIRE( setReturnData(&block, values, sizeof(values), UDA_TYPE_COMPOUND, 0, nullptr, nullptr) == 0 );
+    CHECK( block.data_n == 1 );
+    free(block.data);
+}
