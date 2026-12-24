@@ -65,19 +65,22 @@ int sendXDRFile(XDR* xdrs, const char* xdrfile)
 
         UDA_LOG(UDA_LOG_DEBUG, "Buffer size %d\n", bufsize);
 
-        while (!feof(fh)) {
-            nchar = (int)fread(bp, sizeof(char), bufsize, fh);
+        // An empty block ends the file for the receiver, so only the one below is sent: a second one, as for a file of a
+        // whole number of blocks, would be read as the start of the next message
+        while ((nchar = (int)fread(bp, sizeof(char), bufsize, fh)) > 0) {
             rc = rc && xdr_int(xdrs, &nchar);                // Number of Bytes to send
 
             UDA_LOG(UDA_LOG_DEBUG, "File block size %d\n", nchar);
 
-            if (nchar > 0) {        // Send the bytes
-                rc = rc && xdr_vector(xdrs, (char*)bp, nchar, sizeof(char), (xdrproc_t)xdr_char);
-            }
-
+            rc = rc && xdr_vector(xdrs, (char*)bp, nchar, sizeof(char), (xdrproc_t)xdr_char); // Send the bytes
             rc = rc && xdrrec_endofrecord(xdrs, 1);
 
             count = count + nchar;
+        }
+
+        if (ferror(fh)) {
+            err = 999;
+            addIdamError(UDA_CODE_ERROR_TYPE, "sendXDRFile", err, "Unable to Read the XDR File");
         }
 
         UDA_LOG(UDA_LOG_DEBUG, "Total File size %d\n", count);

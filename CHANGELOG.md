@@ -12,6 +12,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.
+- After structured data passed on as a file with a size of an exact multiple of 100 kB, the next request on the
+  connection could fail. A server or client of an earlier version that sends such a file still has the fault.
 - Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
 

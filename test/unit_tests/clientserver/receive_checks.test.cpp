@@ -7,6 +7,7 @@
 #include <clientserver/initStructs.h>
 #include <clientserver/protocol.h>
 #include <clientserver/protocolXML2Put.h>
+#include <clientserver/readXDRFile.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
@@ -908,6 +909,54 @@ TEST_CASE("structured data sent as a file is received, and a file that is not wh
         CHECK(received.opaque_block == nullptr);
     }
     CHECK(next_descriptor() == descriptor);
+}
+
+TEST_CASE("a file of any size is followed by the next message", "[receive-checks]")
+{
+    // A file is sent in blocks of 100 kB: a size of a whole number of blocks is no different from any other
+    const size_t size = GENERATE(0u, 4u, 102399u, 102400u, 102401u, 204799u, 204800u, 204801u);
+    std::string contents(size, '\0');
+    for (size_t i = 0; i < size; ++i) {
+        contents[i] = static_cast<char>(i % 251);
+    }
+    const auto temporary_file = [] {
+        char name[] = "/tmp/uda_file_XXXXXX";
+        const int fd = mkstemp(name);
+        REQUIRE(fd >= 0);
+        close(fd);
+        return std::string(name);
+    };
+    const std::string from = temporary_file();
+    const std::string to = temporary_file();
+    FILE* file = std::fopen(from.c_str(), "wb");
+    REQUIRE(file != nullptr);
+    REQUIRE(std::fwrite(contents.data(), 1, size, file) == size);
+    std::fclose(file);
+
+    Stream out;
+    CHECK(sendXDRFile(&out.xdrs, from.c_str()) == 0);
+    int next = 12345;
+    REQUIRE(xdr_int(&out.xdrs, &next));
+
+    std::vector<char> message = {static_cast<char>(0x80), 0, 0, 4, 0, 0, 0, 0};    // the record before the file
+    const auto records = out.message();
+    message.insert(message.end(), records.begin(), records.end());
+    Stream in(message);
+    CHECK(receiveXDRFile(&in.xdrs, to.c_str()) == 0);
+    std::string received(size + 1, '\0');
+    file = std::fopen(to.c_str(), "rb");
+    REQUIRE(file != nullptr);
+    received.resize(std::fread(&received[0], 1, received.size(), file));
+    std::fclose(file);
+    CHECK((received == contents));
+
+    next = 0;
+    CHECK(xdrrec_skiprecord(&in.xdrs));
+    CHECK(xdr_int(&in.xdrs, &next));
+    CHECK(next == 12345);
+
+    std::remove(from.c_str());
+    std::remove(to.c_str());
 }
 
 TEST_CASE("a received XML document has room for its terminator", "[receive-checks]")
