@@ -266,6 +266,8 @@ macOS any value could arrive wrong.
 - A structure member with a dot or slash in its name, which netCDF allows, is read by that name from the structure that has
   it. The name was taken as a path, and could give the type and shape of the member with the data of another.
 - Reading a pointer member without data as float, double or short, with the functions that cast it, gives null. It crashed.
+- pyuda reads a string in a structure that is a null pointer as `None`, and so a null element of an array of strings. It
+  crashed, for example on a netCDF group with a scalar variable.
 - C++ wrapper: `TreeNode::atomicArray()` gives a text member as an array of `char`, to be read with `as<char>()`. It gave
   an array of `char*` that took the characters for pointers and read beyond the text.
 

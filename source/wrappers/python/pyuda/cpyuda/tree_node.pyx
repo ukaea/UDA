@@ -37,11 +37,13 @@ cdef object untransferred_reason(uda.NTREE* node, uda.COMPOUNDFIELD* field):
 
 
 class NodeData(dict):
-    """The atomic data of a node by field name. not_received has the fields without a value, and why."""
+    """The atomic data of a node by field name. not_received has the fields without a value, and why.
+    null_strings has the names of those that are None because the string is a null pointer."""
 
     def __init__(self):
         super().__init__()
         self.not_received = {}
+        self.null_strings = set()
 
     def __missing__(self, name):
         if name in self.not_received:
@@ -109,6 +111,7 @@ cdef class TreeNode:
     cdef _import_data(self):
         cdef uda.LOGMALLOCLIST* logmalloclist = uda.getIdamLogMallocList(checked_handle_id(self._handle))
         cdef const char** anames = <const char**>uda.getNodeAtomicNames(logmalloclist, self._node)
+        cdef const char** atypes = <const char**>uda.getNodeAtomicTypes(logmalloclist, self._node)
 
         cdef int size = uda.getNodeAtomicCount(self._node)
         cdef int i
@@ -126,6 +129,8 @@ cdef class TreeNode:
                 continue
             data = self._load_atomic_data(i, logmalloclist)
             self._values[name.decode()] = data
+            if data is None and string.strstr(atypes[i], "STRING"):
+                self._values.null_strings.add(name.decode())
 
     def data(self):
         if not self._values_init:

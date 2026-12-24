@@ -125,8 +125,9 @@ class StructuredData(StructuredDataImpl, TreeDisplayer):
 
     def _import_data(self):
         data = self._cnode.data()
+        null_strings = getattr(data, 'null_strings', ())
         for (name, value) in data.items():
-            if value is not None:
+            if value is not None or name in null_strings:
                 attr_name = self._check_name(name)
                 self._imported_attrs.append(attr_name)
                 setattr(self, attr_name, value)

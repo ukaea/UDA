@@ -150,6 +150,7 @@ static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_putechotest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_sleeptest(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_nullstrings(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
@@ -368,6 +369,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_scalartest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "putechotest")) {
         err = do_putechotest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "nullstrings")) {
+        err = do_nullstrings(plugin_interface);
     } else if (STR_IEQUALS(request->function, "sleeptest")) {
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
@@ -4002,6 +4005,82 @@ static int do_scalartest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     data_block->data_n = 1;
     data_block->data_type = UDA_TYPE_INT;
 
+    return 0;
+}
+
+// A structure whose strings, and elements of whose string arrays, are null pointers
+static int do_nullstrings(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    struct NULLSTRINGS {
+        int before;
+        char* none;
+        char* text;
+        char** list;
+        char** no_list;
+        char* fixed[2];
+        int after;
+    };
+
+    USERDEFINEDTYPE usertype;
+    initUserDefinedType(&usertype);
+    strcpy(usertype.name, "NULLSTRINGS");
+    strcpy(usertype.source, "Null strings");
+    usertype.size = sizeof(NULLSTRINGS);
+    usertype.idamclass = UDA_TYPE_COMPOUND;
+
+    auto add = [&usertype](const char* name, const char* type, UDA_TYPE atomictype, int pointer, int count, size_t size,
+                           size_t offset) {
+        COMPOUNDFIELD field;
+        initCompoundField(&field);
+        strcpy(field.name, name);
+        strcpy(field.type, type);
+        field.atomictype = atomictype;
+        field.pointer = pointer;
+        field.count = count;
+        if (count > 1) {
+            field.rank = 1;
+            field.shape = (int*)malloc(sizeof(int));
+            field.shape[0] = count;
+        }
+        field.size = (int)size;
+        field.offset = (int)offset;
+        field.alignment = getalignmentof(field.type);
+        addCompoundField(&usertype, field);
+    };
+    add("before", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(NULLSTRINGS, before));
+    add("none", "STRING", UDA_TYPE_STRING, 1, 1, sizeof(char*), offsetof(NULLSTRINGS, none));
+    add("text", "STRING", UDA_TYPE_STRING, 1, 1, sizeof(char*), offsetof(NULLSTRINGS, text));
+    add("list", "STRING *", UDA_TYPE_STRING, 1, 1, sizeof(char**), offsetof(NULLSTRINGS, list));
+    add("no_list", "STRING *", UDA_TYPE_STRING, 1, 1, sizeof(char**), offsetof(NULLSTRINGS, no_list));
+    add("fixed", "STRING *", UDA_TYPE_STRING, 0, 2, 2 * sizeof(char*), offsetof(NULLSTRINGS, fixed));
+    add("after", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(NULLSTRINGS, after));
+    addUserDefinedType(plugin_interface->userdefinedtypelist, usertype);
+
+    auto text = [plugin_interface](const char* value, const char* type) {
+        char* copy = strdup(value);
+        addMalloc(plugin_interface->logmalloclist, (void*)copy, (int)strlen(value) + 1, sizeof(char), type);
+        return copy;
+    };
+    auto data = (NULLSTRINGS*)calloc(1, sizeof(NULLSTRINGS));
+    addMalloc(plugin_interface->logmalloclist, (void*)data, 1, sizeof(NULLSTRINGS), "NULLSTRINGS");
+    data->before = 1;
+    data->text = strdup("text");
+    addMalloc(plugin_interface->logmalloclist, (void*)data->text, 1, sizeof("text"), "STRING"); // one string of this size
+    data->list = (char**)calloc(3, sizeof(char*));
+    addMalloc(plugin_interface->logmalloclist, (void*)data->list, 3, sizeof(char*), "STRING *");
+    data->list[0] = text("first", "char");
+    data->list[2] = text("third", "char");
+    data->fixed[1] = text("second", "STRING");
+    data->after = 2;
+
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    data_block->data_type = UDA_TYPE_COMPOUND;
+    data_block->rank = 0;
+    data_block->data_n = 1;
+    data_block->data = (char*)data;
+    data_block->opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    data_block->opaque_count = 1;
+    data_block->opaque_block = (void*)findUserDefinedType(plugin_interface->userdefinedtypelist, "NULLSTRINGS", 0);
     return 0;
 }
 
