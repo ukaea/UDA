@@ -2615,7 +2615,7 @@ printNodeStructureComponentData(NTREE* ntree, LOGMALLOCLIST* logmalloclist, USER
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);  // Array Size
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname); // Type
 
-    if (count > 0) {
+    if (count > 0 && type != nullptr) {    // there is no type for a structure found by its own name
         UDA_LOG(UDA_LOG_DEBUG, "[%s] Data Count %d   Type %s\n", target, count, type);
         UDA_LOG(UDA_LOG_DEBUG, "Data Values\n");
         if (!strcmp(type, "float")) {
@@ -2661,8 +2661,11 @@ printNodeStructureComponentData(NTREE* ntree, LOGMALLOCLIST* logmalloclist, USER
                     }
                     if (data == nullptr) continue;
                     if (userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
-                        printAtomicData(data, userdefinedtype->compoundfield[i].atomictype,
-                                        userdefinedtype->compoundfield[i].count, lastname);
+                        int stored = userdefinedtype->compoundfield[i].count, size;
+                        if (userdefinedtype->compoundfield[i].pointer) {
+                            findMalloc(logmalloclist, &pp[offset], &stored, &size, &type);
+                        }
+                        printAtomicData(data, userdefinedtype->compoundfield[i].atomictype, stored, lastname);
                     } else {
 
                         temp.data = data;
