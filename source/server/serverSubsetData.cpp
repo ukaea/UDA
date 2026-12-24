@@ -494,6 +494,16 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
     return 0;
 }
 
+// Correct the number of the time dimension when a dimension is removed
+static void remove_from_order(DATA_BLOCK* data_block, int dim_id)
+{
+    if (data_block->order == dim_id) {
+        data_block->order = -1;                                // No Time Dimension
+    } else if (data_block->order > dim_id) {
+        data_block->order = data_block->order - 1;
+    }
+}
+
 int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
 {
     int j = 0;
@@ -517,13 +527,7 @@ int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
                 data_block->dims[k - 1] = data_block->dims[k];            // Shift array contents
             }
 
-            if (data_block->order == j) {
-                data_block->order = -1;                                // No Time Dimension if Reformed
-            } else {
-                if (data_block->order > j) {
-                    data_block->order = data_block->order - 1;
-                }        // Time Dimension ID reduced by 1
-            }
+            remove_from_order(data_block, j);
 
             data_block->rank = data_block->rank - 1;                        // Reduce the Rank
         }
@@ -765,6 +769,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
         default:
             break;
     }
+    remove_from_order(data_block, dim_id);
     return 0;
 }
 
@@ -957,6 +962,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
         default:
             break;
     }
+    remove_from_order(data_block, dim_id);
     return 0;
 }
 
@@ -1008,6 +1014,7 @@ int apply_count(SUBSET subset, DATA_BLOCK* data_block)
             }
             data_block->data_n = data_block->data_n * data_block->dims[j].dim_n;
         }
+        remove_from_order(data_block, dim_id);
         data_block->rank = data_block->rank - 1;
         data_block->data_type = UDA_TYPE_UNSIGNED_INT;
 
@@ -1102,9 +1109,11 @@ int apply_order(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_blo
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
     if (p1 != nullptr) {
         THROW_IF_NO_VALUE(diag, p1)
-        if (!dimension_number(p1, &data_block->order)) {
-            UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
+        int order = -1;
+        if (!dimension_number(p1, &order) || order < -1 || order >= (int)data_block->rank) {
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension, or -1 for no time dimension");
         }
+        data_block->order = order;
     }
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "order = %d\n", data_block->order);
     return 0;
@@ -1194,8 +1203,42 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     return 0;
 }
 
+// Is there nothing in the brackets of a function but the argument that it knows, if any? The name of the argument may be in
+// upper case: it is replaced by the known one.
+static bool only_known_argument(char* function, const char* known)
+{
+    const char* blank = " \t\r\n";
+    char* name = strchr(function, '(');
+    if (name == nullptr) {
+        return true;
+    }
+    name++;
+    name += strspn(name, blank);
+    if (*name == ')') {
+        return true;
+    }
+    const size_t length = strcspn(name, " \t\r\n=)");
+    if (length == 0 || length != strlen(known) || strncasecmp(name, known, length) != 0) {
+        return false;
+    }
+    memcpy(name, known, length);
+    return true;
+}
+
 int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
+    const struct { const char* name; const char* argument; } functions[] = {
+        {"minimum", "dim_id"}, {"maximum", "dim_id"}, {"count", "dim_id"}, {"order", "dim_id"}, {"const", "value"},
+        {"abs", ""}, {"rotateRZ", ""}};
+    for (const auto& function : functions) {
+        if (STR_ISTARTSWITH(subset.function, function.name) && !only_known_argument(subset.function, function.argument)) {
+            const std::string takes = function.argument[0] == '\0' ? std::string("no argument")
+                                                                   : std::string("only the argument ") + function.argument + "=number";
+            const std::string message = std::string("Function Syntax Error: ") + function.name + " takes " + takes;
+            UDA_DIAG_THROW_ERROR(diag, 999, message.c_str());
+        }
+    }
+
     if (STR_ISTARTSWITH(subset.function, "minimum")) {        // Single scalar result
         return apply_minimum(diag, subset, data_block);
     }

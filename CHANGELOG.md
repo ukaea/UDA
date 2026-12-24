@@ -29,6 +29,11 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   **Check requests with a `dim_id` other than 0.** Without `dim_id` nothing changes.
 - A `dim_id` that is not the number of a dimension of the data (-1, 2 or `x` here) is refused with an error. It was
   taken as 0.
+- `dim_id` counts the dimensions left after the selection and `reform`. For the values above,
+  `SS::SUBSET("...", [2], reform, function="minimum(dim_id=1)")` returned 2, the right value, because `dim_id` was ignored.
+  It is now refused, as `reform` leaves one dimension, number 0: use `dim_id=0`, or no `dim_id`.
+- When `minimum`, `maximum` or `count` removes a dimension, the number of the time dimension is corrected. It could name
+  the wrong dimension, or one that no longer existed.
 
 **Functions of `SS::SUBSET`: other wrong results.**
 - `minimum` and `maximum` returned the first uncertainties of the original data with the result, where they do not belong.
@@ -37,6 +42,11 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   They now refuse them. `abs` still accepts unsigned integers, which it need not change.
 - `const(value=1.5e3)` gave 0, as did any value with an exponent. It now gives 1500. A `value` that is not a number,
   which also gave 0, and a `dim_id` of `order` that is not a number, which was ignored, are errors.
+- An argument that a function does not know, or one without a name, is refused with an error. It was ignored:
+  `minimum(dim=1)` and `minimum(1)` worked along dimension 0, and `const(3)` gave 0. `minimum`, `maximum`, `count` and `order`
+  take only `dim_id=number`, `const` only `value=number`, and `abs` and `rotateRZ` nothing. The name of the argument may be in
+  upper case.
+- `order(dim_id=...)` with a number that is not that of a dimension is refused. -1 still means that there is no time dimension.
 
 **Minimum and maximum of one-dimensional data: valid requests could return a wrong value.**
 - `SS::SUBSET(..., function="minimum(...)")` and `maximum(...)` of data with one dimension could return an unrelated
@@ -301,6 +311,13 @@ macOS any value could arrive wrong.
   errors. Request the other signal itself to get them.
 - Writing structured data (a put of a user-defined structure) is not supported. A server may refuse it, and fields of some
   types (`long`, `unsigned long`, `COMPLEX`, `DCOMPLEX`) can be left out with no error.
+- `SS::SUBSET`:
+  - Options that are misspelled, in upper case, or followed by a space before the `=`, such as `Reform`, `member = "..."` or
+    `function = "..."`, are ignored without an error. Write `reform`, `member="..."` and `function="..."`.
+  - `[-1]` is refused, except for a dimension of length 1, where it gives an empty selection. This also applies to the
+    form `...[-1]`. Use `[-1:]` for the last element.
+  - `abs` does not swap the upper and lower errors of the negative values.
+  - `minimum` and `maximum` do not handle NaN: it is skipped, unless it is the first value compared, and then the result is NaN.
 
 ## 2.10.0 (2026-12-23)
 

@@ -636,8 +636,7 @@ static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADAT
         err = checkDimsBeforeProcessing(data_block);
     }
 
-    // An error can be recorded, or left in the block, by a read that returns 0: the request fails, below
-    if (err == 0 && !cache_hit && data_block->errcode == 0 && udaNumErrors() == 0) {
+    if (err == 0 && !cache_hit) {
         cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
                     CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
     }
@@ -1194,8 +1193,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
                 dims_valid = false;
             }
         }
-        // Nor is a request cached that failed with 0 returned: with the error recorded, or left in the block
-        if (dims_valid && data_block->errcode == 0 && udaNumErrors() == 0) {
+        if (dims_valid) {
             cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
                         CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         }

@@ -1077,6 +1077,72 @@ TEST_CASE("subset functions with a complete argument, a negative one or none", "
     }
 }
 
+TEST_CASE("an argument that a subset function does not know is refused", "[function_arguments]")
+{
+    for (const char* function : {"minimum(1)", "minimum(dim=1)", "minimum(axis=1", "minimum(axis=1, dim_id=1)", "minimum(", "minimum(=1)",
+                                 "maximum(1)", "maximum(dim_id2=1)", "count(0)", "count(dim=0)", "const(3)", "const(val=3)",
+                                 "const(dim_id=0)", "order(1)", "order(value=1)", "abs(1)", "abs(dim_id=0)"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 2, 3);
+        db.order = 1;
+        CHECK(apply_function(db, function) != 0);
+        CHECK(db.rank == 2);
+        CHECK(db.order == 1);
+        CHECK(data_values(db) == V{0, 1, 2, 3, 4, 5});
+    }
+    for (const char* function : {"minimum(DIM_ID=1)", "Minimum( Dim_Id = 1 )", "MINIMUM(dim_id=1)", "minimum(\tdim_id=1)"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        make_rank2(owned.db, 2, 3);
+        REQUIRE(apply_function(owned.db, function) == 0);
+        CHECK(data_values(owned.db) == V{0, 1});
+    }
+    for (const char* function : {"minimum( )", "maximum", "count( )", "const", "abs", "abs()", "abs( )", "order", "constant(value=0)"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        make_rank2(owned.db, 2, 3);
+        CHECK(apply_function(owned.db, function) == 0);
+    }
+}
+
+TEST_CASE("the number of the time dimension follows the dimension that a subset function removes", "[function_dimension]")
+{
+    for (const char* name : {"minimum", "maximum", "count"}) {
+        for (int removed : {0, 1}) {
+            for (int order : {-1, 0, 1}) {
+                CAPTURE(name, removed, order);
+                OwnedBlock owned;
+                make_rank2(owned.db, 2, 3);
+                owned.db.order = order;
+                REQUIRE(apply_function(owned.db, std::string(name) + "(dim_id=" + std::to_string(removed) + ")") == 0);
+                CHECK(owned.db.rank == 1);
+                CHECK(owned.db.order == (order == 1 && removed == 0 ? 0 : order == 0 && removed == 1 ? 0 : -1));
+            }
+        }
+        OwnedBlock owned;
+        make_rank1(owned.db, 3, false);
+        owned.db.order = 0;
+        REQUIRE(apply_function(owned.db, std::string(name) + "(dim_id=0)") == 0);
+        CHECK(owned.db.rank == 0);
+        CHECK(owned.db.order == -1);
+    }
+}
+
+TEST_CASE("the function order names a dimension of the data, or none with -1", "[function_dimension]")
+{
+    for (int order : {-2, -1, 0, 1, 2}) {
+        CAPTURE(order);
+        OwnedBlock owned;
+        make_rank2(owned.db, 2, 3);
+        owned.db.order = 0;
+        const bool known = order >= -1 && order < 2;
+        CHECK((apply_function(owned.db, "order(dim_id=" + std::to_string(order) + ")") == 0) == known);
+        CHECK(owned.db.order == (known ? order : 0));
+    }
+}
+
 TEST_CASE("the minimum or maximum of an empty selection is refused", "[empty_extreme]")
 {
     for (const char* function : {"minimum(dim_id=0)", "maximum(dim_id=0)", "minimum()", "maximum()"}) {

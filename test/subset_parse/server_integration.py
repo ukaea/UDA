@@ -131,9 +131,18 @@ FUNCTIONS_REFUSED = [
       for name in ("minimum", "maximum", "count") for dim_id in ("x", "1x", "", "1.5")),
     (subset("asymerrtest", "1:4", "nonsense()"), "Unknown function"),
     *((subset("asymerrtest", "1:4", f"const(value={value})"), "value must be a number") for value in ("x", "", "1x")),
-    *((subset("asymerrtest", "1:4", f"order(dim_id={dim_id})"), "dim_id must be the number") for dim_id in ("x", "", "1.5")),
+    *((subset("asymerrtest", "1:4", f"order(dim_id={dim_id})"), "dim_id must be the number") for dim_id in ("x", "", "1.5", "1", "-2")),
+    # an argument that the function does not know, or without a name; the request is cut at a comma
+    *((subset("asymerr2dtest", "1:3", function), "takes only the argument dim_id=number") for function in
+      ("minimum(1)", "minimum(dim=1)", "minimum(axis=1, dim_id=1)", "maximum(dim=1)", "count(1)", "order(1)")),
+    *((subset("asymerrtest", "1:4", f"const({argument})"), "takes only the argument value=number") for argument in ("3", "val=3")),
+    (subset("asymerrtest", "1:4", "abs(1)"), "takes no argument"),
+    # dim_id counts the dimensions that reform leaves
+    ('SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [2], reform, function="minimum(dim_id=1)")', "outside the rank bounds"),
 ]
 FUNCTIONS_ACCEPTED = [
+    *((f'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [2], reform, function="minimum{arguments}")', [2], None) for arguments in ("()", "(dim_id=0)")),
+    (subset("asymerr2dtest", "1:3", "minimum(DIM_ID=1)"), [1, 2], None),
     (subset("scalartest", "0", "count()"), [1], None),
     *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "()", "")),
     (subset("asymerrtest", "1:1", "count(dim_id=0)"), [0], None),
