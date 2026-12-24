@@ -58,7 +58,7 @@ struct Reply
 {
     int blocks = 1;
     bool xml = false;     // an XML document rather than an integer
-    bool whole = true;    // or else the document of the last block cannot be read
+    int broken = -1;      // the block whose document cannot be read
 };
 
 // Answers one connection until the client closes it
@@ -110,8 +110,8 @@ void serve(int fd, const Reply& reply)
         }
         for (int i = 0; reply.xml && i < blocks; ++i) {
             int too_long = 1000;    // more than was announced
-            if (reply.whole || i + 1 < blocks ? !exchange(&out, UDA_PROTOCOL_META, XDR_SEND, &data[i])
-                                              : !xdr_int(&out, &too_long) || !xdrrec_endofrecord(&out, 1)) {
+            if (i != reply.broken ? !exchange(&out, UDA_PROTOCOL_META, XDR_SEND, &data[i])
+                                  : !xdr_int(&out, &too_long) || !xdrrec_endofrecord(&out, 1)) {
                 return;
             }
         }
@@ -204,7 +204,7 @@ TEST_CASE("the hierarchical data of each data block is received", "[reply-count]
 
 TEST_CASE("hierarchical data that cannot be received is an error of the call", "[reply-count]")
 {
-    const Server server({1, true, false});
+    const Server server({1, true, 0});
     const int handle = idamGetAPIWithHost("HELP::ping()", "", "127.0.0.1", server.port());
     INFO("handle " << handle << ", its error " << getIdamErrorCode(handle) << " " << getIdamErrorMsg(handle));
     REQUIRE(handle < 0);
@@ -220,6 +220,21 @@ TEST_CASE("hierarchical data that cannot be received is an error of the call", "
 
 TEST_CASE("a batch in which the hierarchical data of one request cannot be received is an error", "[reply-count]")
 {
-    int handles[2] = {-1, -1};
-    CHECK(get_two(Server({2, true, false}), handles) != 0);
+    for (const int broken : {0, 1}) {
+        CAPTURE(broken);
+        const Server server({2, true, broken}, {2, true});
+        int handles[2] = {-1, -1};
+        CHECK(get_two(server, handles) != 0);
+
+        // What is left of the reply is not read: the connection was closed, and the next request makes a new one
+        REQUIRE(get_two(server, handles) == 0);
+        for (const int handle : handles) {
+            REQUIRE(handle >= 0);
+            CHECK(getIdamErrorCode(handle) == 0);
+            const DATA_BLOCK* block = getIdamDataBlock(handle);
+            REQUIRE(block->opaque_block != nullptr);
+            CHECK(std::strcmp(static_cast<const char*>(block->opaque_block), document) == 0);
+            udaFree(handle);
+        }
+    }
 }
