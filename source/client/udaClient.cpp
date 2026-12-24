@@ -670,7 +670,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
     int serverside = 0;
 
 #ifndef FATCLIENT
-    bool allocMetaHeap = false;
     bool extended_batch = false; // The server was asked for, and will send, the BATCH_REPLY layout
     if (batch != nullptr) {
         batch->failed_index = -1;
@@ -1346,10 +1345,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         //------------------------------------------------------------------------------
         // Return Database Meta Data if User Requests it
 
-#ifndef FATCLIENT // <========================== Client Server Code Only
-        allocMetaHeap = false;
-#endif // <===== End of Client Server Only Code
-
 #ifndef FATCLIENT
         if (client_block.get_meta && !extended_batch) { // BATCH_REPLY carries the metadata with each result
 #else
@@ -1362,9 +1357,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                                  &log_struct_list, *private_flags, malloc_source, environment->protocol_version)) != 0) {
                 break;
             }
-#ifndef FATCLIENT // <========================== Client Server Code Only
-            allocMetaHeap = true;
-#endif // <===== End of Client Server Only Code
         }
 
 #ifndef FATCLIENT   // <========================== Client Server Code Only
@@ -1609,6 +1601,13 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
     //------------------------------------------------------------------------------
     // Close all File Handles, Streams, sockets and Free Heap Memory
 
+    // The metadata as received: each data block has its own copy. All null if none were asked for or received
+    free(data_system);
+    free(system_config);
+    free(data_source);
+    free(signal_rec);
+    free(signal_desc);
+
     if (data_received) {
         if (err != 0 && !serverside) {
             // Close Socket & XDR Streams but Not Files
@@ -1665,14 +1664,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         // Abnormal Exit: Return to Client
 
     } else {
-        if (allocMetaHeap) {
-            free(data_system);
-            free(system_config);
-            free(data_source);
-            free(signal_rec);
-            free(signal_desc);
-        }
-
         UDA_LOG(UDA_LOG_DEBUG, "Returning Error %d\n", err);
 
         if (err != 0 && !serverside) {

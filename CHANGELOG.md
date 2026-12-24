@@ -221,6 +221,11 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   already did when the last item failed. The fix is in the server (and in the fat client), so it needs the server
   upgraded. Batches with an error policy (`idamGetBatchAPIEx`) already reported this correctly.
 
+**Metadata of each request (`get_meta`): memory.**
+- A client that sets the property `get_meta`, which is off by default, did not release about 100 kB for each successful
+  get, or for each call of `idamGetBatchAPI`, so a long session kept growing. It now releases it. The metadata returned do
+  not change. The fat client still does not release it.
+
 **Error of a request the client refuses.**
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none. The same applies to
