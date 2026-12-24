@@ -18,6 +18,20 @@
 
 static int recursiveDepth = 0;    // Keep count of recursive calls
 
+// Releases before 2.10.1 neither send nor receive unsigned long long on macOS. A macOS sender goes on leaving it out for
+// protocol 10 and older, so that a macOS client of 2.9 does not take the fields that follow from the wrong place. (A
+// 2.10.0 client has the same protocol version as this release, and a client on Linux gets an error as it always has.)
+static bool leaves_out_ulong64(const XDR* xdrs, int protocolVersion)
+{
+#ifdef __APPLE__
+    return xdrs->x_op == XDR_ENCODE && protocolVersion < UDA_PROTOCOL_2_10;
+#else
+    (void)xdrs;
+    (void)protocolVersion;
+    return false;
+#endif
+}
+
 int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* log_struct_list,
                        USERDEFINEDTYPELIST* userdefinedtypelist, USERDEFINEDTYPE* userdefinedtype,
                        void** data, int datacount, int structRank, int* structShape,
@@ -760,9 +774,9 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                 break;
             }
 
-#ifndef __APPLE__
             case UDA_TYPE_UNSIGNED_LONG64: {
                 UDA_LOG(UDA_LOG_DEBUG, "Type: UNSIGNED LONG LONG\n");
+                if (leaves_out_ulong64(xdrs, protocolVersion)) break;
 
                 if (userdefinedtype->compoundfield[j].pointer) {        // Pointer to Data array
                     if (xdrs->x_op == XDR_DECODE) {                // Allocate Heap for Data
@@ -833,7 +847,6 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                 }
                 break;
             }
-#endif
 
             case UDA_TYPE_CHAR: {
                 UDA_LOG(UDA_LOG_DEBUG, "Type: CHAR\n");
@@ -1492,7 +1505,9 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                     // Must be a voided atomic type
 
-                    if (gettypeof(type) != UDA_TYPE_UNKNOWN) {
+                    const int atomic = gettypeof(type);
+                    if (atomic != UDA_TYPE_UNKNOWN &&
+                        !(atomic == UDA_TYPE_UNSIGNED_LONG64 && leaves_out_ulong64(xdrs, protocolVersion))) {
                         char* z = (char*)*p;
                         rc = rc && xdrAtomicData(logmalloclist, xdrs, type, count, size, &z);        // Must be an Atomic Type
                         *p = (VOIDTYPE)z;

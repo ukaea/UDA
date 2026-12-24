@@ -880,10 +880,8 @@ int xdrAtomicData(LOGMALLOCLIST* logmalloclist, XDR* xdrs, const char* type, int
             return (xdr_vector(xdrs, d, count, sizeof(unsigned short), (xdrproc_t)xdr_u_short));
         case UDA_TYPE_UNSIGNED_INT:
             return (xdr_vector(xdrs, d, count, sizeof(unsigned int), (xdrproc_t)xdr_u_int));
-#ifndef __APPLE__
         case UDA_TYPE_UNSIGNED_LONG64:
             return (xdr_vector(xdrs, d, count, sizeof(unsigned long long), (xdrproc_t) xdr_uint64_t));
-#endif
     }
 #ifdef DEBUG2
     if (xdrs->x_op == XDR_DECODE) {

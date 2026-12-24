@@ -14,6 +14,11 @@ This file lists what to check when upgrading. The client API and ABI changes are
   that arrived incomplete was taken as whole.
 - Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
+- `unsigned long long` fields of a structure are sent and received on macOS as on Linux. A macOS client of a Linux server
+  had received neither the field nor, in many cases, the right values in the fields after it; a Linux client of a macOS
+  server got an error. A macOS server still leaves the field out for clients of 2.9.x and older, as before.
+  **Upgrade a macOS client no later than the macOS server it uses:** a 2.10.0 client on macOS cannot be told from a
+  2.10.1 client, and reads such structures from a 2.10.1 macOS server wrongly, as it already does from any Linux server.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

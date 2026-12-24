@@ -864,17 +864,13 @@ int gettypeof(const char* type)
     if (!strcasecmp(type, "USHORT")) return UDA_TYPE_UNSIGNED_SHORT;
     if (!strcasecmp(type, "UINT")) return UDA_TYPE_UNSIGNED_INT;
     if (!strcasecmp(type, "ULONG")) return UDA_TYPE_UNSIGNED_LONG;
-#ifndef __APPLE__
     if (!strcasecmp(type, "ULONG64")) return UDA_TYPE_UNSIGNED_LONG64;
-#endif
     if (!strcasecmp(type, "UNSIGNED CHAR")) return UDA_TYPE_UNSIGNED_CHAR;
     if (!strcasecmp(type, "UNSIGNED SHORT")) return UDA_TYPE_UNSIGNED_SHORT;
     if (!strcasecmp(type, "UNSIGNED INT")) return UDA_TYPE_UNSIGNED_INT;
     if (!strcasecmp(type, "UNSIGNED LONG")) return UDA_TYPE_UNSIGNED_LONG;
-#ifndef __APPLE__
     if (!strcasecmp(type, "UNSIGNED LONG64")) return UDA_TYPE_UNSIGNED_LONG64;
     if (!strcasecmp(type, "UNSIGNED LONG LONG")) return UDA_TYPE_UNSIGNED_LONG64;
-#endif
     return UDA_TYPE_UNKNOWN;  // Means Non Atomic => User defined structure type
 }
 
