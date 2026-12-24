@@ -4,6 +4,11 @@ This file lists what to check when upgrading. The client API and ABI changes are
 [docs/api_changes.md](docs/api_changes.md), and each release's full notes are its GitHub release text.
 
 <!-- set version/date at tag -->
+## 2.10.1 (unreleased)
+
+- Handling of dimensions with asymmetric errors is more robust.
+
+<!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
 ### Upgrading to 2.10
