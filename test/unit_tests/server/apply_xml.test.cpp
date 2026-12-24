@@ -709,6 +709,40 @@ TEST_CASE("a calibration with a fraction, or that inverts, is refused for intege
     check_fraction_refused<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
 }
 
+TEST_CASE("integer data with no points are not refused", "[applyXML]")
+{
+    closeUdaError();
+    ACTION offset = time_offset(0.5);
+    ACTION axis = time_offset(0.5);
+    axis.timeoffset.method = 1;
+    axis.timeoffset.interval = 0.25;
+    ACTION data = data_calibration(0.5, 0.0, "all");
+    data.calibration.invert = 1;
+    DimensionCalibration dimension(0.5, 0.25);
+    for (bool allocated : {false, true}) {
+        for (bool compressed : {false, true}) {
+            for (ACTION* action : {&offset, &axis, &data, &dimension.action}) {
+                CAPTURE(allocated, compressed, action->actionType);
+                DATA_BLOCK db = make_data<int>(UDA_TYPE_INT, {1});
+                db.data_n = 0;
+                db.dims[0].data_type = UDA_TYPE_INT;
+                db.dims[0].dim_n = 0;
+                db.dims[0].compressed = compressed;
+                if (!allocated) {
+                    free(db.data);
+                    db.data = nullptr;
+                } else if (!compressed) {
+                    db.dims[0].dim = static_cast<char*>(malloc(sizeof(int)));
+                }
+                CHECK(apply(db, *action) == 0);
+                free(db.dims[0].dim);
+                release(db);
+            }
+        }
+    }
+    CHECK(errors_reported() == 0);
+}
+
 TEST_CASE("a refused calibration is reported with every digit of its numbers", "[applyXML]")
 {
     closeUdaError();

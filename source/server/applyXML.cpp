@@ -348,7 +348,7 @@ static int checkCalibration(int type, double factor, double offset, int invert, 
 
 static int calibrateArray(int type, int ndata, double factor, double offset, int invert, char* array, const char* what)
 {
-    if (array == nullptr) {
+    if (array == nullptr || ndata <= 0) {
         return 0;
     }
     if (int err = checkCalibration(type, factor, offset, invert, what)) {
@@ -366,6 +366,9 @@ static int calibrateArray(int type, int ndata, double factor, double offset, int
 // Calibrate the values of a dimension, whether they are in an array or given by a model
 static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
 {
+    if (dim->dim_n == 0) {
+        return 0;       // no points, such as in an empty pulse
+    }
     if (dim->compressed) {
         if (int err = checkCalibration(dim->data_type, cal.factor, cal.offset, cal.invert, "dimension")) {
             return err;
@@ -395,6 +398,9 @@ static int checkTimeOffset(const char* what, double value)
 // Add a time offset to an integer dimension
 static int offsetIntegerDim(DIMS* dim, double offset)
 {
+    if (dim->dim_n == 0) {
+        return 0;
+    }
     if (int err = checkTimeOffset("time offset", offset)) {
         return err;
     }
@@ -566,7 +572,8 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
 
                     if (actions.action[i].timeoffset.method == 1) {
 
-                        if (isInteger(data_block->dims[data_block->order].data_type)) {
+                        if (isInteger(data_block->dims[data_block->order].data_type) &&
+                            data_block->dims[data_block->order].dim_n > 0) {
                             if (int offset_err = checkTimeOffset("time offset", actions.action[i].timeoffset.offset)) {
                                 return offset_err;
                             }
