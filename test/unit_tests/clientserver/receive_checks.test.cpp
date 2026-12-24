@@ -987,3 +987,32 @@ TEST_CASE("the legacy protocol does not count requests that it does not receive"
     CHECK(received.num_requests == 0);
     CHECK(received.requests == nullptr);
 }
+
+TEST_CASE("a data object is received, and one that is not whole is refused", "[receive-checks]")
+{
+    char content[] = "content";
+    char digest[] = "digest";
+    DATA_OBJECT sent = {};
+    sent.objectSize = sizeof(content);
+    sent.object = content;
+    sent.hashLength = sizeof(digest);
+    sent.md = digest;
+    Stream out;
+    REQUIRE(run(out, UDA_PROTOCOL_DATAOBJECT, XDR_SEND, &sent) == 0);
+    DATA_OBJECT received = {};
+
+    SECTION("as sent")
+    {
+        Stream in(out.message());
+        REQUIRE(run(in, UDA_PROTOCOL_DATAOBJECT, XDR_RECEIVE, &received) == 0);
+        CHECK(std::strcmp(received.object, content) == 0);
+        CHECK(std::strcmp(received.md, digest) == 0);
+    }
+    SECTION("with another size, for which there may be no storage")
+    {
+        Stream in(out.message({{1, GENERATE(1000, INT_MAX, -1)}}));
+        CHECK(run(in, UDA_PROTOCOL_DATAOBJECT, XDR_RECEIVE, &received) != 0);
+    }
+    free(received.object);
+    free(received.md);
+}

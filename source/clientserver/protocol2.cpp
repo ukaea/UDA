@@ -315,6 +315,11 @@ static int handle_dataobject(XDR* xdrs, int direction, const void* str)
             if (data_object->hashLength > 0) {
                 data_object->md = (char*)malloc(data_object->hashLength * sizeof(char));
             }
+            if ((data_object->objectSize > 0 && data_object->object == nullptr) ||
+                (data_object->hashLength > 0 && data_object->md == nullptr)) {
+                err = UDA_PROTOCOL_ERROR_22;
+                break;
+            }
             if (!xdr_data_object2(xdrs, data_object)) {
                 err = UDA_PROTOCOL_ERROR_22;
                 break;
