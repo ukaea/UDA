@@ -57,7 +57,8 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   counted only the first dimension, so the client received part of the data; with a rank of 0 the count was undefined.
   It returns an error for more elements than a data block can describe, for a negative rank or extent, and for a size in
   bytes that does not match: smaller than the rank and shape need, or larger than one element for a rank of 0 (strings
-  excepted). An array passed with a rank of 0 has to give its rank and shape.
+  excepted). An array passed with a rank of 0 has to give its rank and shape. This includes `CAPNP` and `OPAQUE` data: a
+  plugin that returns such a block of bytes with a rank of 0 must now give a rank of 1 and the number of bytes as the shape.
 
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
