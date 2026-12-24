@@ -11,6 +11,7 @@
 #define NO_SERVER_SPECIFIED         18004
 #define UDA_BATCH_UNSUPPORTED       18006
 #define UDA_INVALID_BATCH_ARGUMENT  18007
+#define UDA_INVALID_ERROR_MODEL     18009   // more error model parameters than there can be
 
 //-------------------------------------------------------
 // Fatal Server Errors

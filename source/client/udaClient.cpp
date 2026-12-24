@@ -506,6 +506,12 @@ int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desy
     return index;
 }
 
+static const char* receiveErrorMessage(int err)
+{
+    return err == UDA_INVALID_ERROR_MODEL ? "The server sent an invalid error model: it has too many parameters"
+                                          : "Protocol 2 Error (Failure Receiving Data Block)";
+}
+
 // Reads the reply to a request sent with CLIENTFLAG_BATCH_REPLY (docs/protocol/protocol-11.md): the data block
 // list, one block per request in request order, then, if metadata was requested, one slot per block, then the
 // hierarchical data of the blocks that succeeded. A block with errcode != 0 is a failed request and carries no data;
@@ -518,7 +524,7 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
     DATA_BLOCK_LIST received{};
     int err = receiveDataBlockList(input, &received, version, request_block->num_requests);
     if (err != 0) {
-        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error (Failure Receiving Data Block)");
+        addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, receiveErrorMessage(err));
         return err;
     }
 
@@ -1349,7 +1355,7 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                              &log_struct_list, *private_flags, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Protocol 2 Error (Failure Receiving Data Block)\n");
 
-            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Protocol 2 Error (Failure Receiving Data Block)");
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, receiveErrorMessage(err));
             break;
         }
 

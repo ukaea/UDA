@@ -84,7 +84,7 @@ std::vector<int> model_fields(Part part)
 // A reply with an error model for the signal and for its one dimension, with the maximum number of parameters unless
 // another is given. (A negative number is sent as it is, with no parameters, by the ordinary encoder.)
 std::vector<char> encoded_reply(Decoder decoder, int version, int signal_count = MAXERRPARAMS,
-                                int dimension_count = MAXERRPARAMS)
+                                int dimension_count = MAXERRPARAMS, int data_n = 3)
 {
     int data[3] = {10, 20, 30};
     short coordinates[3] = {1, 5, 7};
@@ -99,10 +99,10 @@ std::vector<char> encoded_reply(Decoder decoder, int version, int signal_count =
     DATA_BLOCK block;
     initDataBlock(&block);
     block.data_type = UDA_TYPE_INT;
-    block.data_n = 3;
+    block.data_n = data_n;
     block.data = reinterpret_cast<char*>(data);
-    block.rank = 1;
-    block.dims = &dim;
+    block.rank = data_n > 0 ? 1 : 0;
+    block.dims = data_n > 0 ? &dim : nullptr;
     block.error_model = ERROR_MODEL_DEFAULT;
     block.error_param_n = signal_count;
     for (int i = 0; i < MAXERRPARAMS; ++i) {
@@ -220,11 +220,7 @@ TEST_CASE("a received error model with too many parameters is refused", "[protoc
     set_count(wire, part, count);
     DATA_BLOCK_LIST list{};
     const int rc = receive(wire, decoder, version, &list);
-    if (decoder == Decoder::protocol2) {
-        CHECK(rc == UDA_PROTOCOL_ERROR_2);    // of the list, whatever is wrong with a block of it
-    } else {
-        CHECK(rc == (part == Part::signal ? UDA_PROTOCOL_ERROR_61 : UDA_PROTOCOL_ERROR_63));
-    }
+    CHECK(rc == UDA_INVALID_ERROR_MODEL);
     // Refused there and then: nothing that follows the model was read
     REQUIRE(list.count == 1);
     if (part == Part::signal) {
@@ -233,5 +229,22 @@ TEST_CASE("a received error model with too many parameters is refused", "[protoc
         REQUIRE(list.data[0].dims != nullptr);
         CHECK(list.data[0].dims[0].dim == nullptr);
     }
+    freeDataBlockList(&list);
+}
+
+// No parameters follow a reply without data, whatever number it gives
+TEST_CASE("a received reply without data has no error model parameters", "[protocol][error_model]")
+{
+    const Decoder decoder = GENERATE(Decoder::protocol, Decoder::protocol2);
+    const int version = decoder == Decoder::protocol ? 6 : GENERATE(8, 11);
+    const int count = GENERATE(-1, MAXERRPARAMS + 1, 1000000);
+    INFO("count " << count << ", version " << version);
+
+    DATA_BLOCK_LIST list{};
+    REQUIRE(receive(encoded_reply(decoder, version, count, 0, 0), decoder, version, &list) == 0);
+    REQUIRE(list.count == 1);
+    CHECK(list.data[0].data_n == 0);
+    CHECK(list.data[0].error_model == ERROR_MODEL_DEFAULT);
+    CHECK(list.data[0].error_param_n == 0);
     freeDataBlockList(&list);
 }

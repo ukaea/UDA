@@ -34,6 +34,7 @@
 #include "protocolXML.h"
 #include "udaErrors.h"
 #include "errorLog.h"
+#include "errorParams.h"
 
 #ifdef SERVERBUILD
 #  include <server/serverStartup.h>
@@ -204,6 +205,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         err = UDA_PROTOCOL_ERROR_61;
                         break;
                     }
+                    if ((err = uda::checkErrorParams(data_block)) != 0) break;
 
                     // Check client/server understands new data types
                     // direction == XDR_RECEIVE && protocolVersion == 3 Means Client receiving data from a
@@ -246,6 +248,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                             err = UDA_PROTOCOL_ERROR_63;
                             break;
                         }
+                        if ((err = uda::checkDimErrorParams(data_block)) != 0) break;
 
                         if (protocolVersion < 3) {
                             for (unsigned int i = 0; i < data_block->rank; i++) {
