@@ -91,6 +91,21 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   of parameters still means none, and is now reported as 0.
 - Handling of dimensions with asymmetric errors is more robust.
 
+### Installing, packaging and Python
+
+- **GitHub's source archive of a release now builds with the release's version.** The 2.10.0 archive
+  (`2.10.0.tar.gz` or `.zip`) builds as 2.9.3.106; see "Known issues in 2.10.0" below. An archive that does not record
+  a version (made by `git archive` before git 2.35, or without the release tags) now stops at configure with a message
+  that says so.
+- **The Python package `uda` requires the `pyuda` of its own version.** Before, it accepted any `pyuda`. `uda` is only
+  the old name for `pyuda`: to upgrade `pyuda` alone, uninstall `uda` and import `pyuda`.
+- **`pyuda.__version__` is the version of the installed package.** Nothing changes for a release. A development build
+  reports, for example, `2.10.0.post5.dev…` rather than `2.10.0.5`. `pyuda.__version_info__` stays numeric.
+- **Release candidates** are tagged `X.Y.ZrcN` and published on TestPyPI only (see
+  [Test a release candidate](docs/client_installation/python.md#test-a-release-candidate)). Their `.deb` and `.rpm` have
+  version `X.Y.Z~rcN`, which the release upgrades, and the `.tar.gz` is `uda-install-X.Y.ZrcN`. The C library and
+  the server still report `X.Y.Z`.
+
 ### Known issues in 2.10.1
 
 - On Windows clients, some axes of native `long` type give error 44. This is fixed in 2.11.
@@ -344,6 +359,16 @@ These changes take effect as soon as a site upgrades from 2.9.x. For API and ABI
   such a connection; killing it frees its slot (and ends the session if it was a real client). Plain-TCP servers
   drop a silent peer after 10 minutes, but a peer that sends slowly, or asks for a long timeout, can hold a
   process in the same way.
+- **GitHub's source archive of 2.10.0 builds as version 2.9.3.106.** The code is that of 2.10.0, and so are the library
+  file names, the ABI version and the protocol. Clones of the repository, the release's packages and the PyPI wheels are
+  not affected. In a build from the archive:
+  - `getUdaBuildVersion()`, the server's `HELP` plugin, `version.h`, the environment module and `pyuda.__version__` report
+    2.9.3.106 (pip lists `2.9.3.post106.dev…`);
+  - `find_package(UDA 2.10)`, `pkg-config --atleast-version=2.10 uda-client` and `pyuda>=2.10` are not satisfied;
+  - a `.deb` built from it has version 2.9.3 and an `.rpm` 2.9.3.106, so package managers take it for older than 2.10.0.
+
+  Build 2.10.0 from a clone, or change the `GIT_ARCHIVE_DESCRIBE` line of the archive's `CMakeLists.txt` to
+  `set( GIT_ARCHIVE_DESCRIBE [[2.10.0]] )` before configuring.
 
 ## Earlier releases
 

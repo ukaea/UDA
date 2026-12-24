@@ -1,9 +1,14 @@
 name: build and upload wheels
 
 # Wheels are built for PRs targeting develop and pushes to develop, main, release branches and tags.
-# PRs build artifacts only; TestPyPI publication runs on configured push events.
-# Production PyPI publication runs only on tag pushes.
+# check_wheels then requires every expected file (scripts/ci/check-wheels.py) before anything is uploaded:
+#  - tag X.Y.Z exactly: TestPyPI and production PyPI
+#  - tag X.Y.ZrcN or X.Y.Z-rcN: TestPyPI, as X.Y.ZrcN
+#  - push to a branch above: TestPyPI, with a development version; skipped on a commit that has a release tag
+#  - any other tag, a PR, or a run started by hand (a rehearsal, every platform): nothing
+# How to cut a release or a release candidate: docs/development/releases.md
 on:
+  workflow_dispatch:
   push:
     tags:
       - '*'
@@ -17,8 +22,12 @@ on:
 
 # prevent duplicate CI runs from separate triggers
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}${{ github.event_name == 'workflow_dispatch' && '-rehearsal' || '' }}
   cancel-in-progress: true
+
+env:
+  # The Linux arm64 wheels are built under emulation, which is slow: only for tags and rehearsals
+  BUILD_LINUX_ARM64: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   build_wheels:
@@ -31,10 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         build-platform:
-          # ubuntu/aarch64 emulation and manylinux2014 are both slow running builds 
-          # which are only executed on push to tag. 
-          # Test wheels are also generated for the other platforms (and uploaded to testpypi)
-          # on pushes to release branches and to main
+          # Every platform is built on each run, except ubuntu/aarch64 (see BUILD_LINUX_ARM64)
           - [ubuntu-latest, x86_64, manylinux2014_x86_64, 0.0]
           - [ubuntu-latest, x86_64, manylinux_2_28_x86_64, 0.0]
           - [ubuntu-latest, aarch64, manylinux_2_28_aarch64, 0.0]
@@ -51,7 +57,7 @@ jobs:
 
       - name: Set up QEMU
         if: runner.os == 'Linux'
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: all
 
@@ -155,7 +161,7 @@ jobs:
          
       - name: build windows wheels
         if: runner.OS == 'Windows'
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           package-dir: ${{github.workspace}}/install/python_installer
           config-file: ${{github.workspace}}/install/python_installer/pyproject.toml
@@ -176,7 +182,7 @@ jobs:
       # startsWith(github.ref, 'refs/tags/')
         if: >
           startswith(matrix.build-platform[2], 'manylinux2014') 
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
@@ -238,12 +244,10 @@ jobs:
             cp -r /usr/local/python_installer/* /project/source/wrappers/python/ 
 
       - name: Build manylinux_2_28 wheels
-      # hardware emulation for ubuntu on arm64 archiecture is much slower. Do not run that case except for push to tag.
         if: >
-          startswith(matrix.build-platform[2], 'manylinux_2_28') && 
-          ! ( startswith(matrix.build-platform[1], 'aarch64') && 
-          !startsWith(github.ref, 'refs/tags/') )
-        uses: pypa/cibuildwheel@v4.3.5
+          startswith(matrix.build-platform[2], 'manylinux_2_28') &&
+          (matrix.build-platform[1] != 'aarch64' || env.BUILD_LINUX_ARM64 == 'true')
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
@@ -309,7 +313,7 @@ jobs:
 
       - name: Build macos wheels
         if: runner.os == 'macOS'
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           package-dir: ./source/wrappers/python
           config-file: ./source/wrappers/python/pyproject.toml
@@ -323,7 +327,7 @@ jobs:
       - name: upload pyuda cibw build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}
+          name: cibw-wheels-${{ strategy.job-index }}
           path: ./wheelhouse/*.whl
 
       # only build dummy uda package on a single runner (pure python)
@@ -344,11 +348,58 @@ jobs:
           name: uda-wheels
           path: ${{github.workspace}}/source/wrappers/python/uda/dist/*
 
-  
+  # GitHub's source archive of a tag takes its version from git archive, which can differ from the tag if the tag is not
+  # annotated (docs/development/releases.md). Uploads wait for this, so that such a tag can still be replaced.
+  check_tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check that a source archive of a release or release candidate tag has its version
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]+)?$ ]] || exit 0
+          git fetch --force origin '+refs/tags/*:refs/tags/*'    # checkout can leave an annotated tag as a lightweight one
+          recorded=$(git archive "$GITHUB_REF" CMakeLists.txt | tar -xOf - | sed -n 's/^set( GIT_ARCHIVE_DESCRIBE \[\[\(.*\)\]\] )$/\1/p')
+          echo "git archive records: $recorded"
+          [ "$recorded" = "$GITHUB_REF_NAME" ] || { echo "::error::expected $GITHUB_REF_NAME, found $recorded"; exit 1; }
+
+  # Every upload depends on this job. Its outputs say where the packages may go (see check-wheels.py): "release" (PyPI)
+  # is true only for a tag that is exactly X.Y.Z.
+  check_wheels:
+    needs: [build_wheels, check_tag]
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      testpypi: ${{ steps.check.outputs.testpypi }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          # unpacks the artifacts of both packages into dist/
+          path: dist
+          merge-multiple: true
+
+      - name: Test the check and the version numbering
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install packaging
+          "$RUNNER_TEMP/venv/bin/python" scripts/ci/test_check_wheels.py
+          "$RUNNER_TEMP/venv/bin/python" scripts/ci/test_determine_version.py
+
+      - name: Check that every expected file was built, with the right version
+        id: check
+        run: |
+          args=()
+          [ "$BUILD_LINUX_ARM64" = true ] || args+=(--no-arm64)
+          python3 scripts/ci/check-wheels.py dist "$GITHUB_REF" "${args[@]}"
+
   upload_pypi:
     # only upload to pypi for tagged releases
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: build_wheels
+    if: github.event_name == 'push' && needs.check_wheels.outputs.release == 'true'
+    needs: check_wheels
     runs-on: ubuntu-latest
     environment: 
       name: pypi
@@ -363,12 +414,12 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   upload_test_pypi:
-    # Publish test wheels only for configured push events, never for pull requests.
-    if: github.event_name == 'push'
-    needs: build_wheels
+    # Publish development versions from the configured branches, release candidates and releases.
+    if: github.event_name == 'push' && needs.check_wheels.outputs.testpypi == 'true'
+    needs: check_wheels
     runs-on: ubuntu-latest
     environment: 
       name: testpypi
@@ -382,7 +433,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true
@@ -392,9 +443,9 @@ jobs:
           attestations: false
 
   upload_dummy_repo_to_pypi:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && needs.check_wheels.outputs.release == 'true'
     # only upload dummy repo if normal one exists
-    needs: upload_pypi
+    needs: [check_wheels, upload_pypi]
     runs-on: ubuntu-latest
     environment: 
       name: pypi
@@ -407,7 +458,7 @@ jobs:
           name: uda-wheels
           path: dist
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://upload.pypi.org/legacy/
           verbose: true
@@ -428,7 +479,7 @@ jobs:
           name: uda-wheels
           path: dist
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           verbose: true

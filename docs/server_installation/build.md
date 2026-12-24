@@ -44,7 +44,7 @@ git checkout 2.10.0     # a release tag; omit to build the default branch
 ```
 
 Keep the `.git` directory: the build takes the version from `git describe`. A GitHub source archive of a release
-tag works too.
+tag works too, except that the 2.10.0 archive builds as version 2.9.3.106: use a clone for 2.10.0.
 
 ## 2. Install the dependencies
 

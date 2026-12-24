@@ -31,9 +31,10 @@ set( Boost_USE_MULTITHREADED OFF )
 ########################################################################################################################
 # Version and Machine information
 
-# Set VERSION and FULL_VERSION from `git describe`
-# but use git export attribute for release tarballs 
-set( GIT_ARCHIVE_DESCRIBE [[$Format:%(describe)$]] )
+# Set VERSION, UDA_VERSION_PRERELEASE and UDA_PYTHON_VERSION from `git describe`
+# but use git export attribute for release tarballs. git archive replaces the text in the brackets with the output of
+# git describe; tags=true makes it accept lightweight tags (git 2.35 or later). It does so only once in an archive.
+set( GIT_ARCHIVE_DESCRIBE [[$Format:%(describe:tags=true)$]] )
 include( DetermineVersion )
 
 project( uda VERSION ${VERSION} )

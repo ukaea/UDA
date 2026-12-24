@@ -288,6 +288,15 @@ jobs:
             echo "the TLS mode test was skipped or did not run"; exit 1
           fi
 
+      # The other tests that start a real server (inetd style). run-ctest.sh fails if one is not registered or skips
+      # (TlsSwitch does without the openssl tool). TlsSwitch is registered only in a build with TLS.
+      - name: Run server integration tests
+        if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
+        run: |
+          tests=(Plugin_load_failure {SubsetParse,CompressDims,NullDims,WideDims}_server_integration)
+          if [ "${{ matrix.ssl }}" = ON ]; then tests+=(TlsSwitch_server_integration); fi
+          scripts/ci/run-ctest.sh build/test "${tests[@]}"
+
       - name: Test Landlock policy rejection without support
         if: matrix.os == 'macos-latest' && matrix.client-only == 'OFF'
         run: ctest --test-dir build/test -R Landlock_server_plugin_disabled --output-on-failure --no-tests=error
@@ -384,7 +393,7 @@ jobs:
       # plain TCP and, on the ssl=ON job, TLS; checks the SIGURG exit status.
       - name: Run session-abort tests
         if: matrix.os == 'ubuntu-latest'
-        run: ctest --test-dir build/test -R SessionCancel --output-on-failure
+        run: scripts/ci/run-ctest.sh build/test SessionCancel_plain ${{ matrix.ssl == 'ON' && 'SessionCancel_tls' || '' }}
 
       # Authentication tests (uda-8xg.70). AuthE2eTls is the one with no plaintext override: a real token over TLS,
       # claims read by a plugin. AuthHandshakeToken (token attached once per connection) deliberately uses the
@@ -450,7 +459,7 @@ jobs:
       # this, as udaserver.sh sends its stdout to a log file.
       - name: Run lazy plugin loading constructor-output test
         if: matrix.os == 'ubuntu-latest'
-        run: ctest --test-dir build/test -R LazyCtorOutput --output-on-failure
+        run: scripts/ci/run-ctest.sh build/test LazyCtorOutput
 
       # The same plugin suites with lazy plugin loading (UDA_PLUGIN_LAZY_LOAD=1): the server opens each plugin library at
       # its first use. The server sources udaserver.cfg for every connection, so the setting applies to the next request.

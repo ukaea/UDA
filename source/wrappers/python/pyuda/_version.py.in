@@ -1,2 +1,4 @@
-__version__ = '@PROJECT_VERSION@'
-__version_info__ = tuple(int(i) for i in __version__.split('.') if i.isdigit())
+__version__ = '@UDA_PYTHON_VERSION@'
+# The version of the UDA libraries: numeric, so without a release candidate suffix
+__library_version__ = '@PROJECT_VERSION@'
+__version_info__ = tuple(int(i) for i in __library_version__.split('.'))

@@ -35,12 +35,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up MATLAB
-        uses: matlab-actions/setup-matlab@v3
+        uses: matlab-actions/setup-matlab@31e8a613854930ab264642ff7484d4461689f95c # v3.2.1
         with:
           release: R2023a
 
       - name: Package the core toolbox
-        uses: matlab-actions/run-command@v3
+        uses: matlab-actions/run-command@6ae2bf9f18a9a17cac2dea4f3b7c57b15ab36fde # v3.4.1
         with:
           command: >-
             addpath("source/wrappers/matlab");
@@ -111,7 +111,7 @@ jobs:
           echo "PYUDA_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
 
       - name: Set up MATLAB
-        uses: matlab-actions/setup-matlab@v3
+        uses: matlab-actions/setup-matlab@31e8a613854930ab264642ff7484d4461689f95c # v3.2.1
         with:
           release: R2023a
 
@@ -133,7 +133,7 @@ jobs:
           echo "Moved aside $lib"
 
       - name: Run the server-independent MATLAB tests
-        uses: matlab-actions/run-command@v3
+        uses: matlab-actions/run-command@6ae2bf9f18a9a17cac2dea4f3b7c57b15ab36fde # v3.4.1
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/uda_install/lib
         with:
