@@ -14,6 +14,9 @@ __untransferred_types = {
     14: ("DCOMPLEX", "use an array of float or double"),
 }
 
+# Those that are: char, short, int, unsigned int, float, double, unsigned char and short, (unsigned) long long, strings
+__transferred_types = (1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 17, 99)
+
 
 cdef object untransferred_reason(uda.NTREE* node, uda.COMPOUNDFIELD* field):
     """Why the field has no data because of its type, or None if its type is transferred"""
@@ -23,7 +26,7 @@ cdef object untransferred_reason(uda.NTREE* node, uda.COMPOUNDFIELD* field):
     untransferred = __untransferred_types.get(field.atomictype)
     if untransferred is None:
         # A structure held by value has a child node, unless its type was not declared
-        if field.atomictype != 0 or field.pointer:
+        if field.atomictype in __transferred_types or field.pointer:
             return None
         for i in range(node.branches):
             if string.strcmp(node.children[i].name, field.name) == 0:

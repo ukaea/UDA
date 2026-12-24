@@ -2521,7 +2521,7 @@ static const COMPOUNDFIELD* untransferred_field(const NTREE* node, const char* t
         const COMPOUNDFIELD& field = type->compoundfield[i];
         if (strcmp(field.name, target) != 0) continue;
         if (untransferred_atomic_type(field) != nullptr) return &field;
-        if (field.atomictype != UDA_TYPE_UNKNOWN || field.pointer || !strcmp(field.type, "void")) return nullptr;
+        if (transferred_atomic_type(field) || field.pointer || !strcmp(field.type, "void")) return nullptr;
         for (int j = 0; j < node->branches; j++) {
             if (!strcmp(node->children[j]->name, target)) return nullptr;
         }

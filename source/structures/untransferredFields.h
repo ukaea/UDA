@@ -25,6 +25,29 @@ inline const char* untransferred_atomic_type(const COMPOUNDFIELD& field)
     }
 }
 
+// Whether xdrUserDefinedData has a case for the field's atomic type. A field of any other type is sent only if its type name
+// is that of a declared structure
+inline bool transferred_atomic_type(const COMPOUNDFIELD& field)
+{
+    switch (field.atomictype) {
+        case UDA_TYPE_CHAR:
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_INT:
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_CHAR:
+        case UDA_TYPE_UNSIGNED_SHORT:
+        case UDA_TYPE_UNSIGNED_INT:
+        case UDA_TYPE_UNSIGNED_LONG64:
+        case UDA_TYPE_FLOAT:
+        case UDA_TYPE_DOUBLE:
+        case UDA_TYPE_STRING:
+        case UDA_TYPE_STRING2:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Why the field has no data, and what the author of the plugin can do
 inline std::string untransferred_reason(const COMPOUNDFIELD& field)
 {

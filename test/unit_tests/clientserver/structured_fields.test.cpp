@@ -211,6 +211,8 @@ const Case CASES[] = {
     {"COMPLEX", UDA_TYPE_COMPLEX, "type COMPLEX.", "float or double"},
     {"DCOMPLEX", UDA_TYPE_DCOMPLEX, "type DCOMPLEX.", "float or double"},
     {"UNDECLARED", UDA_TYPE_UNKNOWN, "type UNDECLARED.", "long long"},
+    {"UNDECLARED", UDA_TYPE_ENUM, "type UNDECLARED.", "long long"},    // an atomic type that has no place in a structure
+    {"UNDECLARED", UDA_TYPE_COMPOUND, "type UNDECLARED.", "long long"},
 };
 
 // A structure received over memory that was used before, with its tree
@@ -237,7 +239,7 @@ struct Received
         addCompoundField(&inner, field("value", "int", UDA_TYPE_INT, 0, 1, sizeof(int), 0));
         addUserDefinedType(&types, inner);
 
-        const bool declared = c.atomictype != UDA_TYPE_UNKNOWN;
+        const bool declared = std::string(c.type) != "UNDECLARED";
         const int size = declared ? static_cast<int>(getsizeof(&types, c.type)) : 8;
         USERDEFINEDTYPE t;
         initUserDefinedType(&t);
@@ -252,7 +254,7 @@ struct Received
             std::memset(in.pointer, 1, 64);
             addMalloc(&sent, in.pointer, 2, size, c.type);
         }
-        addCompoundField(&t, field("inner", "INNER", UDA_TYPE_UNKNOWN, 0, 1, sizeof(Inner), offsetof(Untransferred, inner)));
+        addCompoundField(&t, field("inner", "INNER", c.atomictype == UDA_TYPE_COMPOUND ? UDA_TYPE_COMPOUND : UDA_TYPE_UNKNOWN, 0, 1, sizeof(Inner), offsetof(Untransferred, inner)));
         addCompoundField(&t, field("after", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(Untransferred, after)));
         addUserDefinedType(&types, t);
 
@@ -339,7 +341,7 @@ TEST_CASE("a field of a type that is not transferred is an error to read, and th
     CHECK(filled == 7);
     CHECK(only_error() == message);
 
-    if (c.atomictype != UDA_TYPE_UNKNOWN) {
+    if (std::string(c.type) != "UNDECLARED") {
         CHECK(getNodeStructureComponentData(&r.mallocs, r.tree, "absent_pointer") == nullptr);
         CHECK(only_error().find("Field absent_pointer ") != std::string::npos);
         CHECK(castNodeStructureComponentDatatoFloat(&r.mallocs, r.tree, "absent_pointer") == nullptr);
@@ -353,7 +355,7 @@ TEST_CASE("a field of a type that is not transferred is an error to read, and th
     CHECK(*r.get_int("after") == 22);
     CHECK(r.get_int("not_a_field") == nullptr);    // as before: no such field is not an error
     CHECK(udaNumErrors() == 0);
-    if (c.atomictype != UDA_TYPE_UNKNOWN) {
+    if (std::string(c.type) != "UNDECLARED") {
         printNodeStructure(&r.mallocs, r.tree);
         CHECK(udaNumErrors() == 0);
     }
