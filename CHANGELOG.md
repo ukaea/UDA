@@ -385,7 +385,7 @@ macOS any value could arrive wrong.
 
 ### Known issues in 2.10.1
 
-- On Windows clients, some axes of native `long` type give error 44. This is fixed in 2.11.
+- On Windows clients, some axes of native `long` type give error 44. A fix is planned for 2.11.
 - When a composite signal takes one of its dimensions from another signal and the errors of that dimension are
   asymmetric, they are dropped without an error or a warning, as in earlier releases: the dimension arrives with no
   errors. Request the other signal itself to get them.
