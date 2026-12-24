@@ -384,6 +384,8 @@ macOS any value could arrive wrong.
   - A second bracket, as in `SS::SUBSET("...", [1:3][2])`, is ignored without an error. Write both parts in one,
     `[1:3, 2]`.
   - `abs` does not swap the upper and lower errors of the negative values.
+  - `const` removes the errors of the data but leaves the flag for asymmetric errors set, as in 2.10.0. Do not rely on
+    `getIdamErrorAsymmetry()` for its result.
   - `minimum` and `maximum` do not handle NaN: it is skipped, unless it is the first value compared, and then the result is NaN.
 - A structure field that is a pointer to a type the plugin did not declare is null at the client, with no error there.
   The server logs a warning. Declare the type in the plugin.
@@ -393,6 +395,13 @@ macOS any value could arrive wrong.
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
+- Errors of data and dimensions that have none, in 2.10.0 too:
+  - For string data, `getIdamError()` returns an array that was never set. Do not read it. `getIdamFloatError()` gives zeros.
+  - For a dimension of type `char`, the errors are 32 instead of 0.
+- `getIdamSystemConfig()` always returns null, also when the property `get_meta` is set. This is so in earlier releases too.
+- A plugin that reports success with a rank above 0 but no dimensions ends the server process of that connection, and the
+  client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
+  rank to 0.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
 - Structured data requested through another UDA server (`UDA::get()`) fails with an error ("Unknown package Type control
   option") when the inner server, which has the data, is 2.7.0 or later, this release included. Request the data
