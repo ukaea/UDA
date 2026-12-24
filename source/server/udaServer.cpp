@@ -1189,6 +1189,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         }
 
         if ((err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list)) != 0) {
+            first_err = first_err != 0 ? first_err : err;
             reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;    // the error is on the error stack, and nothing is cached
         }
