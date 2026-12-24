@@ -490,6 +490,9 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
         }
 
         if (operation[0] == '#') {            // Reshape Operation - Highest array position (last value)
+            if (dim->dim_n < 1) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "an empty dimension has no last element");
+            }
             start = dim->dim_n - 1;
             end = dim->dim_n;
             reshape = 1;
@@ -654,9 +657,11 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
 
 int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
 {
-    int rank = data_block->rank;
-    for (int j = 0; j < rank; j++) {
-        if (data_block->dims[j].dim_n <= 1) {
+    int j = 0;
+    while (j < (int)data_block->rank) {
+        if (data_block->dims[j].dim_n > 1) {
+            j++;
+        } else {            // the next dimension takes this place, so look at it again
             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "Reforming Dimension %d\n", j);
 
             data_block->dims[j].compressed = 0;
@@ -669,7 +674,7 @@ int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
             if (data_block->dims[j].offs != nullptr) free(data_block->dims[j].offs);
             if (data_block->dims[j].ints != nullptr) free(data_block->dims[j].ints);
 
-            for (int k = j + 1; k < rank; k++) {
+            for (int k = j + 1; k < (int)data_block->rank; k++) {
                 data_block->dims[k - 1] = data_block->dims[k];            // Shift array contents
             }
 
@@ -687,6 +692,18 @@ int reform_data(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block)
     return 0;
 }
 
+// Is the name of a function's argument followed by "= value)"?
+static bool has_value(const char* argument)
+{
+    const char* value = strchr(argument, '=');
+    return value != nullptr && strchr(value, ')') != nullptr;
+}
+
+#define THROW_IF_NO_VALUE(DIAG, ARGUMENT) \
+    if (!has_value(ARGUMENT)) { \
+        UDA_DIAG_THROW_ERROR(DIAG, 999, "Function Syntax Error: an argument must have the form name=value and be followed by )"); \
+    }
+
 int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     int dim_id = 0;
@@ -694,6 +711,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank >= 1) {
         char* p1 = strstr(subset.function, "dim_id");
         if (p1 != nullptr) {
+            THROW_IF_NO_VALUE(diag, p1)
             char* p3, * p2 = strchr(p1, '=');
             p2[0] = ' ';
             p3 = strchr(p2, ')');
@@ -712,6 +730,10 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
         UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
                 data_block->rank);
         UDA_DIAG_THROW_ERROR(diag, 999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
+    }
+
+    if (data_block->data_n < 1 || data_block->data == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "An empty selection has no minimum or maximum");
     }
 
     switch (data_block->data_type) {
@@ -882,6 +904,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank >= 1) {
         char* p1 = strstr(subset.function, "dim_id");
         if (p1 != nullptr) {
+            THROW_IF_NO_VALUE(diag, p1)
             char* p3, * p2 = strchr(p1, '=');
             p2[0] = ' ';
             p3 = strchr(p2, ')');
@@ -900,6 +923,10 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
         UDA_DIAG_LOG(diag, UDA_LOG_ERROR, "Function Syntax Error -  dim_id = %d,  Rank = %d\n", dim_id,
                 data_block->rank);
         UDA_DIAG_THROW_ERROR(diag, 999, "The dimension ID identified via the subset function is outside the rank bounds of the array!");
+    }
+
+    if (data_block->data_n < 1 || data_block->data == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "An empty selection has no minimum or maximum");
     }
 
     switch (data_block->data_type) {
@@ -1064,9 +1091,13 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     return 0;
 }
 
+// Returns non-zero, with the data as they were, if the function names a dimension that cannot be counted
 int apply_count(SUBSET subset, DATA_BLOCK* data_block)
 {
     char* p1 = strstr(subset.function, "dim_id");
+    if (p1 != nullptr && (data_block->rank < 1 || !has_value(p1))) {
+        return 999;
+    }
     auto count = (unsigned int*)malloc(sizeof(unsigned int));
     if (p1 == nullptr) {
         count[0] = (unsigned int)data_block->data_n;
@@ -1164,6 +1195,9 @@ int apply_const(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_blo
 {
     double value = 0.0;                    // Zero data default
     char* p1 = strstr(subset.function, "value");
+    if (p1 != nullptr) {
+        THROW_IF_NO_VALUE(diag, p1)
+    }
     strcpy(data_block->data_label, subset.function);
 
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
@@ -1221,6 +1255,7 @@ int apply_order(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_blo
     char* p1 = strstr(subset.function, "dim_id");
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
     if (p1 != nullptr) {
+        THROW_IF_NO_VALUE(diag, p1)
         char* p3, * p2 = strchr(&p1[5], '=');
         p2[0] = ' ';
         p3 = strchr(p2, ')');
@@ -1333,7 +1368,10 @@ int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     }
 
     if (STR_ISTARTSWITH(subset.function, "count")) {        // Single scalar result
-        return apply_count(subset, data_block);
+        if (apply_count(subset, data_block) != 0) {
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function count: the data have no such dimension, or the argument is incomplete");
+        }
+        return 0;
     }
 
     if (STR_ISTARTSWITH(subset.function, "abs")) {            // Absolute value

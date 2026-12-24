@@ -111,3 +111,55 @@ TEST_CASE("a replaced composite dimension has no errors when those of its source
     CHECK(dim.errhi == nullptr);
     CHECK(dim.errlo == nullptr);
 }
+
+TEST_CASE("a composite dimension that one of the signals does not have is refused", "[server][composite]")
+{
+    // to_dim, from_dim; from_dim -1 takes the data of the other signal
+    const int cases[][2] = {{2, 0}, {0, 1}, {2, -1}};
+    for (const auto& c : cases) {
+        CAPTURE(c[0], c[1]);
+        // each block has one more entry than its rank says, so that using it is seen here and is not an invalid access
+        Block target(3);
+        Block source(2);
+        target.block.rank = 2;
+        source.block.rank = 1;
+        source.block.data = copy<double>({7, 8, 9});
+        source.block.data_n = 3;
+        source.block.data_type = UDA_TYPE_DOUBLE;
+        DIMCOMPOSITE composite;
+        memset(&composite, 0, sizeof(composite));
+        composite.to_dim = c[0];
+        composite.from_dim = c[1];
+        const char* const dims[] = {target.dim(0).dim, target.dim(1).dim, target.dim(2).dim, source.dim(0).dim, source.dim(1).dim};
+        CHECK(swap_signal_dim(composite, &target.block, &source.block) != 0);
+        CHECK(target.dim(0).dim == dims[0]);
+        CHECK(target.dim(1).dim == dims[1]);
+        CHECK(target.dim(2).dim == dims[2]);
+        CHECK(source.dim(0).dim == dims[3]);
+        CHECK(source.dim(1).dim == dims[4]);
+        target.block.rank = 3;      // for the release of every entry
+        source.block.rank = 2;
+    }
+}
+
+TEST_CASE("the last dimension of each signal, and the data of the other, can still be used", "[server][composite]")
+{
+    Block target(2);
+    Block source(1);
+    source.block.data = copy<double>({7, 8, 9});
+    source.block.data_n = 3;
+    source.block.data_type = UDA_TYPE_DOUBLE;
+    DIMCOMPOSITE composite;
+    memset(&composite, 0, sizeof(composite));
+    composite.to_dim = 1;
+    composite.from_dim = -1;
+    REQUIRE(swap_signal_dim(composite, &target.block, &source.block) == 0);
+    CHECK(reinterpret_cast<const double*>(target.dim(1).dim)[2] == 9);
+    composite.to_dim = 0;
+    composite.from_dim = 0;
+    REQUIRE(swap_signal_dim(composite, &target.block, &source.block) == 0);
+    CHECK(reinterpret_cast<const double*>(target.dim(0).dim)[2] == 3);
+    // a negative to_dim replaces nothing, as before
+    composite.to_dim = -1;
+    CHECK(swap_signal_dim(composite, &target.block, &source.block) == 0);
+}
