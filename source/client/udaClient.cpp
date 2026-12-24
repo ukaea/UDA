@@ -365,6 +365,10 @@ fetchHierarchicalData(XDR* client_input, DATA_BLOCK* data_block, LOGSTRUCTLIST* 
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Client Side Protocol Error (Opaque Structure Type)");
             return err;
         }
+    } else if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES) {
+        // No structures follow data of another type (a server sends them for compound data only)
+        data_block->opaque_type = UDA_OPAQUE_TYPE_UNKNOWN;
+        data_block->opaque_count = 0;
     }
 
     return 0;

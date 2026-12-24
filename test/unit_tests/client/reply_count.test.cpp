@@ -59,6 +59,7 @@ struct Reply
     int blocks = 1;
     bool xml = false;     // an XML document rather than an integer
     int broken = -1;      // the block whose document cannot be read
+    bool marked = false;  // an integer that is marked as structured data
 };
 
 // Answers one connection until the client closes it
@@ -96,6 +97,10 @@ void serve(int fd, const Reply& reply)
             block.data_type = UDA_TYPE_INT;
             block.data_n = 1;
             block.data = reinterpret_cast<char*>(&value);
+            if (reply.marked) {
+                block.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+                block.opaque_count = 1;
+            }
             if (reply.xml) {
                 block.data_type = UDA_TYPE_COMPOUND;
                 block.opaque_type = UDA_OPAQUE_TYPE_XML_DOCUMENT;
@@ -237,4 +242,37 @@ TEST_CASE("a batch in which the hierarchical data of one request cannot be recei
             udaFree(handle);
         }
     }
+}
+
+TEST_CASE("data of another type is not read as structured data, whatever its marker says", "[reply-count]")
+{
+    Reply reply;
+    reply.marked = true;
+    const Server server(reply);
+    const int handle = idamGetAPIWithHost("HELP::ping()", "", "127.0.0.1", server.port());
+    REQUIRE(handle >= 0);
+    CHECK(getIdamErrorCode(handle) == 0);
+    CHECK(*reinterpret_cast<int*>(getIdamData(handle)) == 7);
+    CHECK(getIdamDataOpaqueType(handle) == UDA_OPAQUE_TYPE_UNKNOWN);
+    CHECK(getIdamDataTree(handle) == nullptr);
+    CHECK(setIdamDataTree(handle) == 0);
+    udaFree(handle);
+}
+
+TEST_CASE("structured data that was not received has no tree, definitions or heap log", "[reply-count]")
+{
+    const int handle = udaGetNewDataHandle();
+    REQUIRE(handle >= 0);
+    DATA_BLOCK* block = getIdamDataBlock(handle);
+    int value = 7;
+    block->data_type = UDA_TYPE_COMPOUND;
+    block->data = reinterpret_cast<char*>(&value);
+    block->opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    REQUIRE(block->opaque_block == nullptr);
+    CHECK(setIdamDataTree(handle) == 0);
+    CHECK(getIdamDataTree(handle) == nullptr);
+    CHECK(getIdamUserDefinedType(handle) == nullptr);
+    CHECK(getIdamUserDefinedTypeList(handle) == nullptr);
+    CHECK(getIdamLogMallocList(handle) == nullptr);
+    udaFree(handle);    // which leaves the data to its owner
 }
