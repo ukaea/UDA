@@ -277,11 +277,9 @@ int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serversi
     //    C) * or #
     //
 
-    for (int i = 0; i < nbound; i++) {
-        int rc = parseOperation(&subsets[nsubsets - 1]);
-        if (rc != 0) {
-            return rc;
-        }
+    // Once only: it converts every operation, and replaces the text of each
+    if (int rc = parseOperation(&subsets[nsubsets - 1])) {
+        return rc;
     }
 
     action[nactions - 1].serverside.nsubsets = nsubsets;
