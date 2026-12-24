@@ -1210,6 +1210,23 @@ TEST_CASE("the caller keeps its list of allocations when a structure member is e
     CHECK(list.logmalloc[0].heap == data);
     CHECK(data[2].i == 2);
     freeMallocLogList(&list);
+
+    // no structures: an empty result, and not an error
+    OwnedBlock none;
+    make_rank1(none.db, 1, false);
+    std::free(none.db.data);
+    std::free(none.db.dims[0].dim);
+    none.db.data = nullptr;
+    none.db.data_n = 0;
+    none.db.dims[0].dim = nullptr;
+    none.db.dims[0].dim_n = 0;
+    none.db.data_type = UDA_TYPE_COMPOUND;
+    none.db.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    none.db.opaque_block = &type;
+    std::strcpy(subset.operation[0], "*");
+    CHECK(serverSubsetData(&none.db, make_action(subset), nullptr) == 0);
+    CHECK(none.db.data_n == 0);
+    CHECK(none.db.data_type == UDA_TYPE_FLOAT);
 }
 
 // The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is

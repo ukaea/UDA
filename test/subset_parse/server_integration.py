@@ -62,6 +62,10 @@ ACCEPTED = [
     (composite("ONE", inside=replace_dim(-1, 0)), list(range(10)), list(range(10))),
     (composite("ONE", inside=subsets("1:4", "#")), [3], [3]),
     (composite("ONE", inside=subsets("1:1")), [], None),
+    # a signal without data has nothing to correct or replace
+    *((composite("NONE", 'order="0"', after=offset(method)), [], None) for method in (0, 1, 2)),
+    (composite("NONE", inside=replace_dim(0, 0)), [], None),
+    (composite("NONE", inside=replace_dim(0, -1)), [], None),
     (composite("ONE", after='<errormodel id="1" model="1"><params/></errormodel>'), list(range(10)), list(range(10))),
 ]
 
@@ -288,7 +292,9 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
         check_requests(REFUSED, ACCEPTED)
         check_requests(MEMBERS_REFUSED, MEMBERS_ACCEPTED)
         check_requests(METADATA_REFUSED, [("BOTH", list(range(10)), list(range(10))),
-                                          ("BOTH_DIM", list(range(10)), list(range(10)))], source="12345")
+                                          ("BOTH_DIM", list(range(10)), list(range(10))),
+                                          ("EMPTY", [], None), ("EMPTY_BOTH", [], None), ("EMPTY_BOTH_DIM", [], None)],
+                       source="12345")
         handle = get("BOTH", "12345")
         assert uda.getIdamDataErrAsymmetry(handle) == 1
         assert doubles(uda.getIdamDataErrLo(handle), 10) == list(range(10))
