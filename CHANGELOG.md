@@ -25,6 +25,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   macOS server has always left the field out without saying so, and a macOS client has never read it, so a macOS client
   of a Linux server could get wrong values in the fields after it. This applies to a field that is a scalar, an array or a
   pointer, to a `void` pointer to such data, and to a structure held within another. On Linux nothing changes.
+  - Upgrade macOS clients. A macOS client of an earlier version is not protected by upgrading a Linux server: it still
+    gets wrong values from such a structure, with no error.
   - What is lost: between two macOS peers the other fields of such a structure could be read before, and now cannot.
     This includes every netCDF enumeration, whatever its integer type, because UDA sends its values as
     `unsigned long long`. It also includes a netCDF group that holds an enumeration, or a variable, an attribute or a
