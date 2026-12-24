@@ -14,10 +14,12 @@
 
 #include "applyXML.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory.h>
+#include <vector>
 
 #include <logging/logging.h>
 #include <clientserver/compressDimInternal.h>
@@ -286,6 +288,68 @@ static int expandInteger64Model(DIMS* dim)
     return 0;
 }
 
+// Calibrate a compressed dimension by changing the origins and steps of its model, if that gives exactly the values
+// that calibrating the array gives. For floating point types it may not: each value would be rounded differently.
+// Returns false, with the dimension unchanged, if its values have to be calibrated instead.
+static bool calibrateModel(DIMS* dim, const DIMCALIBRATION& cal)
+{
+    const bool domains = dim->method == 1 || dim->method == 3;
+    if (cal.invert || dim->dim_n <= 0 || dim->method == 2 || validateDim(dim) != 0) {
+        return false;
+    }
+
+    DIMS corrected = *dim;
+    std::vector<char> origins;
+    std::vector<char> steps;
+    if (domains) {
+        const size_t elements = dim->method == 3 ? 1 : dim->udoms;      // a method 3 model has one origin and one step
+        const size_t bytes = elements * getSizeOf((UDA_TYPE)dim->data_type);
+        origins.assign(dim->offs, dim->offs + bytes);
+        steps.assign(dim->ints, dim->ints + bytes);
+        applyCalibration(dim->data_type, (int)elements, cal.factor, cal.offset, 0, origins.data());
+        applyCalibration(dim->data_type, (int)elements, cal.factor, 0.0, 0, steps.data());
+        corrected.offs = origins.data();
+        corrected.ints = steps.data();
+    } else if (dim->data_type == UDA_TYPE_FLOAT) {
+        float origin = (float)dim->dim0;
+        float step = (float)dim->diff;
+        applyCalibration(UDA_TYPE_FLOAT, 1, cal.factor, cal.offset, 0, (char*)&origin);
+        applyCalibration(UDA_TYPE_FLOAT, 1, cal.factor, 0.0, 0, (char*)&step);
+        corrected.dim0 = origin;
+        corrected.diff = step;
+    } else {
+        applyCalibration(UDA_TYPE_DOUBLE, 1, cal.factor, cal.offset, 0, (char*)&corrected.dim0);
+        applyCalibration(UDA_TYPE_DOUBLE, 1, cal.factor, 0.0, 0, (char*)&corrected.diff);
+    }
+
+    const bool exact = correctedModelIsExact(dim, &corrected, [&](char* values, int n) {
+        applyCalibration(dim->data_type, n, cal.factor, cal.offset, 0, values);
+        return true;
+    });
+    if (exact) {
+        dim->dim0 = corrected.dim0;
+        dim->diff = corrected.diff;
+        std::copy(origins.begin(), origins.end(), dim->offs);
+        std::copy(steps.begin(), steps.end(), dim->ints);
+    }
+    return exact;
+}
+
+// Calibrate the values of a dimension: a compressed one gives the same values as the same dimension sent as an array
+static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
+{
+    if (dim->compressed) {
+        if (calibrateModel(dim, cal)) {
+            return 0;
+        }
+        if (int err = expandDim(dim)) {
+            UDA_THROW_ERROR(err, "Invalid compressed dimension model supplied by the data source");
+        }
+    }
+    applyCalibration(dim->data_type, dim->dim_n, cal.factor, cal.offset, cal.invert, dim->dim);
+    return 0;
+}
+
 int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
                           SIGNAL_DESC* signal_desc,
                           DATA_BLOCK* data_block, ACTIONS actions)
@@ -294,7 +358,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
     int ndata, dimid;
 
     float* fp;
-    float* fp0;
     double* dp;
     char* cp;
     short* sp;
@@ -815,567 +878,9 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
 
                                 if (STR_EQUALS("data", actions.action[i].calibration.target) ||
                                     STR_EQUALS("all", actions.action[i].calibration.target)) {
-                                    if (int model_err = expandInteger64Model(&data_block->dims[dimid])) {
-                                        return model_err;
-                                    }
-                                    if (data_block->dims[dimid].compressed) {
-                                        UDA_LOG(UDA_LOG_DEBUG, "Dimension %d Compressed\n", i);
-                                        UDA_LOG(UDA_LOG_DEBUG, "Method = %d\n", data_block->dims[dimid].method);
-
-                                        if (data_block->dims[dimid].method == 0 || data_block->dims[dimid].method == 4) {
-                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                (double)1.0E0) {
-                                                data_block->dims[dimid].diff =
-                                                        data_block->dims[dimid].diff *
-                                                        actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                            }
-
-                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                (double)0.0E0) {
-                                                data_block->dims[dimid].dim0 =
-                                                        data_block->dims[dimid].dim0 +
-                                                        actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                            }
-
-                                        } else {
-
-                                            switch (data_block->dims[dimid].data_type) {
-                                                unsigned int jj;
-
-                                                case UDA_TYPE_FLOAT:
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            fp0 = (float*)data_block->dims[dimid].offs;
-                                                            fp = (float*)data_block->dims[dimid].ints;
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    fp[jj] = fp[jj] *
-                                                                             (float)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    fp0[jj] = fp0[jj] +
-                                                                              (float)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            fp0 = (float*)data_block->dims[dimid].offs;
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    fp0[jj] = fp0[jj] *
-                                                                              (float)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    fp0[jj] = fp0[jj] +
-                                                                              (float)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            fp0 = (float*)data_block->dims[dimid].offs;
-                                                            fp = (float*)data_block->dims[dimid].ints;
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                fp0[0] = fp0[0] +
-                                                                         (float)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    fp[jj] = fp[jj] *
-                                                                             (float)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                    break;
-
-                                                case UDA_TYPE_DOUBLE: {
-                                                    double* ar0 = (double*)data_block->dims[dimid].offs;
-                                                    double* ar = (double*)data_block->dims[dimid].ints;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (double)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (double)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (double)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (double)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (double)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (double)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_CHAR: {
-                                                    char* ar0 = (char*)data_block->dims[dimid].offs;
-                                                    char* ar = (char*)data_block->dims[dimid].ints;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_SHORT: {
-                                                    short* ar = (short*)data_block->dims[dimid].ints;
-                                                    short* ar0 = (short*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_INT: {
-                                                    int* ar = (int*)data_block->dims[dimid].ints;
-                                                    int* ar0 = (int*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_LONG: {
-                                                    long* ar = (long*)data_block->dims[dimid].ints;
-                                                    long* ar0 = (long*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_UNSIGNED_CHAR: {
-                                                    unsigned char* ar = (unsigned char*)data_block->dims[dimid].ints;
-                                                    unsigned char* ar0 = (unsigned char*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_UNSIGNED_SHORT: {
-                                                    unsigned short* ar = (unsigned short*)data_block->dims[dimid].ints;
-                                                    unsigned short* ar0 = (unsigned short*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_UNSIGNED_INT: {
-                                                    unsigned int* ar = (unsigned int*)data_block->dims[dimid].ints;
-                                                    unsigned int* ar0 = (unsigned int*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                case UDA_TYPE_UNSIGNED_LONG: {
-                                                    unsigned long* ar = (unsigned long*)data_block->dims[dimid].ints;
-                                                    unsigned long* ar0 = (unsigned long*)data_block->dims[dimid].offs;
-                                                    switch (data_block->dims[dimid].method) {
-                                                        case 1:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 2:
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++) {
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar0[jj] = ar0[jj] *
-                                                                              (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                    (double)0.0E0) {
-                                                                    ar0[jj] = ar0[jj] +
-                                                                              (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                                }
-                                                            }
-                                                            break;
-                                                        case 3:
-                                                            if (actions.action[i].calibration.dimensions[j].dimcalibration.offset !=
-                                                                (double)0.0E0) {
-                                                                ar0[0] = ar0[0] +
-                                                                         (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
-                                                            }
-                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
-                                                                if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
-                                                                    (double)1.0E0) {
-                                                                    ar[jj] = ar[jj] *
-                                                                             (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.factor;
-                                                                }
-                                                            break;
-                                                        default:
-                                                            break;
-                                                    }
-                                                }
-                                                    break;
-
-                                                default:
-                                                    break;    // Need to Add for all data types
-                                            }
-                                        }
-
-                                    } else {
-
-                                        applyCalibration(data_block->dims[dimid].data_type,
-                                                         data_block->dims[dimid].dim_n,
-                                                         actions.action[i].calibration.dimensions[j].dimcalibration.factor,
-                                                         actions.action[i].calibration.dimensions[j].dimcalibration.offset,
-                                                         actions.action[i].calibration.dimensions[j].dimcalibration.invert,
-                                                         data_block->dims[dimid].dim);
-
-                                        UDA_LOG(UDA_LOG_DEBUG, "Rescaling Dimension : %d\n", dimid);
-                                        UDA_LOG(UDA_LOG_DEBUG, "Time Dimension ?    : %d\n", data_block->order);
-                                        UDA_LOG(UDA_LOG_DEBUG, "Scale ?             : %f\n",
-                                                (float)actions.action[i].calibration.dimensions[j].dimcalibration.factor);
-                                        UDA_LOG(UDA_LOG_DEBUG, "Offset ?            : %f\n",
-                                                (float)actions.action[i].calibration.dimensions[j].dimcalibration.offset);
-                                        UDA_LOG(UDA_LOG_DEBUG, "Invert ?            : %d\n",
-                                                (int)actions.action[i].calibration.dimensions[j].dimcalibration.invert);
+                                    if (int cal_err = calibrateDim(&data_block->dims[dimid],
+                                                                   actions.action[i].calibration.dimensions[j].dimcalibration)) {
+                                        return cal_err;
                                     }
                                 }
 

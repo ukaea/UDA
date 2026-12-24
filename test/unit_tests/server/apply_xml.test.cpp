@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -106,7 +107,7 @@ TEST_CASE("a dimension calibration scales and shifts a method 4 dimension as it 
         action.calibration.dimensions = &dimension;
         apply(db, action);
         CHECK(db.dims[0].diff == 6.0);
-        CHECK(db.dims[0].dim0 == 1.5);
+        CHECK(db.dims[0].dim0 == 3.5);      // 3 * 1 + 0.5: the origin is scaled like every other value
         CHECK(db.dims[0].method == method);
         release(db);
     }
@@ -330,4 +331,149 @@ TEST_CASE("a dimension calibration uses only the elements that a method 3 model 
     check_single_domain<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
     check_single_domain<unsigned int>(UDA_TYPE_UNSIGNED_INT);
     check_single_domain<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+}
+
+namespace {
+
+// A dimension of n points from origin, in the given form: an array (method -1) or a compression model. The array holds
+// the values that the model gives.
+template <typename T>
+DATA_BLOCK make_dimension(int type, int method, double origin, double step, int n)
+{
+    DATA_BLOCK db = make_block(method < 0 ? 0 : method);
+    DIMS& dim = db.dims[0];
+    dim.data_type = type;
+    dim.dim_n = n;
+    dim.dim0 = origin;
+    dim.diff = step;
+    const T first = static_cast<T>(origin);
+    const T by = static_cast<T>(step);
+    if (method == 1) {
+        const int half = n / 2;
+        dim.udoms = 2;
+        dim.sams = static_cast<int*>(malloc(2 * sizeof(int)));
+        dim.sams[0] = half;
+        dim.sams[1] = n - half;
+        dim.offs = copy_of<T>({first, static_cast<T>(first + half * by)});
+        dim.ints = copy_of<T>({by, by});
+    } else if (method == 2) {
+        std::vector<T> values;
+        for (int i = 0; i < n; i++) {
+            values.push_back(static_cast<T>(first + i * by));
+        }
+        dim.udoms = static_cast<unsigned int>(n);
+        dim.offs = copy_of(values);
+    } else if (method == 3) {
+        dim.udoms = static_cast<unsigned int>(n);
+        dim.offs = copy_of<T>({first});
+        dim.ints = copy_of<T>({by});
+    }
+    if (method < 0) {
+        REQUIRE(expandDim(&dim) == 0);
+    }
+    return db;
+}
+
+template <typename T>
+void check_calibrated_axis(int type)
+{
+    for (int method = -1; method <= 4; method++) {
+        CAPTURE(type, method);
+        DATA_BLOCK db = make_dimension<T>(type, method, 10, 2, 4);
+        DimensionCalibration calibration(3.0, 1.0);
+        CHECK(apply(db, calibration.action) == 0);
+        CHECK(take_dimension<T>(db) == std::vector<T>{31, 37, 43, 49});
+    }
+}
+
+// The calibration of a compressed axis against that of an array of the same values, bit for bit. Counts the axes that
+// are still compressed.
+template <typename T>
+int compare_with_array(int type, int method, double origin, double step, int n, double factor, double offset, bool invert)
+{
+    CAPTURE(type, method, origin, step, factor, offset, invert);
+    DATA_BLOCK model = make_dimension<T>(type, method, origin, step, n);
+    DATA_BLOCK array = make_dimension<T>(type, method, origin, step, n);
+    REQUIRE(expandDim(&array.dims[0]) == 0);
+    DimensionCalibration calibration(factor, offset);
+    calibration.dimension.dimcalibration.invert = invert ? 1 : 0;
+    REQUIRE(apply(model, calibration.action) == 0);
+    REQUIRE(apply(array, calibration.action) == 0);
+    const int compressed = model.dims[0].compressed;
+    const std::vector<T> a = take_dimension<T>(model);
+    const std::vector<T> b = take_dimension<T>(array);
+    REQUIRE(a.size() == b.size());
+    CHECK(memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+    return compressed;
+}
+
+} // namespace
+
+TEST_CASE("a compressed dimension is calibrated like the same dimension sent as an array", "[applyXML]")
+{
+    closeUdaError();
+    check_calibrated_axis<float>(UDA_TYPE_FLOAT);
+    check_calibrated_axis<double>(UDA_TYPE_DOUBLE);
+    check_calibrated_axis<signed char>(UDA_TYPE_CHAR);
+    check_calibrated_axis<short>(UDA_TYPE_SHORT);
+    check_calibrated_axis<int>(UDA_TYPE_INT);
+    check_calibrated_axis<long>(UDA_TYPE_LONG);
+    check_calibrated_axis<int64_t>(UDA_TYPE_LONG64);
+    check_calibrated_axis<unsigned char>(UDA_TYPE_UNSIGNED_CHAR);
+    check_calibrated_axis<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
+    check_calibrated_axis<unsigned int>(UDA_TYPE_UNSIGNED_INT);
+    check_calibrated_axis<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+    check_calibrated_axis<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
+    CHECK(errors_reported() == 0);
+}
+
+TEST_CASE("the calibration of a floating point model is that of the array, bit for bit", "[applyXML]")
+{
+    // Whether or not the calibrated values are still a model of the same form, over more than one block of values
+    int compressed = 0;
+    int total = 0;
+    for (int method : {0, 1, 2, 3, 4}) {
+        for (double factor : {1.0e-3, 2.0, -0.1, 1.0}) {
+            for (double offset : {0.0, 0.7}) {
+                if (factor == 1.0 && offset == 0.0) {
+                    continue;
+                }
+                compressed += compare_with_array<float>(UDA_TYPE_FLOAT, method, -0.1, 1.0e-4, 5000, factor, offset, false);
+                compressed += compare_with_array<double>(UDA_TYPE_DOUBLE, method, -0.1, 1.0e-4, 5000, factor, offset, false);
+                total += 2;
+            }
+        }
+        CHECK(compare_with_array<double>(UDA_TYPE_DOUBLE, method, 1.0, 0.5, 10, 2.0, 1.0, true) == 0);
+    }
+    CHECK(compressed > 0);
+    CHECK(compressed < total);
+}
+
+TEST_CASE("a regular dimension stays compressed when its calibration is exact", "[applyXML]")
+{
+    for (int method : {0, 1, 3, 4}) {
+        CAPTURE(method);
+        DATA_BLOCK db = make_dimension<double>(UDA_TYPE_DOUBLE, method, 10, 2, 100000);
+        DimensionCalibration calibration(0.5, 1.0);
+        CHECK(apply(db, calibration.action) == 0);
+        CHECK(db.dims[0].compressed == 1);
+        CHECK(db.dims[0].dim == nullptr);
+        const std::vector<double> values = take_dimension<double>(db);
+        CHECK(values.front() == 6.0);
+        CHECK(values.back() == 100005.0);
+    }
+}
+
+TEST_CASE("the calibration of an invalid dimension model is an error", "[applyXML]")
+{
+    closeUdaError();
+    DATA_BLOCK db = make_dimension<double>(UDA_TYPE_DOUBLE, 1, 10, 2, 10);
+    db.dims[0].sams[1] = 100;
+    DimensionCalibration calibration(2.0, 0.0);
+    CHECK(apply(db, calibration.action) != 0);
+    CHECK(errors_reported() == 1);
+    free(db.dims[0].sams);
+    free(db.dims[0].offs);
+    free(db.dims[0].ints);
+    release(db);
 }

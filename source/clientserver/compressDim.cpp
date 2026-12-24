@@ -463,6 +463,61 @@ bool legacy_reproduces(const DIMS* ddim)
     }
 }
 
+// Is `corrected`, a model of the same method and domains as `original`, exactly the correction of its values? Both are
+// valid models. The values are compared in blocks, so the dimension is never held in memory.
+template <typename T>
+bool corrected_model_exact(const DIMS* original, const DIMS* corrected, const DimCorrection& correct)
+{
+    constexpr size_t BLOCK = 1024;
+    std::vector<T> expected;
+    std::vector<T> actual;
+    expected.reserve(BLOCK);
+    actual.reserve(BLOCK);
+
+    auto compare = [&]() {
+        const bool same = expected.empty() ||
+                          (correct(reinterpret_cast<char*>(expected.data()), static_cast<int>(expected.size())) &&
+                           std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(T)) == 0);
+        expected.clear();
+        actual.clear();
+        return same;
+    };
+    auto domain = [&](int method, double origin, double step, double new_origin, double new_step, int count) {
+        for (int i = 0; i < count; ++i) {
+            expected.push_back(evaluate<T>(method, origin, step, i));
+            actual.push_back(evaluate<T>(method, new_origin, new_step, i));
+            if (expected.size() == BLOCK && !compare()) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const T* offs = reinterpret_cast<const T*>(original->offs);
+    const T* ints = reinterpret_cast<const T*>(original->ints);
+    const T* new_offs = reinterpret_cast<const T*>(corrected->offs);
+    const T* new_ints = reinterpret_cast<const T*>(corrected->ints);
+
+    switch (original->method) {
+        case UDA_DIM_METHOD_LINEAR:
+        case UDA_DIM_METHOD_LINEAR_FMA:
+            return domain(original->method, original->dim0, original->diff, corrected->dim0, corrected->diff,
+                          original->dim_n) && compare();
+        case 1:
+            for (unsigned int d = 0; d < original->udoms; ++d) {
+                if (!domain(UDA_DIM_METHOD_LINEAR_FMA, offs[d], ints[d], new_offs[d], new_ints[d], original->sams[d])) {
+                    return false;
+                }
+            }
+            return compare();
+        case 3:
+            return domain(UDA_DIM_METHOD_LINEAR_FMA, offs[0], ints[0], new_offs[0], new_ints[0], original->dim_n)
+                   && compare();
+        default:
+            return false;
+    }
+}
+
 template <typename T> struct Compress {
     static int call(DIMS* d, bool legacy_client) { return compress<T>(d, legacy_client); }
 };
@@ -479,23 +534,30 @@ template <typename T> struct LegacyReproduces {
     static int call(DIMS* d, bool) { return legacy_reproduces<T>(d) ? 0 : 1; }
 };
 
-template <template <typename> class F>
-int dispatch(DIMS* ddim, bool legacy_client, int unsupported)
+template <typename T> struct CorrectedModelExact {
+    static int call(DIMS* d, bool, const DIMS* corrected, const DimCorrection& correct)
+    {
+        return corrected_model_exact<T>(d, corrected, correct) ? 0 : 1;
+    }
+};
+
+template <template <typename> class F, typename... Args>
+int dispatch(DIMS* ddim, bool legacy_client, int unsupported, const Args&... args)
 {
     switch (ddim->data_type) {
         // UDA_TYPE_CHAR is a signed 8-bit integer to the codec on every platform (plain char is unsigned on some).
-        case UDA_TYPE_CHAR:             return F<signed char>::call(ddim, legacy_client);
-        case UDA_TYPE_SHORT:            return F<short>::call(ddim, legacy_client);
-        case UDA_TYPE_INT:              return F<int>::call(ddim, legacy_client);
-        case UDA_TYPE_LONG:             return F<long>::call(ddim, legacy_client);
-        case UDA_TYPE_LONG64:           return F<int64_t>::call(ddim, legacy_client);
-        case UDA_TYPE_FLOAT:            return F<float>::call(ddim, legacy_client);
-        case UDA_TYPE_DOUBLE:           return F<double>::call(ddim, legacy_client);
-        case UDA_TYPE_UNSIGNED_CHAR:    return F<unsigned char>::call(ddim, legacy_client);
-        case UDA_TYPE_UNSIGNED_SHORT:   return F<unsigned short>::call(ddim, legacy_client);
-        case UDA_TYPE_UNSIGNED_INT:     return F<unsigned int>::call(ddim, legacy_client);
-        case UDA_TYPE_UNSIGNED_LONG:    return F<unsigned long>::call(ddim, legacy_client);
-        case UDA_TYPE_UNSIGNED_LONG64:  return F<uint64_t>::call(ddim, legacy_client);
+        case UDA_TYPE_CHAR:             return F<signed char>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_SHORT:            return F<short>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_INT:              return F<int>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_LONG:             return F<long>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_LONG64:           return F<int64_t>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_FLOAT:            return F<float>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_DOUBLE:           return F<double>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_UNSIGNED_CHAR:    return F<unsigned char>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_UNSIGNED_SHORT:   return F<unsigned short>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_UNSIGNED_INT:     return F<unsigned int>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_UNSIGNED_LONG:    return F<unsigned long>::call(ddim, legacy_client, args...);
+        case UDA_TYPE_UNSIGNED_LONG64:  return F<uint64_t>::call(ddim, legacy_client, args...);
         default:                        return unsupported;
     }
 }
@@ -571,6 +633,15 @@ int validateDim(DIMS* ddim)
     }
 
     return dispatch<Validate>(ddim, false, UNKNOWN_DATA_TYPE);
+}
+
+bool correctedModelIsExact(DIMS* original, DIMS* corrected, const DimCorrection& correct)
+{
+    if (original->method != corrected->method || original->dim_n != corrected->dim_n ||
+        validateDim(original) != 0 || validateDim(corrected) != 0) {
+        return false;
+    }
+    return dispatch<CorrectedModelExact>(original, false, 1, static_cast<const DIMS*>(corrected), correct) == 0;
 }
 
 int prepareDimsForClient(DATA_BLOCK* data_block)
