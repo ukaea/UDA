@@ -348,6 +348,13 @@ macOS any value could arrive wrong.
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
+- Structured data requested through another UDA server (`UDA::get()`) fails with an error when the inner
+  server, which has the data, is 2.7.0 or later, this release included. Request the data directly from that server. Plain
+  data is not affected. When the outer server is 2.10.0, the next request on the connection can fail too: upgrading the
+  outer server to 2.10.1 avoids that.
+- When structured data does pass through another server, as with an inner server of 2.6.1, the outer server
+  leaves a temporary file, `idamXDR` and six characters, in `UDA_WORK_DIR` or `/tmp` for each request. This is so in earlier
+  releases and in this one. Remove old ones from time to time.
 
 ## 2.10.0 (2026-12-23)
 
