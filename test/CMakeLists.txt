@@ -230,6 +230,12 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplug
       $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> errormodel )
     set_tests_properties( ErrorModel_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
       ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
+    # A client that asks for the metadata does not grow with each request
+    add_test( NAME MetadataMemory_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compress_dims/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> metadata )
+    set_tests_properties( MetadataMemory_server_integration PROPERTIES TIMEOUT ${COMPRESS_DIMS_TEST_TIMEOUT}
+      ENVIRONMENT "UDA_TEST_TIMEOUT_SCALE=${UDA_TEST_TIMEOUT_SCALE}" )
   endif()
 endif()
 

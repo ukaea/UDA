@@ -7,7 +7,9 @@ dimensions allocated, gets its own error to the client and leaves the server run
 With `silentbatch` it checks that a batch whose item fails without recording an error fails, wherever the item is.
 
 With `errormodel` it checks that an error model with too many parameters fails its own request only, with an error that
-says so, and that the number is sent as none where there is no error model or no data."""
+says so, and that the number is sent as none where there is no error model or no data.
+
+With `metadata` it checks that a client that asks for the metadata (get_meta) does not grow with each request."""
 import ctypes
 import os
 from pathlib import Path
@@ -161,6 +163,87 @@ def error_model_client(library, port):
     assert (uda.getIdamDataNum(handle), count.value) == (0, 0)
 
 
+def heap_in_use():
+    """The bytes this process has allocated, or None where the C library cannot say."""
+    libc = ctypes.CDLL(None)
+    if sys.platform == "darwin":
+        class Statistics(ctypes.Structure):        # malloc_statistics_t
+            _fields_ = [("blocks_in_use", ctypes.c_uint), ("size_in_use", ctypes.c_size_t),
+                        ("max_size_in_use", ctypes.c_size_t), ("size_allocated", ctypes.c_size_t)]
+        statistics = Statistics()
+        libc.malloc_zone_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(Statistics)]
+        libc.malloc_zone_statistics(None, statistics)
+        return statistics.size_in_use
+    for name, kind in (("mallinfo2", ctypes.c_size_t), ("mallinfo", ctypes.c_int)):
+        if hasattr(libc, name):
+            class Info(ctypes.Structure):          # uordblks is the eighth of ten fields
+                _fields_ = [(f"field{i}", kind) for i in range(10)]
+            function = getattr(libc, name)
+            function.restype = Info
+            return function().field7
+    return None
+
+
+def metadata_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    strings = ctypes.POINTER(ctypes.c_char_p)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIWithHost.argtypes = [strings, strings, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                                            ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIExWithHost.argtypes = [strings, strings, ctypes.c_int, ctypes.c_int, ctypes.POINTER(BatchItem),
+                                              ctypes.POINTER(BatchError), ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamDataSource.argtypes = [ctypes.c_int]
+    uda.getIdamDataSource.restype = ctypes.POINTER(ctypes.c_int)        # DATA_SOURCE*: leading int fields only
+    uda.udaFree.argtypes = [ctypes.c_int]
+    uda.udaFree.restype = None
+    uda.udaSetProperty.argtypes = [ctypes.c_char_p]
+    host, port = b"127.0.0.1", int(port)
+    good, bad = b"TESTPLUGIN::array1dtest()", b"TESTPLUGIN::nulldimstest()"
+    signals, sources = (ctypes.c_char_p * 2)(good, good), (ctypes.c_char_p * 2)(b"", b"")
+
+    def single():
+        return [uda.idamGetAPIWithHost(good, b"", host, port)]
+
+    def refused():
+        assert uda.idamGetAPIWithHost(bad, b"", host, port) < 0
+        return []
+
+    def batch():
+        handles = (ctypes.c_int * 2)()
+        assert uda.idamGetBatchAPIWithHost(signals, sources, 2, handles, host, port) == 0
+        return list(handles)
+
+    def policy_batch(policy):
+        items = (BatchItem * 2)()
+        assert uda.idamGetBatchAPIExWithHost(signals, sources, 2, policy, items, BatchError(), host, port) == 0
+        return [item.handle for item in items]
+
+    def metadata(handle):
+        assert handle >= 0, handle
+        return uda.getIdamDataSource(handle)[:11]
+
+    uda.udaSetProperty(b"get_meta")
+    requests = {"single": single, "refused": refused, "batch": batch, "raise": lambda: policy_batch(0),
+                "collect": lambda: policy_batch(1)}
+    first = single()[0]
+    expected = metadata(first)
+    for name, request in requests.items():
+        for round in ("warm up", "measured"):
+            before = heap_in_use()
+            for _ in range(50):
+                handles = request()
+                assert all(metadata(handle) == expected for handle in handles), name
+                while handles:                     # each result has metadata of its own: the others keep theirs
+                    uda.udaFree(handles.pop())
+                    assert all(metadata(handle) == expected for handle in handles), name
+        if before is not None:
+            # The metadata of one reply are about 100 kB, 5 MB for 50 replies
+            growth = heap_in_use() - before
+            print(name, growth)
+            assert growth < 1000000, f"{name}: the client grew by {growth} bytes in 50 requests"
+    assert metadata(first) == expected
+
+
 # What testplugin's widedimtest_* functions hold (see do_widedimtest): a dimension of the native long types, values
 # beyond 32 bits among them, that every coordinate of must arrive unchanged
 WIDE = {
@@ -261,6 +344,8 @@ def client(library, port, mode):
         return silent_batch_client(library, port)
     if mode == "errormodel":
         return error_model_client(library, port)
+    if mode == "metadata":
+        return metadata_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -344,4 +429,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"], ["errormodel"]) else ("0", "1"))
+        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"], ["errormodel"], ["metadata"]) else ("0", "1"))
