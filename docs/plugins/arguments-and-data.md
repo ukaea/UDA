@@ -79,9 +79,23 @@ The last argument is a description (`nullptr` for none).
 | array | `setReturnDataDoubleArray(db, values, rank, shape, desc)`: `shape` is a `size_t[rank]`; also `Float`, `Int`, `Long`, `Unsigned...` and `UnsignedChar` |
 | anything else | `setReturnData(db, void* value, size_t bytes, UDA_TYPE type, int rank, const int* shape, desc)` |
 
+For `setReturnData`, `bytes` must cover the whole shape: the product of all its extents times the size of one element.
+A rank of 0 means one element, except for a `UDA_TYPE_STRING`, which is one string of `bytes` characters. Give an array
+its rank and shape, also when it is a block of bytes: `UDA_TYPE_CAPNP` and `UDA_TYPE_OPAQUE` data have a rank of 1 and
+the number of bytes as the shape. From 2.10.1 a call that does not follow this returns an error.
+
 Every dimension these helpers create is an index axis (0, 1, 2, ...) of type unsigned int. A scalar has
 rank 0. To return real dimension values, fill `data_block->dims` yourself after the call (`DIMS` in `udaStructs.h`; `source/plugins/viewport/viewport.cpp`
 sets `dims[0].dim` to an explicit array).
+
+## Data put by the client
+
+The data of a put are in `plugin_interface->request_data->putDataBlockList`: `blockCount` blocks, each a `PUTDATA_BLOCK`
+with its `data_type`, `rank`, `shape`, `count` and `data`.
+
+An array of strings from pyuda is one block of type `UDA_TYPE_STRING` and rank 2, with the number of strings and the length
+of the longest one as its `shape`. Each string takes a row of `shape[1] + 1` characters, padded with null characters: the
+shape does not count the terminator, but `count` does. String `i` therefore starts at `data + i * (shape[1] + 1)`.
 
 ## Verified claims (interface version 2)
 
