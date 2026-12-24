@@ -128,6 +128,16 @@ findNTreeStructureComponent2(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const c
         ntree = udaGetFullNTree();
     }
 
+    // An atomic member of this node may have a dot or a slash in its own name: then it is not a path
+
+    for (int i = 0; ntree->userdefinedtype != nullptr && i < ntree->userdefinedtype->fieldcount; i++) {
+        if (STR_EQUALS(ntree->userdefinedtype->compoundfield[i].name, target) &&
+            ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
+            *lastname = target;
+            return ntree;
+        }
+    }
+
     // Is the hierarchical name of the form: a.b.c or a/b/c
 
     if ((strchr(target, '.') != nullptr) || strchr(target, '/') != nullptr) {

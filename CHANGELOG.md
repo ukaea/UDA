@@ -19,6 +19,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   member of its own name that is not a structure, as for a netCDF group with an attribute of the same name. They gave the
   structure, with the type and shape of the member. If the member is a structure they still give the outer one, and its
   type is now null and its rank 0, as for any structure found by its own name.
+- A structure member with a dot or slash in its name, which netCDF allows, is read by that name from the structure that has
+  it. The name was taken as a path, and could give the type and shape of the member with the data of another.
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.

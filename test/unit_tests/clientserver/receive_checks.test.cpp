@@ -716,6 +716,48 @@ TEST_CASE("a member with the name of its structure is read by that name", "[rece
     freeUserDefinedType(&hold);
 }
 
+TEST_CASE("a member whose name has a dot is not read as a path", "[receive-checks]")
+{
+    // netCDF allows such names. The structure also holds one named a, with a member b
+    const char* name = GENERATE("a.b", "a/b");
+    CAPTURE(name);
+    COMPOUNDFIELD array = place_field(name, "double", UDA_TYPE_DOUBLE, 0, sizeof(double), 0);
+    array.count = 10;
+    array.rank = 1;
+    array.shape = static_cast<int*>(malloc(sizeof(int)));
+    array.shape[0] = 10;
+    USERDEFINEDTYPE holder = make_type("HOLDER", 88, {array, place_field("a", "T", UDA_TYPE_UNKNOWN, 1, 8, 80)});
+    USERDEFINEDTYPE held = make_type("T", 4, {place_field("b", "int", UDA_TYPE_INT, 0, 4, 0)});
+    double data[11] = {};
+    int number = 7;
+    NTREE outer, inner;
+    initNTree(&outer);
+    initNTree(&inner);
+    NTREE* child = &inner;
+    outer.userdefinedtype = &holder;
+    outer.data = data;
+    outer.branches = 1;
+    outer.children = &child;
+    inner.userdefinedtype = &held;
+    inner.data = &number;
+    inner.parent = &outer;
+    strcpy(inner.name, "a");
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    CHECK(getNodeAtomicShape(&mallocs, &outer)[0][0] == 10);
+    CHECK(findNTreeStructureComponent(&mallocs, &outer, name) == &outer);
+    CHECK(getNodeStructureComponentData(&mallocs, &outer, name) == data);
+    CHECK(getNodeStructureComponentDataCount(&mallocs, &outer, name) == 10);
+    CHECK(std::string(getNodeStructureComponentDataDataType(&mallocs, &outer, name)) == "double");
+
+    strcpy(holder.compoundfield[0].name, "c");    // and without such a member it is a path
+    CHECK(getNodeStructureComponentData(&mallocs, &outer, name) == &number);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&holder);
+    freeUserDefinedType(&held);
+}
+
 TEST_CASE("a member array of several dimensions is read from a header file", "[receive-checks]")
 {
     char name[] = "/tmp/uda_header_XXXXXX";
