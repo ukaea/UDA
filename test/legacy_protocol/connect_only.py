@@ -1,5 +1,6 @@
-"""A client that connects with protocol version 6 or older gets one deprecation warning in the server log, and is
-otherwise treated as before: it still gets its server block. A newer client gets no warning.
+"""A client that connects with protocol version 6 or older gets one warning in the server log that it is not supported.
+The handshake still completes with a server block; requests, which do not work, are not tested here. A newer client gets
+no warning.
 
 The client is a script that sends only the CLIENT_BLOCK of the handshake, reads the reply and hangs up. Each connection
 is accepted on this test's own listener, on a port the system chose, and handed to a server process started for it.
@@ -15,7 +16,7 @@ import sys
 import tempfile
 
 SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
-MARKER = "DEPRECATED CLIENT PROTOCOL"
+MARKER = "UNSUPPORTED CLIENT PROTOCOL"
 
 
 def xdr_string(text):
@@ -73,7 +74,8 @@ def main(server):
             lines = [line for line in log.splitlines() if MARKER in line]
             assert replied > 0, replied
             assert len(lines) == 1, f"version {version}: {len(lines)} warnings:\n{log}"
-            for text in ("client 127.0.0.1 ", "(user olduser)", f"protocol version {version}.", "removed in UDA 3.0"):
+            for text in ("client 127.0.0.1 ", "(user olduser)", f"protocol version {version}.",
+                         "not supported: rebuild the client"):
                 assert text in lines[0], f"version {version}: no '{text}' in: {lines[0]}"
         # The user name is the client's own text: it cannot add a line to the log
         _, log = connect(server, root, 6, b"a\n" + MARKER.encode())

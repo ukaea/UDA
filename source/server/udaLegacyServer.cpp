@@ -51,8 +51,8 @@ int idamLegacyServer(CLIENT_BLOCK client_block) {
 constexpr int server_version = 8;
 
 // One line per connection (legacyServer() serves the whole session). docs/server_installation/configuration.md tells
-// administrators to search for "DEPRECATED CLIENT PROTOCOL": keep that text.
-static void warn_deprecated_protocol(const CLIENT_BLOCK& client_block)
+// administrators to search for "UNSUPPORTED CLIENT PROTOCOL": keep that text.
+static void warn_unsupported_protocol(const CLIENT_BLOCK& client_block)
 {
     const int saved_errno = errno;
     char address[NI_MAXHOST] = "-";
@@ -68,8 +68,8 @@ static void warn_deprecated_protocol(const CLIENT_BLOCK& client_block)
     convertNonPrintable2(user);
 
     UDA_LOG(UDA_LOG_WARN,
-            "DEPRECATED CLIENT PROTOCOL: client %s (user %s) uses protocol version %d. Support for versions 6 and older is "
-            "deprecated and will be removed in UDA 3.0: rebuild the client with a current UDA release\n",
+            "UNSUPPORTED CLIENT PROTOCOL: client %s (user %s) uses protocol version %d. Versions 6 and older are not "
+            "supported: rebuild the client with a current UDA release\n",
             address, user, client_block.version);
     errno = saved_errno;
 }
@@ -81,7 +81,7 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                  XDR* server_input, XDR* server_output, unsigned int private_flags, int malloc_source)
 {
 
-    warn_deprecated_protocol(client_block);
+    warn_unsupported_protocol(client_block);
 
     int rc, err = 0, depth, fatal = 0;
     int protocol_id, next_protocol;

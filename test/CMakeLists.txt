@@ -157,13 +157,13 @@ if( NOT WIN32 AND ENABLE_TLS AND TARGET server-exe AND TARGET client-shared AND 
 endif()
 
 if( NOT WIN32 AND TARGET server-exe )
-  # A client of protocol version 6 or older gets one deprecation warning in the server log per connection.
+  # A client of protocol version 6 or older gets one warning that it is not supported in the server log per connection.
   find_package( Python3 COMPONENTS Interpreter QUIET )
   if( Python3_Interpreter_FOUND )
     enable_testing()
-    add_test( NAME LegacyProtocol_deprecation_warning
+    add_test( NAME LegacyProtocol_unsupported_warning
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/legacy_protocol/connect_only.py $<TARGET_FILE:server-exe> )
-    set_tests_properties( LegacyProtocol_deprecation_warning PROPERTIES TIMEOUT 180 )
+    set_tests_properties( LegacyProtocol_unsupported_warning PROPERTIES TIMEOUT 180 )
   endif()
 endif()
 
