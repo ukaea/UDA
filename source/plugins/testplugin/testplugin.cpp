@@ -390,10 +390,7 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_nulldimstest(plugin_interface, 2);
     } else if (STR_IEQUALS(request->function, "nulldims1test")) {
         err = do_nulldimstest(plugin_interface, 1);
-    } else if (STR_IEQUALS(request->function, "errormodeltest_valid") ||
-               STR_IEQUALS(request->function, "errormodeltest_signal") ||
-               STR_IEQUALS(request->function, "errormodeltest_dimension") ||
-               STR_IEQUALS(request->function, "errormodeltest_empty")) {
+    } else if (strncasecmp(request->function, "errormodeltest_", strlen("errormodeltest_")) == 0) {
         err = do_errormodeltest(plugin_interface, request->function + strlen("errormodeltest_"));
     } else if (STR_IEQUALS(request->function, "call_plugin_test")) {
         err = do_call_plugin_test(plugin_interface);
@@ -4343,7 +4340,8 @@ static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int
 }
 
 // An error model for the signal and for its dimension, with the maximum number of parameters or, as `kind` says, one more
-// for the signal, for the dimension, or for a signal without data
+// for the signal, for the dimension, or for a signal without data. "nomodel_" and "badmodel_" before signal or dimension
+// also give that one no model, as a plugin that leaves the count unset does, or a number that is not a model.
 static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind)
 {
     DATA_BLOCK* data_block = plugin_interface->data_block;
@@ -4380,10 +4378,22 @@ static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char
         dim->errparams[i] = (float)(100 + i);
     }
 
+    int model = ERROR_MODEL_DEFAULT;
+    int count = MAXERRPARAMS + 1;
+    if (strncasecmp(kind, "nomodel_", strlen("nomodel_")) == 0) {
+        kind += strlen("nomodel_");
+        model = ERROR_MODEL_UNKNOWN;
+        count = 1000000;
+    } else if (strncasecmp(kind, "badmodel_", strlen("badmodel_")) == 0) {
+        kind += strlen("badmodel_");
+        model = ERROR_MODEL_UNDEFINED;
+    }
     if (STR_IEQUALS(kind, "signal")) {
-        data_block->error_param_n = MAXERRPARAMS + 1;
+        data_block->error_model = model;
+        data_block->error_param_n = count;
     } else if (STR_IEQUALS(kind, "dimension")) {
-        dim->error_param_n = MAXERRPARAMS + 1;
+        dim->error_model = model;
+        dim->error_param_n = count;
     }
     return 0;
 }

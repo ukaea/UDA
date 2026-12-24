@@ -8,9 +8,11 @@ This file lists what to check when upgrading. The client API and ABI changes are
 
 - The error model of a result, for the data and for the dimensions, is validated. If a plugin returns one with too many
   parameters, the server fails that request, and in a batch only that item, with an error that says so. A client that
-  receives one refuses the reply and says that the server sent an invalid error model. Both use the new error code
-  `UDA_INVALID_ERROR_MODEL` (18009). A negative number of parameters, or any number in a result without data, still
-  means none, and is now reported as 0.
+  receives one refuses the reply and says to upgrade the server or correct its plugin. Both use the new error code
+  `UDA_INVALID_ERROR_MODEL` (18009). Earlier releases could deliver such a result. **A plugin that sets an error model
+  must also set the number of its parameters, 8 at most.** A negative number of parameters, or any number in a result
+  without data, still means none, and is now reported as 0. So does a number that is too large where a plugin sets no
+  error model.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

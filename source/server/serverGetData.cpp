@@ -127,8 +127,8 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
 
     // Check the error models a plugin returned here, before anything uses or logs them, and so for every kind of request.
     // Both checks run, also after a failure (whose own error is the one reported): they leave the block safe to log.
-    const int signal_model_err = uda::checkErrorParams(data_block);
-    const int dim_model_err = uda::checkDimErrorParams(data_block);
+    const int signal_model_err = uda::checkErrorParams(data_block, uda::ErrorParamsFrom::PLUGIN);
+    const int dim_model_err = uda::checkDimErrorParams(data_block, uda::ErrorParamsFrom::PLUGIN);
     if (rc <= 0 && (signal_model_err != 0 || dim_model_err != 0)) {
         (*depth)--;
         UDA_THROW_ERROR(UDA_INVALID_ERROR_MODEL,

@@ -4,7 +4,7 @@ dimension, and the client's noDimCompression property (CLIENT_BLOCK::compressDim
 With the extra argument `nulldims` it instead checks that a plugin that fails after setting the rank, with no
 dimensions allocated, gets its own error to the client and leaves the server running (single, and legacy batch).
 With `errormodel` it checks that an error model with too many parameters fails its own request only, with an error that
-says so, and that one of a signal without data is sent as having none."""
+says so, and that the number is sent as none where there is no error model or no data."""
 import ctypes
 import os
 from pathlib import Path
@@ -84,22 +84,33 @@ def error_model_client(library, port):
     uda.getIdamDimErrorModel.argtypes = model[:1] + [ctypes.c_int] + model[1:]
     host, port = b"127.0.0.1", int(port)
     invalid_model = 18009                  # UDA_INVALID_ERROR_MODEL (clientserver/udaErrors.h)
-    valid, signal, dimension, empty = (f"TESTPLUGIN::errormodeltest_{kind}()".encode()
-                                       for kind in ("valid", "signal", "dimension", "empty"))
 
-    def check_valid(handle):
+    def plugin(kind):
+        return f"TESTPLUGIN::errormodeltest_{kind}()".encode()
+
+    valid, empty = plugin("valid"), plugin("empty")
+
+    def check_valid(handle, without=None):          # without: the one that has no model, "signal" or "dimension"
         assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, uda.getIdamServerErrorStackRecordMsg(0)
         number, count, params = ctypes.c_int(), ctypes.c_int(), (ctypes.c_float * 8)()
         uda.getIdamErrorModel(handle, number, count, params)
-        assert (count.value, list(params)) == (8, [float(i + 1) for i in range(8)])
+        if without == "signal":
+            assert (number.value, count.value) == (0, 0)
+        else:
+            assert (count.value, list(params)) == (8, [float(i + 1) for i in range(8)])
         uda.getIdamDimErrorModel(handle, 0, number, count, params)
-        assert (count.value, list(params)) == (8, [float(100 + i) for i in range(8)])
+        if without == "dimension":
+            assert (number.value, count.value) == (0, 0)
+        else:
+            assert (count.value, list(params)) == (8, [float(100 + i) for i in range(8)])
 
     def check_message(message):
         assert message is not None and b"invalid error model" in message, message
 
     check_valid(uda.idamGetAPIWithHost(valid, b"", host, port))
-    for request in (signal, dimension):
+    for part in ("signal", "dimension"):
+        check_valid(uda.idamGetAPIWithHost(plugin(f"nomodel_{part}"), b"", host, port), without=part)
+    for request in map(plugin, ("signal", "dimension", "badmodel_signal", "badmodel_dimension")):
         handle = uda.idamGetAPIWithHost(request, b"", host, port)
         assert handle == -invalid_model, (request, handle)
         check_message(uda.getIdamServerErrorStackRecordMsg(0))

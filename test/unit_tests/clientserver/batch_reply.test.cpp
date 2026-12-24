@@ -336,5 +336,6 @@ TEST_CASE("batch reply: an invalid error model is refused with an error that say
     REQUIRE(errors.nerrors == 1);
     CHECK(errors.idamerror[0].code == UDA_INVALID_ERROR_MODEL);
     CHECK(std::string(errors.idamerror[0].msg).find("invalid error model") != std::string::npos);
+    CHECK(std::string(errors.idamerror[0].msg).find("upgrade the server or correct its plugin") != std::string::npos);
     for (int h : d.handles) CHECK(h == -1);
 }

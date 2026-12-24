@@ -508,7 +508,8 @@ int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desy
 
 static const char* receiveErrorMessage(int err)
 {
-    return err == UDA_INVALID_ERROR_MODEL ? "The server sent an invalid error model: it has too many parameters"
+    return err == UDA_INVALID_ERROR_MODEL ? "The server sent an invalid error model: it has too many parameters "
+                                            "(upgrade the server or correct its plugin)"
                                           : "Protocol 2 Error (Failure Receiving Data Block)";
 }
 
