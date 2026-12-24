@@ -55,6 +55,13 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     ACTIONS actions_comp_desc, actions_comp_sig;
     ACTIONS actions_comp_desc2, actions_comp_sig2;
 
+    // Not every path below fills all of these before the first request for a substitute that uses them
+    request_block2 = *request_data;
+    initDataBlock(&data_block2);
+    initDataSource(&data_source2);
+    initSignal(&signal_rec2);
+    initSignalDesc(&signal_desc2);
+
     static int original_request = 0;        // First entry value of the Plugin Request
     static int original_xml = 0;        // First entry flag that XML was passed in
 
@@ -741,6 +748,12 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     return 0;
 }
 
+// Lower errors are sent with the upper ones, under one type: they need upper errors, of the same type
+static bool can_add_lower_errors(const char* errhi, int error_type, const DATA_BLOCK* lower)
+{
+    return errhi != nullptr && lower->data != nullptr && error_type == lower->data_type;
+}
+
 int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry)
 {
     // Check Rank and Array Block Size are equal
@@ -753,6 +766,9 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
             data_block2->data = nullptr;                        // Prevent Double Heap Free
             data_block->errasymmetry = 0;
         } else {
+            if (!can_add_lower_errors(data_block->errhi, data_block->error_type, data_block2)) {
+                UDA_THROW_ERROR(7777, "Error Data Substitution Not Possible - asymmetric errors need upper errors of the same type");
+            }
             if (data_block->errlo != nullptr) free(data_block->errlo);
             data_block->errlo = data_block2->data;
             data_block2->data = nullptr;
@@ -928,6 +944,10 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
                 data_block2->data = nullptr;                                    // Prevent Double Heap Free
                 data_block->dims[dimcomposite.to_dim].errasymmetry = 0;
             } else {
+                if (!can_add_lower_errors(data_block->dims[dimcomposite.to_dim].errhi,
+                                          data_block->dims[dimcomposite.to_dim].error_type, data_block2)) {
+                    UDA_THROW_ERROR(7777, "Dimension Error Data Substitution Not Possible - asymmetric errors need upper errors of the same type");
+                }
                 if ((cptr = (void*)data_block->dims[dimcomposite.to_dim].errlo) != nullptr) free(cptr);
                 data_block->dims[dimcomposite.to_dim].errlo = data_block2->data;
                 data_block2->data = nullptr;

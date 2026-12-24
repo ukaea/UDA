@@ -100,7 +100,77 @@ int number_of_subsetting_operations(const ACTION* action) {
     }
 }
 
-int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST* logmalloclist)
+// Size of the types of number that a structure member can have to be extracted and subset, 0 for any other
+static size_t number_size(int type)
+{
+    switch (type) {
+        case UDA_TYPE_DOUBLE:           return sizeof(double);
+        case UDA_TYPE_FLOAT:            return sizeof(float);
+        case UDA_TYPE_INT:
+        case UDA_TYPE_UNSIGNED_INT:     return sizeof(int);
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_UNSIGNED_SHORT:   return sizeof(short);
+        case UDA_TYPE_LONG:
+        case UDA_TYPE_UNSIGNED_LONG:    return sizeof(long);
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_LONG64:  return sizeof(int64_t);
+        default:                        return 0;
+    }
+}
+
+// Replace an array of structures by the values of one member: a number, or an array whose dimensions follow those of the
+// structures. The structures stay in the list of allocations of the caller, which frees them.
+static int extract_member(const UDA_DIAGNOSTICS* diag, const USERDEFINEDTYPE* type, const COMPOUNDFIELD* member, DATA_BLOCK* data_block)
+{
+    const size_t size = number_size(member->atomictype);
+    if (member->pointer || size == 0) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Unable to extract the structure member: only numbers and arrays of numbers held in the structure can be");
+    }
+
+    const int structures = data_block->data_n;
+    const int count = member->count;
+    const int member_rank = count == 1 ? 0 : std::max(member->rank, 1);
+    if (structures < 0 || count < 1 || data_block->data == nullptr || (member->shape == nullptr && member_rank > 1)) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Unable to extract the structure member: its data or its shape are missing");
+    }
+
+    auto data = (char*)malloc(std::max<size_t>((size_t)structures * count, 1) * size);
+    if (data == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Unable to allocate memory for the structure member");
+    }
+    for (int j = 0; j < structures; j++) {
+        const char* values = &data_block->data[(size_t)j * type->size + member->offset];
+        for (int k = 0; k < count; k++) {       // the first dimension is the fastest: that of the structures
+            memcpy(&data[((size_t)k * structures + j) * size], &values[k * size], size);
+        }
+    }
+
+    if (member_rank > 0) {
+        const int rank = (int)data_block->rank;
+        data_block->dims = (DIMS*)realloc((void*)data_block->dims, (rank + member_rank) * sizeof(DIMS));
+        for (int k = 0; k < member_rank; k++) {
+            DIMS* dim = &data_block->dims[rank + k];
+            initDimBlock(dim);
+            dim->dim_n = member->shape == nullptr ? count : member->shape[k];
+            dim->data_type = UDA_TYPE_UNSIGNED_INT;
+            dim->compressed = 1;
+            dim->method = 0;
+            dim->dim0 = 0.0;
+            dim->diff = 1.0;
+        }
+        data_block->rank = rank + member_rank;
+    }
+
+    data_block->data = data;
+    data_block->data_n = structures * count;
+    data_block->data_type = member->atomictype;
+    data_block->opaque_type = UDA_OPAQUE_TYPE_UNKNOWN;
+    data_block->opaque_count = 0;
+    data_block->opaque_block = nullptr;
+    return 0;
+}
+
+int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST*)
 {
     int n_bound = subset.nbound;                        // the Number of operations in the set
 
@@ -147,238 +217,11 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             // Extract an atomic type data element from the data structure
 
             for (int i = 0; i < udt->fieldcount; i++) {
-                char* extract = nullptr;
                 if (STR_EQUALS(udt->compoundfield[i].name, subset.member)) {        // Locate target member by name
-
-                    int data_n = data_block->data_n;
-
-                    int mapType = 0;
-                    int udt_count = udt->compoundfield[i].count;
-
-                    if (udt_count == 1 && data_n >= 1) {
-                        mapType = 1;
-                    } else if (udt_count >= 1 && data_n == 1) {
-                        mapType = 2;
-                    } else {
-                        mapType = 3;
+                    if (int member_err = extract_member(diag, udt, &udt->compoundfield[i], data_block)) {
+                        return member_err;
                     }
-
-                    int* shape = nullptr;
-
-                    if (!udt->compoundfield[i].pointer) {            // Regular Array of data
-
-                        switch (udt->compoundfield[i].atomictype) {
-                            case UDA_TYPE_DOUBLE: {
-                                double* data = nullptr, * dp;
-
-                                if (mapType == 1) {
-                                    data = (double*)malloc(data_n * sizeof(double));
-                                    for (int k = 0; k < data_n; k++)
-                                        data[k] = *(double*)&data_block->data[k * udt->size +
-                                                                              udt->compoundfield[i].offset];
-                                } else {
-                                    if (mapType == 2) {
-                                        data_n = udt_count;
-                                        data = (double*)malloc(data_n * sizeof(double));
-                                        dp = (double*)&data_block->data[udt->compoundfield[i].offset];
-                                        for (int k = 0; k < data_n; k++) {
-                                            data[k] = dp[k];
-                                        }
-
-                                        // Increase rank and shape by 1: Preserve the original dimensional data
-                                        // Replace with index using rank and shape from the member
-
-                                        if ((shape = udt->compoundfield[i].shape) == nullptr &&
-                                            udt->compoundfield[i].rank > 1) {
-                                            UDA_DIAG_THROW_ERROR(diag, 999, "The Data Structure member's shape data is missing (rank > 1)");
-                                        }
-
-                                    } else {        // mapType == 3
-                                        int total_n;
-                                        total_n = udt_count * data_n;
-                                        data = (double*)malloc(total_n * sizeof(double));
-                                        int jjj = 0;
-                                        for (int jj = 0; jj < data_n; jj++) {    // Loop over structures
-                                            dp = (double*)&data_block->data[jj * udt->size +
-                                                                            udt->compoundfield[i].offset];
-                                            for (int k = 0; k < udt_count; k++) {
-                                                data[jjj++] = dp[k];
-                                            }
-                                        }
-                                        data_n = total_n;
-                                    }
-                                }
-                                data_block->data_type = UDA_TYPE_DOUBLE;
-                                extract = (char*)data;
-                                break;
-                            }
-                        }
-
-                    } else {        // Locate the pointer data's properties:
-
-                        int count = 0;
-                        int size = 0;
-                        const char* type_name = nullptr;
-                        int rank = 0;
-
-                        if (data_n > 1) {
-                            int count_p = 0;
-                            int rank_p = 0;
-                            int size_p = 0;
-                            int* shape_p = nullptr;
-                            const char* type_name_p = nullptr;
-
-                            for (int jj = 0; jj < data_n; jj++) {
-                                // Properties Must be identical for all structure array elements
-                                extract = *(char**)&data_block->data[jj * udt->size + udt->compoundfield[i].offset];
-
-                                findMalloc2(logmalloclist, (void*)extract, &count, &size, &type_name, &rank,
-                                            &shape);
-                                if (jj > 0) {
-                                    if (count != count_p || size != size_p || rank != rank_p ||
-                                        strcmp(type_name, type_name_p) != 0) {
-                                        // ERROR
-                                    }
-                                    if (shape != nullptr) {
-                                        for (int k = 0; k < rank; k++) {
-                                            if (shape[k] != shape_p[k]) {
-                                                //ERROR
-                                            }
-                                        }
-                                    } else {
-                                        if (rank > 1) {
-                                            UDA_DIAG_THROW_ERROR(diag, 999, "The Data Structure member's shape data is missing (rank > 1)");
-                                        }
-                                    }
-                                }
-                                count_p = count;
-                                size_p = size;
-                                type_name_p = type_name;
-                                rank_p = rank;
-                                shape_p = shape;
-                            }
-
-                        } else {
-                            extract = *(char**)&data_block->data[udt->compoundfield[i].offset];
-                            findMalloc2(logmalloclist, (void*)extract, &count, &size, &type_name, &rank, &shape);
-                        }
-
-                        if (mapType == 3) {
-                            UDA_DIAG_THROW_ERROR(diag, 999, "Unable to subset an array of Data Structures when the target "
-                                             "member is also an array. (Functionality has not been implemented!)");
-                        }
-
-                        int type = gettypeof(type_name);
-
-                        switch (type) {
-                            case UDA_TYPE_DOUBLE: {
-                                double* data = nullptr, * dp;
-                                if (mapType == 1) {
-                                    data = (double*)malloc(data_n * sizeof(double));
-                                    for (int k = 0; k < data_n; k++) {
-                                        dp = *(double**)&data_block->data[k * udt->size +
-                                                                          udt->compoundfield[i].offset];
-                                        data[k] = dp[0];
-                                    }
-                                } else {
-                                    if (mapType == 2) {
-                                        data_n = count;
-                                        data = (double*)malloc(data_n * sizeof(double));
-                                        dp = *(double**)&data_block->data[udt->compoundfield[i].offset];
-                                        for (int k = 0; k < data_n; k++) {
-                                            data[k] = dp[k];
-                                        }
-                                    }
-                                }
-                                data_block->data_type = UDA_TYPE_DOUBLE;
-                                extract = (char*)data;
-                                break;
-                            }
-
-                                //default:
-                        }
-                    }
-
-                    // mapType == 2
-                    // Increase rank by 1: Preserve the original dimensional data
-                    // Replace with index coordinate using rank and shape from the member
-
-                    if (mapType == 2) {
-                        int rank = 0;
-
-                        unsigned int k0 = 0;
-                        if (!udt->compoundfield[i].pointer) {
-                            if (data_block->rank == 0) {
-                                k0 = 0;
-                                rank = udt->compoundfield[i].rank;
-                            } else {
-                                k0 = 1;
-                                rank = udt->compoundfield[i].rank + 1;
-                            }
-                        } else {
-                            if (data_block->rank == 0) {
-                                k0 = 0;
-                            } else {
-                                k0 = 1;
-                                rank = rank + 1;
-                            }
-                        }
-
-                        data_block->rank = rank;
-
-                        data_block->dims = (DIMS*)realloc((void*)data_block->dims, rank * sizeof(DIMS));
-
-                        for (int k = k0; k < rank; k++) {
-                            initDimBlock(&data_block->dims[k]);
-                            if (shape == nullptr) {
-                                data_block->dims[k].dim_n = data_n;
-                            } else {
-                                data_block->dims[k].dim_n = shape[k - 1];
-                            }
-                            data_block->dims[k].data_type = UDA_TYPE_UNSIGNED_INT;
-                            data_block->dims[k].compressed = 1;
-                            data_block->dims[k].method = 0;
-                            data_block->dims[k].dim0 = 0.0;
-                            data_block->dims[k].diff = 1.0;
-                        }
-                    }
-
-                    if (mapType == 3) {
-                        if (!udt->compoundfield[i].pointer) {
-                            unsigned int k0 = data_block->rank;
-                            data_block->rank = data_block->rank + udt->compoundfield[i].rank;
-
-                            data_block->dims = (DIMS*)realloc((void*)data_block->dims,
-                                                              data_block->rank * sizeof(DIMS));
-
-                            for (unsigned int k = k0; k < data_block->rank; k++) {
-                                initDimBlock(&data_block->dims[k]);
-                                data_block->dims[k].dim_n = udt->compoundfield[i].shape[k - k0];
-                                data_block->dims[k].data_type = UDA_TYPE_UNSIGNED_INT;
-                                data_block->dims[k].compressed = 1;
-                                data_block->dims[k].method = 0;
-                                data_block->dims[k].dim0 = 0.0;
-                                data_block->dims[k].diff = 1.0;
-                            }
-                        }
-                    }
-
-                    if (logmalloclist != nullptr) {
-                        freeMallocLogList(logmalloclist);
-                        free(logmalloclist);
-                        logmalloclist = nullptr;
-                    }
-
-                    // Update the Data Block structure
-
-                    data_block->data = extract;
-                    data_block->data_n = data_n;
-
-                    data_block->opaque_type = UDA_OPAQUE_TYPE_UNKNOWN;
-                    data_block->opaque_count = 0;
-                    data_block->opaque_block = nullptr;
                     break;
-
                 }
             }
         }
@@ -747,7 +590,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             min = dp[j];
                         }
                     dp[0] = min;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -758,7 +601,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = min;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -824,7 +667,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             min = dp[j];
                         }
                     dp[0] = min;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -835,7 +678,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = min;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -941,7 +784,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -952,7 +795,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -1018,7 +861,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             max = dp[j];
                         }
                     dp[0] = max;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -1029,7 +872,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -1095,8 +938,23 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
 int apply_count(SUBSET subset, DATA_BLOCK* data_block)
 {
     char* p1 = strstr(subset.function, "dim_id");
-    if (p1 != nullptr && (data_block->rank < 1 || !has_value(p1))) {
-        return 999;
+    int dim_id = 0;
+    if (p1 != nullptr) {
+        if (data_block->rank < 1 || !has_value(p1)) {
+            return 999;
+        }
+        char* p3, * p2 = strchr(p1, '=');
+        p2[0] = ' ';
+        p3 = strchr(p2, ')');
+        p3[0] = '\0';
+        if (IsNumber(p2)) {
+            dim_id = atoi(p2);
+        } else {
+            // ERROR
+        }
+        if (dim_id < 0 || dim_id >= (int)data_block->rank) {
+            return 999;
+        }
     }
     auto count = (unsigned int*)malloc(sizeof(unsigned int));
     if (p1 == nullptr) {
@@ -1107,36 +965,20 @@ int apply_count(SUBSET subset, DATA_BLOCK* data_block)
         data_block->data = (char*)count;
         data_block->data_type = UDA_TYPE_UNSIGNED_INT;
     } else {
-        int dim_id = 0;
-        if (data_block->rank >= 1) {
-            char* p3, * p2 = strchr(p1, '=');
-            p2[0] = ' ';
-            p3 = strchr(p2, ')');
-            p3[0] = '\0';
-            if (IsNumber(p2)) {
-                dim_id = atoi(p2);
-            } else {
-                // ERROR
-            }
-        }
-        if (dim_id < (int)data_block->rank) {
-            count[0] = (unsigned int)data_block->dims[dim_id].dim_n;        // Preserve this value
-            DIMS ddim = data_block->dims[dim_id];
-            if (ddim.dim != nullptr) free(ddim.dim);
-            if (ddim.errhi != nullptr) free(ddim.errhi);
-            if (ddim.errlo != nullptr) free(ddim.errlo);
-            if (ddim.sams != nullptr) free(ddim.sams);
-            if (ddim.offs != nullptr) free(ddim.offs);
-            if (ddim.ints != nullptr) free(ddim.ints);
-            ddim.dim = nullptr;
-            ddim.errhi = nullptr;
-            ddim.errlo = nullptr;
-            ddim.sams = nullptr;
-            ddim.offs = nullptr;
-            ddim.ints = nullptr;
-        } else {
-            // ERROR
-        }
+        count[0] = (unsigned int)data_block->dims[dim_id].dim_n;        // Preserve this value
+        DIMS ddim = data_block->dims[dim_id];
+        if (ddim.dim != nullptr) free(ddim.dim);
+        if (ddim.errhi != nullptr) free(ddim.errhi);
+        if (ddim.errlo != nullptr) free(ddim.errlo);
+        if (ddim.sams != nullptr) free(ddim.sams);
+        if (ddim.offs != nullptr) free(ddim.offs);
+        if (ddim.ints != nullptr) free(ddim.ints);
+        ddim.dim = nullptr;
+        ddim.errhi = nullptr;
+        ddim.errlo = nullptr;
+        ddim.sams = nullptr;
+        ddim.offs = nullptr;
+        ddim.ints = nullptr;
         if (data_block->data != nullptr) free(data_block->data);
         if (data_block->errhi != nullptr) free(data_block->errhi);
         if (data_block->errlo != nullptr) free(data_block->errlo);
