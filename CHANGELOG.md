@@ -79,8 +79,8 @@ values that need more than 32 bits were cut without an error, and on macOS any v
   as in earlier releases: the dimension arrives with no errors. Request the other signal itself to get them.
 
 **Minimum and maximum of one-dimensional data: valid requests could return a wrong value.**
-- `SS::SUBSET(..., function="minimum(...)")` and `maximum(...)` of data with one dimension, or none, could return an
-  unrelated number, with no error. In tests a server on macOS returned wrong values for arrays of up to 1000 elements
+- `SS::SUBSET(..., function="minimum(...)")` and `maximum(...)` of data with one dimension could return an unrelated
+  number, with no error. In tests a server on macOS returned wrong values for arrays of up to 1000 elements
   and right ones from 20000 elements, and a server on Linux (arm64, glibc) returned the right value for every size.
   The defect is in the code for every platform, so upgrade all servers, and check results obtained from a server on
   macOS, or on a system with another C library. Data with two or more dimensions were not affected.
@@ -100,7 +100,12 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - A subset function whose argument has no `=` or no closing `)` is refused with an error.
 - Asymmetric errors (`aserror`) of a composite signal, or of one of its dimensions, are refused with an error unless
   there are upper errors (`error`) of the same data type. Without them the request ended the server process, and with
-  another type wrong error values could arrive.
+  another type wrong error values could arrive. The two types must be the same, also for integer types of the same size:
+  supply both with one type.
+- When a composite signal replaces the upper errors of a signal or dimension, the lower errors that came with the old
+  ones no longer remain.
+- A time offset or a replaced dimension leaves a signal without data, such as that of an empty pulse, as it is. If the
+  signal had no dimensions either, the request ended the server process.
 - An error model with an empty `<params/>` element is accepted, as one without parameters.
 - `reform` removes every dimension of length 1 when there are several.
 - Memory handling is more robust in these cases.

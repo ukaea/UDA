@@ -28,11 +28,11 @@
 #  include "pluginStreamRedirect.hpp"
 #endif
 
-static int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
-// Not static, for its unit test
+// Not static, for their unit test
+int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
 int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
-static int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2,
-                                 int asymmetry);
+int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2,
+                          int asymmetry);
 static int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block, DATA_BLOCK* data_block,
                      DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                      const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
@@ -748,9 +748,13 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     return 0;
 }
 
-// Lower errors are sent with the upper ones, under one type: they need upper errors, of the same type
+// Lower errors are sent with the upper ones, under one type: they need upper errors, of the same type. Nothing is sent
+// when there are no points.
 static bool can_add_lower_errors(const char* errhi, int error_type, const DATA_BLOCK* lower)
 {
+    if (lower->data_n == 0) {
+        return true;
+    }
     return errhi != nullptr && lower->data != nullptr && error_type == lower->data_type;
 }
 
@@ -764,6 +768,8 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
             if (data_block->errhi != nullptr) free(data_block->errhi);    // Free unwanted Error Data Heap
             data_block->errhi = data_block2->data;                // straight swap!
             data_block2->data = nullptr;                        // Prevent Double Heap Free
+            free(data_block->errlo);        // The old lower errors have another source, and perhaps another type
+            data_block->errlo = nullptr;
             data_block->errasymmetry = 0;
         } else {
             if (!can_add_lower_errors(data_block->errhi, data_block->error_type, data_block2)) {
@@ -784,6 +790,12 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
     return 0;
 }
 
+// A signal without data and dimensions, such as that of an empty pulse: it has no dimension to replace
+static bool is_empty(const DATA_BLOCK* data_block)
+{
+    return data_block->rank == 0 && data_block->data_n == 0;
+}
+
 // Is there a dimension with this number, which comes from the XML of the composite signal?
 static bool has_dim(const DATA_BLOCK* data_block, int dim_id)
 {
@@ -793,6 +805,10 @@ static bool has_dim(const DATA_BLOCK* data_block, int dim_id)
 int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2)
 {
     void* cptr = nullptr;
+
+    if (is_empty(data_block)) {
+        return 0;
+    }
 
     // Possible Swaps: Replace Dimension with Signal Data or with a Dimension of the Swap Signal Data
 
@@ -926,6 +942,10 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
 {
     void* cptr = nullptr;
 
+    if (is_empty(data_block)) {
+        return 0;
+    }
+
 // Replace Dimension Error Data with Signal Data
 
     if (dimcomposite.from_dim < 0 && dimcomposite.to_dim >= 0) {
@@ -942,6 +962,8 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
                 }    // Unwanted
                 data_block->dims[dimcomposite.to_dim].errhi = data_block2->data;                // straight swap!
                 data_block2->data = nullptr;                                    // Prevent Double Heap Free
+                free(data_block->dims[dimcomposite.to_dim].errlo);      // They have another source, perhaps another type
+                data_block->dims[dimcomposite.to_dim].errlo = nullptr;
                 data_block->dims[dimcomposite.to_dim].errasymmetry = 0;
             } else {
                 if (!can_add_lower_errors(data_block->dims[dimcomposite.to_dim].errhi,

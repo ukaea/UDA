@@ -1,6 +1,8 @@
 // Test fixture: signals named by the data attribute of a composite signal, which the bundled plugins do not read.
 //   ONE    ten doubles 0..9, with a dimension of doubles 0..9
 //   INT    the same as ONE, with integer data
+//   EMPTY  the same as ONE, with no points
+//   NONE   no points and no dimension
 //   SCALAR one double, with no dimension
 // and structures with members of several types, by the functions structs() (three of them) and struct1() (one).
 #include <cstddef>
@@ -125,21 +127,22 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
         return structures(plugin_interface, 1);
     }
 
-    const bool scalar = strcmp(request->signal, "SCALAR") == 0;
+    const bool scalar = strcmp(request->signal, "SCALAR") == 0 || strcmp(request->signal, "NONE") == 0;
     // a signal that the metadata function below resolved has its name in the signal description
     const SIGNAL_DESC* signal_desc = plugin_interface->signal_desc;
     const char* name = signal_desc != nullptr && signal_desc->signal_name[0] != '\0' ? signal_desc->signal_name : request->signal;
     const bool integer = strcmp(name, "INT") == 0;
-    if (!scalar && !integer && strcmp(name, "ONE") != 0) {
+    const bool empty = strcmp(name, "EMPTY") == 0 || strcmp(request->signal, "NONE") == 0;
+    if (!scalar && !integer && !empty && strcmp(name, "ONE") != 0) {
         return 999;
     }
-    const int n = scalar ? 1 : 10;
+    const int n = empty ? 0 : scalar ? 1 : 10;
 
     DATA_BLOCK* data_block = plugin_interface->data_block;
     initDataBlock(data_block);
     data_block->data_type = UDA_TYPE_DOUBLE;
     data_block->data_n = n;
-    data_block->data = ramp(n);
+    data_block->data = empty ? nullptr : ramp(n);
     if (integer) {
         auto values = static_cast<int*>(malloc(n * sizeof(int)));
         for (int i = 0; i < n; ++i) {
@@ -155,7 +158,7 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
         initDimBlock(data_block->dims);
         data_block->dims[0].data_type = UDA_TYPE_DOUBLE;
         data_block->dims[0].dim_n = n;
-        data_block->dims[0].dim = ramp(n);
+        data_block->dims[0].dim = empty ? nullptr : ramp(n);
     }
     return 0;
 }
@@ -180,6 +183,8 @@ extern "C" UDA_PLUGIN_API int signalsMetadata(IDAM_PLUGIN_INTERFACE* plugin_inte
         {"BOTH_DIM", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"0\" error=\"ONE\" aserror=\"ONE\"/></composite>"},
         {"LOWER_DIM", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"0\" aserror=\"ONE\"/></composite>"},
         {"MIXED_DIM", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"0\" error=\"ONE\" aserror=\"INT\"/></composite>"},
+        {"EMPTY_BOTH", "<composite id=\"1\" data=\"EMPTY\" error=\"EMPTY\" aserror=\"EMPTY\"/>"},
+        {"EMPTY_BOTH_DIM", "<composite id=\"1\" data=\"EMPTY\"><composite_dim to_dim=\"0\" error=\"EMPTY\" aserror=\"EMPTY\"/></composite>"},
         {"NO_DIM", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"1\" error=\"ONE\"/></composite>"},
         {"NO_DIM_LOWER", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"1\" aserror=\"ONE\"/></composite>"},
     };
