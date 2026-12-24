@@ -343,54 +343,83 @@ TEST_CASE("a member that the received definition does not list reads as null", "
     freeUserDefinedType(&type);
 }
 
-TEST_CASE("a chain of structures as deep as is allowed is received whole", "[receive-checks]")
+namespace {
+
+struct Link
 {
-    struct Link
-    {
-        int x;
-        Link* next;
-    };
-    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
-    constexpr int depth = MAXRECURSIVEDEPTH;
+    int x;
+    Link* next;
+};
+
+// A chain of `length` structures, each the only one its parent points to
+struct Chain
+{
     USERDEFINEDTYPELIST types;
-    initUserDefinedTypeList(&types);
-    addUserDefinedType(&types,
-                       make_type("LINK", sizeof(Link),
-                                 {make_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), offsetof(Link, x)),
-                                  make_field("next", "LINK", UDA_TYPE_UNKNOWN, 1, sizeof(Link*), offsetof(Link, next))}));
+    LOGMALLOCLIST mallocs;
+    Link* head = nullptr;
+
+    explicit Chain(int length)
+    {
+        initUserDefinedTypeList(&types);
+        addUserDefinedType(
+            &types, make_type("LINK", sizeof(Link),
+                              {make_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), offsetof(Link, x)),
+                               make_field("next", "LINK", UDA_TYPE_UNKNOWN, 1, sizeof(Link*), offsetof(Link, next))}));
+        initLogMallocList(&mallocs);
+        for (int i = length; i-- > 0;) {
+            auto link = static_cast<Link*>(calloc(1, sizeof(Link)));
+            link->x = i;
+            link->next = head;
+            addMalloc(&mallocs, link, 1, sizeof(Link), "LINK");
+            head = link;
+        }
+    }
+    ~Chain()
+    {
+        freeMallocLogList(&mallocs);
+        freeUserDefinedTypeList(&types);
+    }
+};
+
+// The number of links that are sent and received again, or -1 when either is refused
+int links_received(decltype(&xdrUserDefinedData) codec, int length)
+{
+    Chain chain(length);
     LOGSTRUCTLIST structs;
     initLogStructList(&structs);
-    LOGMALLOCLIST sent;
-    initLogMallocList(&sent);
-    Link* head = nullptr;
-    for (int i = depth; i-- > 0;) {
-        auto link = static_cast<Link*>(calloc(1, sizeof(Link)));
-        link->x = i;
-        link->next = head;
-        addMalloc(&sent, link, 1, sizeof(Link), "LINK");
-        head = link;
-    }
-    std::vector<char> buffer(1024 * 1024);
+    std::vector<char> buffer(64 * 1024);
     XDR wire;
     xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
-    void* data = head;
+    void* data = chain.head;
     NTREE* tree = nullptr;
-    REQUIRE(codec(&wire, &sent, &structs, &types, &types.userdefinedtype[0], &data, 1, 0, nullptr, 0, &tree, 7,
-                  UDA_MALLOC_SOURCE_NONE));
-    xdr_setpos(&wire, 0);
-    wire.x_op = XDR_DECODE;
     LOGMALLOCLIST mallocs;
     initLogMallocList(&mallocs);
-    data = nullptr;
-    REQUIRE(codec(&wire, &mallocs, &structs, &types, &types.userdefinedtype[0], &data, 1, 0, nullptr, 0, &tree, 7,
-                  UDA_MALLOC_SOURCE_NONE));
-    int found = 0;
-    for (auto link = static_cast<Link*>(data); link != nullptr && link->x == found; link = link->next) ++found;
-    CHECK(found == depth);
+    int found = -1;
+    if (codec(&wire, &chain.mallocs, &structs, &chain.types, &chain.types.userdefinedtype[0], &data, 1, 0, nullptr, 0,
+              &tree, 7, UDA_MALLOC_SOURCE_NONE)) {
+        xdr_setpos(&wire, 0);
+        wire.x_op = XDR_DECODE;
+        data = nullptr;
+        if (codec(&wire, &mallocs, &structs, &chain.types, &chain.types.userdefinedtype[0], &data, 1, 0, nullptr, 0,
+                  &tree, 7, UDA_MALLOC_SOURCE_NONE)) {
+            found = 0;
+            for (auto link = static_cast<Link*>(data); link != nullptr && link->x == found; link = link->next) ++found;
+        }
+    }
     xdr_destroy(&wire);
-    freeMallocLogList(&sent);
     freeMallocLogList(&mallocs);
-    freeUserDefinedTypeList(&types);
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("a chain of structures as deep as is allowed is received whole, also after one that is too deep",
+          "[receive-checks]")
+{
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    CHECK(links_received(codec, MAXRECURSIVEDEPTH) == MAXRECURSIVEDEPTH);
+    for (int i = 0; i < 5; ++i) CHECK(links_received(codec, MAXRECURSIVEDEPTH + 10) == -1);
+    CHECK(links_received(codec, MAXRECURSIVEDEPTH) == MAXRECURSIVEDEPTH);
 }
 
 namespace {

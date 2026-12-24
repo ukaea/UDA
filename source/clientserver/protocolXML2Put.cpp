@@ -63,6 +63,7 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
 
     if (recursiveDepthPut++ > MAXRECURSIVEDEPTH) {
         addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", 999, "Maximum Recursive Depth reached!");
+        recursiveDepthPut--;
         return 0;
     }
 
