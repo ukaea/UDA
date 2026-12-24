@@ -60,8 +60,9 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
-  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset, without its fraction, as for the other integer
-  types. If a coordinate would leave the range of the type, the request fails with an error.
+  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset. For a dimension sent as values, or in a
+  compressed form other than a start and a spacing, it does so without the fraction of the offset, as for the other
+  integer types, and the request fails with an error if a coordinate would leave the range of the type.
 - A dimension calibration was ignored in the same way if the dimension came from a plugin in a compressed form. It is now
   applied.
 
