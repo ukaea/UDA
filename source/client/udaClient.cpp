@@ -1366,6 +1366,8 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 
         printDataBlockList(recv_data_block_list);
 
+        std::vector<int> issued; // the handles that own what has been received so far
+
         for (int i = 0; i < request_block->num_requests; ++i) {
             //------------------------------------------------------------------------------
             // Allocate memory for the Data Block Structure
@@ -1388,6 +1390,8 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             //           }
 
             copyDataBlock(data_block, &recv_data_block_list.data[i]);
+            initDataBlock(&recv_data_block_list.data[i]); // the handle owns it now
+            issued.push_back(data_block_idx);
             copyClientBlock(&data_block->client_block, client_flags);
 
             if (client_block.get_meta) {
@@ -1406,7 +1410,10 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                 *data_block->signal_desc = *signal_desc;
             }
 
-            fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source, environment->protocol_version);
+            if ((err = fetchHierarchicalData(client_input, data_block, &log_struct_list, *private_flags, malloc_source,
+                                             environment->protocol_version)) != 0) {
+                break;
+            }
 
             //------------------------------------------------------------------------------
             // Cache the data if the server has passed permission and the application (client) has enabled caching
@@ -1429,6 +1436,14 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
 #  endif // !NOLIBMEMCACHED
 
             data_block_indices[i] = data_block_idx;
+        }
+
+        if (err != 0) { // the call fails, so none of its handles is returned
+            for (const int handle : issued) {
+                udaFree(handle);
+            }
+            freeDataBlockList(&recv_data_block_list);
+            break;
         }
 
         data_received = true;

@@ -1,5 +1,5 @@
-// A reply has to hold a data block for each request. The server here is a child process that answers a batch of two with
-// the number of blocks it is told to, over the protocol of a 2.9 server (10), in which the count is not otherwise checked.
+// A reply has to hold a data block for each request, and the hierarchical data that a block announces. The server here is
+// a child process that answers as it is told to, over the protocol of a 2.9 server (10).
 #include <catch2/catch_test_macros.hpp>
 
 #include <client/accAPI.h>
@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -50,9 +51,20 @@ void create_stream(XDR* xdrs, int* fd, enum xdr_op op)
     xdrs->x_op = op;
 }
 
-// Answers one connection until the client closes it
-void serve(int fd, int blocks)
+char document[] = "<a>text</a>";
+
+// What each request is answered with
+struct Reply
 {
+    int blocks = 1;
+    bool xml = false;     // an XML document rather than an integer
+    bool whole = true;    // or else the document of the last block cannot be read
+};
+
+// Answers one connection until the client closes it
+void serve(int fd, const Reply& reply)
+{
+    const int blocks = reply.blocks;
     XDR in, out;
     create_stream(&in, &fd, XDR_DECODE);
     create_stream(&out, &fd, XDR_ENCODE);
@@ -84,11 +96,24 @@ void serve(int fd, int blocks)
             block.data_type = UDA_TYPE_INT;
             block.data_n = 1;
             block.data = reinterpret_cast<char*>(&value);
+            if (reply.xml) {
+                block.data_type = UDA_TYPE_COMPOUND;
+                block.opaque_type = UDA_OPAQUE_TYPE_XML_DOCUMENT;
+                block.opaque_count = sizeof(document);
+                block.opaque_block = document;
+            }
         }
         DATA_BLOCK_LIST list = {blocks, data.data()};
         if (!exchange(&out, UDA_PROTOCOL_SERVER_BLOCK, XDR_SEND, &server) ||
             !exchange(&out, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, &list) || !xdrrec_endofrecord(&out, 1)) {
             return;
+        }
+        for (int i = 0; reply.xml && i < blocks; ++i) {
+            int too_long = 1000;    // more than was announced
+            if (reply.whole || i + 1 < blocks ? !exchange(&out, UDA_PROTOCOL_META, XDR_SEND, &data[i])
+                                              : !xdr_int(&out, &too_long) || !xdrrec_endofrecord(&out, 1)) {
+                return;
+            }
         }
     }
 }
@@ -96,7 +121,8 @@ void serve(int fd, int blocks)
 class Server
 {
   public:
-    explicit Server(int blocks)
+    // The first connection is answered with `first`, and later ones with `then`
+    explicit Server(const Reply& first, const Reply& then = {})
     {
         const int listener = socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address = {};
@@ -112,9 +138,12 @@ class Server
         REQUIRE(pid_ >= 0);
         if (pid_ == 0) {
             alarm(30);
-            const int fd = accept(listener, nullptr, nullptr);
-            if (fd >= 0) serve(fd, blocks);
-            _exit(0);
+            for (bool is_first = true;; is_first = false) {
+                const int fd = accept(listener, nullptr, nullptr);
+                if (fd < 0) _exit(0);
+                serve(fd, is_first ? first : then);
+                close(fd);
+            }
         }
         close(listener);
     }
@@ -132,9 +161,8 @@ class Server
     pid_t pid_ = -1;
 };
 
-int get_two(int blocks, int* handles)
+int get_two(const Server& server, int* handles)
 {
-    Server server(blocks);
     const char* signals[] = {"HELP::ping()", "HELP::ping()"};
     const char* sources[] = {"", ""};
     return idamGetBatchAPIWithHost(signals, sources, 2, handles, "127.0.0.1", server.port());
@@ -145,7 +173,7 @@ int get_two(int blocks, int* handles)
 TEST_CASE("a reply with a data block for each request is received", "[reply-count]")
 {
     int handles[2] = {-1, -1};
-    REQUIRE(get_two(2, handles) == 0);
+    REQUIRE(get_two(Server({2}), handles) == 0);
     for (const int handle : handles) {
         REQUIRE(handle >= 0);
         CHECK(*reinterpret_cast<int*>(getIdamData(handle)) == 7);
@@ -156,6 +184,42 @@ TEST_CASE("a reply with fewer data blocks than requests is an error", "[reply-co
 {
     for (const int blocks : {0, 1}) {
         int handles[2] = {-1, -1};
-        CHECK(get_two(blocks, handles) != 0);
+        CHECK(get_two(Server({blocks}), handles) != 0);
     }
+}
+
+TEST_CASE("the hierarchical data of each data block is received", "[reply-count]")
+{
+    int handles[2] = {-1, -1};
+    REQUIRE(get_two(Server({2, true}), handles) == 0);
+    for (const int handle : handles) {
+        REQUIRE(handle >= 0);
+        CHECK(getIdamErrorCode(handle) == 0);
+        const DATA_BLOCK* block = getIdamDataBlock(handle);
+        REQUIRE(block->opaque_block != nullptr);
+        CHECK(std::strcmp(static_cast<const char*>(block->opaque_block), document) == 0);
+        udaFree(handle);
+    }
+}
+
+TEST_CASE("hierarchical data that cannot be received is an error of the call", "[reply-count]")
+{
+    const Server server({1, true, false});
+    const int handle = idamGetAPIWithHost("HELP::ping()", "", "127.0.0.1", server.port());
+    INFO("handle " << handle << ", its error " << getIdamErrorCode(handle) << " " << getIdamErrorMsg(handle));
+    REQUIRE(handle < 0);
+    CHECK(getIdamErrorCode(handle) != 0);
+
+    // The connection was not in step: the next request makes a new one
+    const int next = idamGetAPIWithHost("HELP::ping()", "", "127.0.0.1", server.port());
+    REQUIRE(next >= 0);
+    CHECK(getIdamErrorCode(next) == 0);
+    CHECK(*reinterpret_cast<int*>(getIdamData(next)) == 7);
+    udaFree(next);
+}
+
+TEST_CASE("a batch in which the hierarchical data of one request cannot be received is an error", "[reply-count]")
+{
+    int handles[2] = {-1, -1};
+    CHECK(get_two(Server({2, true, false}), handles) != 0);
 }
