@@ -31,9 +31,10 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 **Structures of the same name in one batch: returned values change.**
 - Requests in one batch whose plugins give the same name to structures with different layouts each get their own data. The
   later ones had been read with the first layout, and gave wrong values with no error. This needs only the server upgraded.
-  Replies to batches of structures are smaller, because each structure is sent with the types of its own request only. A
-  netCDF group that is read more than once in a batch has its plain type name each time, as in a separate request. The
-  later ones had a number added, which C and C++ clients can see in the type names.
+  Replies to batches of structures are smaller, because each structure is sent with the types of its own request only.
+  For netCDF groups, the names of the structure types are now the same in a batch as in separate requests. When a name
+  occurred again in a later request, a number was added to it (`g_0`), which C and C++ clients can see. The names of the
+  groups and variables themselves do not change.
 
 **Functions of `SS::SUBSET`: `dim_id` is no longer ignored.**
 - `minimum`, `maximum` and `count` always worked along the first dimension, number 0, whatever `dim_id` said. They now use
