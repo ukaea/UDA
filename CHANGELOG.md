@@ -51,6 +51,13 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - **A plugin's result with an invalid error model is refused.** See "Validation of error models" below.
 - **Native `long` values that 32 bits cannot carry are sent under another type, and an uncertain `long` in a put from an
   older client is refused.** See "Native `long` data" below, also for a server that reads from an older one.
+- `BYTES::size` now reports the size of a file of 2 GiB or more correctly, as a `LONG64` scalar. A `LONG` travels as 32 bits,
+  so the size was cut and returned as a success. Smaller files still give a `LONG`.
+- Plugins: `setReturnData` now counts the elements of every dimension, and one for a scalar. With a rank of 2 or more it
+  counted only the first dimension, so the client received part of the data; with a rank of 0 the count was undefined.
+  It returns an error for more elements than a data block can describe, for a negative rank or extent, and for a size in
+  bytes that does not match: smaller than the rank and shape need, or larger than one element for a rank of 0 (strings
+  excepted). An array passed with a rank of 0 has to give its rank and shape.
 
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
@@ -122,6 +129,26 @@ macOS any value could arrive wrong.
 - In the same case `Result::hasErrors()` returned false and `Result::errors()` a null pointer. They now report and return
   the errors of the signal computed from the model.
 
+**pyuda: data put to the server, and errors of dimensions.**
+- pyuda: 64-bit integers put to the server (`int64`, `uint64`) now arrive complete. On Linux and macOS they were sent as
+  32 bits, so larger values were wrong with no error reported. A plugin now receives them as `LONG64` and
+  `UNSIGNED_LONG64` instead of `LONG` and `UNSIGNED_LONG`, as it already did for `int64` from Windows clients. Servers
+  of earlier releases accept these types.
+- pyuda: put now sends the right values for bools (as `int`), for arrays that are not contiguous or not in C order (a slice
+  with a step, a transpose), for arrays in the other byte order, and for NumPy string scalars. An array or scalar of a type
+  that UDA cannot send, such as `float16`, raises `UDAException`. Memory handling in put is more robust.
+- pyuda: `Dim.data` for the errors of a dimension now uses the type of the errors. It used the type of the dimension's
+  values, so errors of another type were read wrongly.
+- pyuda on Windows: arrays of the `LONG` and `UNSIGNED_LONG` types now have the 32-bit width that the client library
+  stores them in. They were read as 64-bit integers. Nothing changes on Linux and macOS.
+- pyuda: `cpyuda.put_data` now sends plain Python values: `bool` (as `int`), `int` (as a 64-bit integer), `float`,
+  `complex` and `str`. Such calls used to send the request with no data and report no error. Anything else that UDA
+  cannot send, such as a list or an integer beyond 64 bits, raises `UDAException`, and so does a string with a null
+  character in it, which was cut there. `None` still means a put without data.
+- pyuda: put now raises `UDAException` for data with more than 2147483647 elements (characters, for strings), which were cut with
+  no error reported; for arrays with masked elements, whose hidden values were sent; and for string arrays that are empty
+  or hold a null character. A string array of rank 0 is sent as a string.
+
 **64-bit integer and `char` dimensions.**
 - `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a plugin
   supplies as compression methods 1 to 3. The request succeeded but the type was left as it was. The fix is in the
@@ -166,6 +193,8 @@ macOS any value could arrive wrong.
 - When a composite signal takes one of its dimensions from another signal and the errors of that dimension are
   asymmetric, they are dropped without an error or a warning, as in earlier releases: the dimension arrives with no
   errors. Request the other signal itself to get them.
+- Writing structured data (a put of a user-defined structure) is not supported. A server may refuse it, and fields of some
+  types (`long`, `unsigned long`, `COMPLEX`, `DCOMPLEX`) can be left out with no error.
 
 ## 2.10.0 (2026-12-23)
 

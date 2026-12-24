@@ -9,6 +9,7 @@
 #include <version.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdarg>
 #include <functional>
 #include <memory>
@@ -276,9 +277,33 @@ int setReturnDataString(DATA_BLOCK* data_block, const char* value, const char* d
     return 0;
 }
 
+// Record an error of a helper that is not given the plugin interface with the plugin now running on this thread, if any
+static int raise_helper_error(const char* helper, const char* msg);
+
 int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE type, int rank, const int* shape, const char* description)
 {
     initDataBlock(data_block);
+
+    // The number of elements: a scalar is one, except a string, which is its characters
+    const bool text = rank == 0 && type == UDA_TYPE_STRING;
+    if (rank < 0 || (text && size > INT_MAX)) {
+        return raise_helper_error(__func__, "the rank is negative, or the string is too long");
+    }
+    long long count = text ? static_cast<long long>(size) : 1;
+    for (int i = 0; i < rank; i++) {
+        count *= shape[i];
+        if (shape[i] < 0 || count > INT_MAX) {
+            return raise_helper_error(__func__, "the shape has a negative extent, or more elements than a data block can describe");
+        }
+    }
+
+    const size_t element = getSizeOf(type);    // 0 for a type of no fixed size
+    if (element != 0 && static_cast<size_t>(count) > size / element) {
+        return raise_helper_error(__func__, "the size in bytes is smaller than the rank and shape need");
+    }
+    if (element != 0 && rank == 0 && !text && size > element) {
+        return raise_helper_error(__func__, "the size is larger than one element, but the rank is 0: give the rank and shape of an array");
+    }
 
     data_block->data_type = type;
     data_block->data = (char*)malloc(size);
@@ -286,7 +311,7 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
     memcpy(data_block->data, value, size);
 
     data_block->rank = rank;
-    data_block->dims = (DIMS*)malloc(data_block->rank * sizeof(DIMS));
+    data_block->dims = rank > 0 ? (DIMS*)malloc(data_block->rank * sizeof(DIMS)) : nullptr;
 
     for (unsigned int i = 0; i < data_block->rank; i++) {
         initDimBlock(&data_block->dims[i]);
@@ -306,7 +331,7 @@ int setReturnData(DATA_BLOCK* data_block, void* value, size_t size, UDA_TYPE typ
         data_block->dims[i].method = 0;
     }
 
-    data_block->data_n = data_block->dims[0].dim_n;
+    data_block->data_n = static_cast<int>(count);
 
     return 0;
 }
@@ -322,6 +347,20 @@ struct ActiveHostInterface {
     bool warned = false;    // this invocation has already been through the warning below
 };
 thread_local ActiveHostInterface active_host_interface;
+
+} // namespace
+
+static int raise_helper_error(const char* helper, const char* msg)
+{
+    if (active_host_interface.interface != nullptr) {
+        // The interface is the plugin's to write to: only the pointer kept here is const
+        udaPluginAddError(const_cast<IDAM_PLUGIN_INTERFACE*>(active_host_interface.interface), UDA_CODE_ERROR_TYPE, helper,
+                          999, msg);
+    }
+    return 999;
+}
+
+namespace {
 
 std::mutex& warned_mutex()
 {

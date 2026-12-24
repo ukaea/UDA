@@ -154,6 +154,8 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_workerstart(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
+static int do_putecho(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_dimerrortest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_readtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -367,6 +369,10 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_sleeptest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "puttest")) {
         err = do_puttest(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "putecho")) {
+        err = do_putecho(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "dimerrortest")) {
+        err = do_dimerrortest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "readtest")) {
         err = do_readtest(plugin_interface);
     } else if (STR_IEQUALS(request->function, "workerstart")) {
@@ -4142,6 +4148,52 @@ static int do_puttest(IDAM_PLUGIN_INTERFACE* plugin_interface)
     fclose(file);
 
     return do_scalartest(plugin_interface);
+}
+
+// putecho(): returns the first data block of a put as the server received it, with its type and shape
+static int do_putecho(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const PUTDATA_BLOCK_LIST& blocks = plugin_interface->request_data->putDataBlockList;
+    if (blocks.blockCount < 1 || blocks.putDataBlock[0].data == nullptr) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "putecho: no data were put");
+    }
+    const PUTDATA_BLOCK& block = blocks.putDataBlock[0];
+    const auto type = static_cast<UDA_TYPE>(block.data_type);
+
+    // The dimensions of a reply are numbered from the fastest varying one
+    std::vector<int> shape;
+    for (int i = static_cast<int>(block.rank) - 1; i >= 0; --i) {
+        shape.push_back(block.shape[i]);
+    }
+    return setReturnData(plugin_interface->data_block, (void*)block.data, block.count * getSizeOf(type), type,
+                         static_cast<int>(shape.size()), shape.data(), "the data that were put");
+}
+
+// dimerrortest(): a float array whose dimension is doubles with short errors
+static int do_dimerrortest(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    constexpr int N = 4;
+    float data[N] = {};
+    const int shape[] = {N};
+    int err = setReturnData(data_block, data, sizeof(data), UDA_TYPE_FLOAT, 1, shape, nullptr);
+    if (err != 0) {
+        return err;
+    }
+
+    auto values = (double*)malloc(N * sizeof(double));
+    auto errors = (short*)malloc(N * sizeof(short));
+    for (int i = 0; i < N; ++i) {
+        values[i] = i * i + 0.5;
+        errors[i] = static_cast<short>(i + 1);
+    }
+    DIMS* dim = &data_block->dims[0];
+    dim->data_type = UDA_TYPE_DOUBLE;
+    dim->compressed = 0;
+    dim->dim = (char*)values;
+    dim->error_type = UDA_TYPE_SHORT;
+    dim->errhi = (char*)errors;
+    return 0;
 }
 
 int do_array1dtest(IDAM_PLUGIN_INTERFACE* plugin_interface)

@@ -10,6 +10,7 @@ cimport uda
 cimport numpy as np
 from cpython.version cimport PY_MAJOR_VERSION
 from libc cimport string
+from libc.limits cimport INT_MAX
 from libc.stdlib cimport malloc, free
 from libc.string cimport strlen
 from cpython.exc cimport PyErr_CheckSignals
@@ -404,10 +405,11 @@ numpy2uda_type_map = {
     np.NPY_USHORT: UDA_TYPE_UNSIGNED_SHORT,
     np.NPY_INT: UDA_TYPE_INT,
     np.NPY_UINT: UDA_TYPE_UNSIGNED_INT,
-    np.NPY_LONG: UDA_TYPE_LONG,
-    np.NPY_ULONG: UDA_TYPE_UNSIGNED_LONG,
+    # UDA's long types carry 32 bits whatever the width of a C long: a 64-bit long goes as the 64-bit type
+    np.NPY_LONG: UDA_TYPE_LONG64 if sizeof(long) == 8 else UDA_TYPE_LONG,
+    np.NPY_ULONG: UDA_TYPE_UNSIGNED_LONG64 if sizeof(long) == 8 else UDA_TYPE_UNSIGNED_LONG,
     np.NPY_LONGLONG: UDA_TYPE_LONG64,
-    np.NPY_ULONGLONG: UDA_TYPE_LONG64,
+    np.NPY_ULONGLONG: UDA_TYPE_UNSIGNED_LONG64,
     np.NPY_FLOAT: UDA_TYPE_FLOAT,
     np.NPY_DOUBLE: UDA_TYPE_DOUBLE,
     np.NPY_LONGDOUBLE: UDA_TYPE_UNKNOWN,
@@ -421,11 +423,37 @@ numpy2uda_type_map = {
 }
 
 
-cdef numpy_type_to_UDA_type(int type):
-    return numpy2uda_type_map[type]
+cdef int numpy_type_to_UDA_type(np.dtype dtype) except -1:
+    cdef int uda_type = numpy2uda_type_map.get(dtype.num, UDA_TYPE_UNKNOWN)
+    if uda_type == UDA_TYPE_UNKNOWN:
+        raise UDAException("Data of type %s cannot be put to the server" % dtype)
+    return uda_type
+
+
+# A put describes its data with int counts and extents
+cdef check_put_size(object count, object shape=()):
+    if count > INT_MAX or max(shape, default=0) > INT_MAX:
+        raise UDAException("The data are too large to be put to the server: a put holds at most %d elements" % INT_MAX)
+
+
+cdef check_not_masked(object data):
+    if np.ma.is_masked(data):
+        raise UDAException("Data with masked elements cannot be put to the server: fill or remove them first")
+
+
+cdef bytes_to_put(object text):
+    encoded = text.encode() if isinstance(text, str) else bytes(text)
+    if b"\0" in encoded:
+        raise UDAException("A string that contains a null character cannot be put to the server")
+    return encoded
+
 
 cdef put_ndarray_string(const char* instruction, np.ndarray data):
     cdef int rank = np.PyArray_NDIM(data)
+
+    check_not_masked(data)
+    if rank == 0:
+        return put_string(instruction, bytes_to_put((<object>data).item()))
 
     if rank > 1:
         raise UDAException("String arrays with more than 1 dimension are not supported for putting to the server")
@@ -433,30 +461,27 @@ cdef put_ndarray_string(const char* instruction, np.ndarray data):
     cdef uda.PUTDATA_BLOCK put_data
     uda.initIdamPutDataBlock(&put_data)
 
-    cdef np.npy_intp* shape = np.PyArray_DIMS(data)
-    cdef int size = data.dtype.itemsize
-    cdef int max_str_len = len(max(data, key=len))
+    size = np.PyArray_SIZE(data)
+    check_put_size(size)
+    if size == 0:
+        raise UDAException("An empty string array cannot be put to the server")
+    max_str_len = max(len(s) for s in data)
+    check_put_size(size * (max_str_len + 1))
 
-    put_data.data_type = UDA_TYPE_STRING
-    put_data.rank = rank + 1
-    put_data.count = np.PyArray_SIZE(data) * (max_str_len + 1)
-    put_data.shape = <int *> malloc((rank + 1) * sizeof(int))
-
-    cdef int i = 0
-    while i < rank:
-        put_data.shape[i] = shape[i]
-        i += 1
-    put_data.shape[rank] = max_str_len
-
-    cdef np.ndarray fixed_len_array = np.zeros(np.PyArray_SIZE(data), dtype='S'+str(max_str_len+1))
+    fixed_len_array = np.zeros(size, dtype='S'+str(max_str_len+1))
     for sind, s in enumerate(data):
+        bytes_to_put(s)
         fixed_len_array[sind] = s
+    text = bytearray(fixed_len_array).decode().encode()
 
-    put_string = bytearray(fixed_len_array).decode().encode()
-    put_data.data = put_string
+    cdef int[2] shape = [size, max_str_len]
+    put_data.data_type = UDA_TYPE_STRING
+    put_data.rank = 2
+    put_data.count = size * (max_str_len + 1)
+    put_data.shape = shape
+    put_data.data = text
 
     cdef int handle = uda.idamPutAPI(instruction, &put_data)
-    free(put_data.shape)
     return Result(Handle(handle))
 
 
@@ -464,49 +489,45 @@ cdef put_ndarray(const char* instruction, np.ndarray data):
     cdef uda.PUTDATA_BLOCK put_data
     uda.initIdamPutDataBlock(&put_data)
 
-    cdef int rank = np.PyArray_NDIM(data)
-    cdef np.npy_intp* shape = np.PyArray_DIMS(data)
-    cdef int size = data.dtype.itemsize
+    put_data.data_type = numpy_type_to_UDA_type(data.dtype)
+    check_put_size(np.PyArray_SIZE(data), (<object>data).shape)
+    check_not_masked(data)
 
-    put_data.data_type = numpy_type_to_UDA_type(np.PyArray_TYPE(data))
+    # The client library reads count consecutive elements of the C type that data_type names: a view that is not
+    # contiguous, another byte order, and a bool (sent as an int) need a converted copy.
+    dtype = np.dtype(np.intc) if data.dtype.num == np.NPY_BOOL else data.dtype.newbyteorder('=')
+    cdef np.ndarray buffer = np.asarray(data, dtype=dtype, order='C')
+
+    cdef int rank = np.PyArray_NDIM(buffer)
+    cdef np.npy_intp* shape = np.PyArray_DIMS(buffer)
+
     put_data.rank = rank
-    put_data.count = np.PyArray_SIZE(data)
-    put_data.shape = <int *> malloc(rank * size)
+    put_data.count = np.PyArray_SIZE(buffer)
+    if rank > 0:
+        put_data.shape = <int *> malloc(rank * sizeof(int))
+        if put_data.shape == NULL:
+            raise MemoryError()
     cdef int i = 0
     while i < rank:
         put_data.shape[i] = shape[i]
         i += 1
-    put_data.data = np.PyArray_BYTES(data)
+    put_data.data = np.PyArray_BYTES(buffer)
 
     cdef int handle = uda.idamPutAPI(instruction, &put_data)
     free(put_data.shape)
     return Result(Handle(handle))
 
 
-cdef put_scalar(const char* instruction, object data):
-    cdef uda.PUTDATA_BLOCK put_data
-    uda.initIdamPutDataBlock(&put_data)
-
-    cdef np.dtype type = np.PyArray_DescrFromScalar(data)
-    cdef char* bytes = <char *> malloc(type.itemsize)
-    np.PyArray_ScalarAsCtype(data, bytes)
-
-    put_data.data_type = numpy_type_to_UDA_type(type.type_num)
-    put_data.rank = 0
-    put_data.count = 1
-    put_data.shape = NULL
-    put_data.data = bytes
-
-    cdef int handle = uda.idamPutAPI(instruction, &put_data)
-    free(bytes)
-    return Result(Handle(handle))
-
-
-cdef put_string(const char* instruction, const char* data):
+cdef put_string(const char* instruction, bytes text):
+    check_put_size(len(text) + 1)
+    cdef const char* data = text
+    cdef Py_ssize_t length = len(text)
     cdef uda.PUTDATA_BLOCK put_data
     uda.initIdamPutDataBlock(&put_data)
 
     cdef int string_length = strlen(data)
+    if string_length != length:
+        raise UDAException("A string that contains a null character cannot be put to the server")
 
     put_data.data_type = 17 # UDA_TYPE_STRING
     put_data.rank = 0
@@ -518,17 +539,38 @@ cdef put_string(const char* instruction, const char* data):
     return Result(Handle(handle))
 
 
+cdef put_int(const char* instruction, object data):
+    for dtype in (np.int64, np.uint64):
+        if np.iinfo(dtype).min <= data <= np.iinfo(dtype).max:
+            return put_ndarray(instruction, np.array(data, dtype=dtype))
+    raise UDAException("An integer that does not fit in 64 bits cannot be put to the server")
+
+
 def put_data(instruction, data=None):
+    """Sends data with a request. None sends the request alone. An array, a NumPy scalar, bool (as an int), int (as a 64-bit
+    integer), float, complex, str or bytes is sent as the UDA type that holds it exactly; anything else raises UDAException."""
     check_client_pid()
     if isinstance(data, np.ndarray):
         if np.PyArray_TYPE(data) not in (np.NPY_STRING, np.NPY_UNICODE):
             return put_ndarray(instruction, data)
         else:
             return put_ndarray_string(instruction, data)
-    elif np.PyArray_CheckScalar(data):
-        return put_scalar(instruction, data)
     elif isinstance(data, bytes):
-        return put_string(instruction, data)
-    else:
+        return put_string(instruction, bytes(data))
+    elif isinstance(data, str):
+        return put_string(instruction, data.encode())
+    elif np.PyArray_CheckScalar(data):
+        return put_ndarray(instruction, np.asarray(data))
+    elif isinstance(data, bool):
+        return put_ndarray(instruction, np.array(data, dtype=np.bool_))
+    elif isinstance(data, int):
+        return put_int(instruction, data)
+    elif isinstance(data, float):
+        return put_ndarray(instruction, np.array(data, dtype=np.float64))
+    elif isinstance(data, complex):
+        return put_ndarray(instruction, np.array(data, dtype=np.complex128))
+    elif data is None:
         return put_nothing(instruction)
+    else:
+        raise UDAException("Data of type %s cannot be put to the server: convert them to a NumPy array" % type(data).__name__)
 

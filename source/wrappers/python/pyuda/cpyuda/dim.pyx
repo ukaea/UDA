@@ -42,7 +42,7 @@ cdef class Dim:
         cdef const char* data = self._data(handle_id)
         cdef np.npy_intp shape[1]
         shape[0] = uda.getIdamDimNum(handle_id, self._num)
-        cdef int numpy_type = uda_type_to_numpy_type(uda.getIdamDimType(handle_id, self._num))
+        cdef int numpy_type = uda_type_to_numpy_type(self.type())    # after _data(), which can set the error type
         arr = np.PyArray_SimpleNewFromData(1, shape, numpy_type, <void*> data)
         np.PyArray_SetBaseObject(arr, self._handle)
         Py_INCREF(self._handle)

@@ -16,6 +16,9 @@
 // uda includes
 #include <clientserver/udaStructs.h>
 #include <clientserver/initStructs.h>
+#include <clientserver/errorLog.h>
+#include <clientserver/udaTypes.h>
+#include <plugins/bytes/bytesPlugin.h>
 #include <plugins/bytes/readBytesNonOptimally.h>
 
 namespace fs = std::filesystem;
@@ -129,5 +132,47 @@ TEST_CASE("readBytes distinguishes a read error from end of file", "[BYTES]")
     }
     SECTION("end of file is not an error") {
         check_read(MiB, 0, -1, MiB);
+    }
+}
+
+TEST_CASE("BYTES::size reports sizes that a 32-bit long cannot hold, and keeps the type of every other", "[BYTES]")
+{
+    struct Case { long long size; int type; };
+    for (const Case expected : {Case{0, UDA_TYPE_LONG}, Case{1000, UDA_TYPE_LONG}, Case{INT32_MAX, UDA_TYPE_LONG},
+                                Case{1LL << 31, UDA_TYPE_LONG64}, Case{1LL << 32, UDA_TYPE_LONG64},
+                                Case{(5LL << 30) + 7, UDA_TYPE_LONG64}}) {
+        INFO("size " << expected.size);
+        TempFile file(0);
+        REQUIRE(truncate(file.path.c_str(), expected.size) == 0);    // sparse: takes no disk space
+        const std::string real_path = fs::canonical(file.path).string();
+        setenv("UDA_DOWNLOADABLE_PATHS", fs::path(real_path).parent_path().c_str(), 1);
+
+        char function[] = "size";
+        char name[] = "path";
+        std::string value = real_path;
+        NAMEVALUE argument = {};
+        argument.name = name;
+        argument.value = value.data();
+        REQUEST_DATA request = {};
+        std::strcpy(request.function, function);
+        request.nameValueList.pairCount = 1;
+        request.nameValueList.nameValue = &argument;
+        ENVIRONMENT environment = {};
+        Block result;
+        IDAM_PLUGIN_INTERFACE plugin_interface = {};
+        plugin_interface.interfaceVersion = 1;
+        plugin_interface.request_data = &request;
+        plugin_interface.environment = &environment;
+        plugin_interface.data_block = &result.block;
+        REQUIRE(bytesPlugin(&plugin_interface) == 0);
+
+        CHECK(result.block.data_type == expected.type);
+        CHECK(result.block.rank == 0);
+        CHECK(result.block.data_n == 1);
+        if (result.block.data_type == UDA_TYPE_LONG64) {
+            CHECK(*reinterpret_cast<long long*>(result.block.data) == expected.size);
+        } else {
+            CHECK(*reinterpret_cast<long*>(result.block.data) == expected.size);
+        }
     }
 }
