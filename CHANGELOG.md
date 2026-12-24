@@ -34,6 +34,13 @@ This file lists what to check when upgrading. The client API and ABI changes are
   call it: this concerns plugins that do.
 - Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
+- Known issue: structured data requested through another UDA server (`UDA::get()`) fails with an error when the inner
+  server, which has the data, is 2.7.0 or later, this release included. Request the data directly from that server. Plain
+  data is not affected. When the outer server is 2.10.0, the next request on the connection can fail too: upgrading the
+  outer server to 2.10.1 avoids that.
+- Known issue: when structured data does pass through another server, as with an inner server of 2.6.1, the outer server
+  leaves a temporary file, `idamXDR` and six characters, in `UDA_WORK_DIR` or `/tmp` for each request. This is so in earlier
+  releases and in this one. Remove old ones from time to time.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
