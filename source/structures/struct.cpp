@@ -2805,7 +2805,7 @@ float* castNodeStructureComponentDatatoFloat(LOGMALLOCLIST* logmalloclist, NTREE
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
-    if (type == nullptr) return nullptr;    // a pointer with no data
+    if (type == nullptr) return nullptr;    // a pointer without data, as for a type that was not declared
 
     if (!strcmp(type, "float")) {
         return ((float*)getNodeStructureComponentData(logmalloclist, node, lastname));
@@ -2849,7 +2849,7 @@ double* castNodeStructureComponentDatatoDouble(LOGMALLOCLIST* logmalloclist, NTR
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
-    if (type == nullptr) return nullptr;    // a pointer with no data
+    if (type == nullptr) return nullptr;    // a pointer without data, as for a type that was not declared
 
     if (!strcmp(type, "double")) {
         return (double*)getNodeStructureComponentData(logmalloclist, node, lastname);
@@ -3333,7 +3333,7 @@ short* castNodeStructureComponentDatatoShort(LOGMALLOCLIST* logmalloclist, NTREE
 
     count = getNodeStructureComponentDataCount(logmalloclist, node, lastname);
     type = getNodeStructureComponentDataDataType(logmalloclist, node, lastname);
-    if (type == nullptr) return nullptr;    // a pointer with no data
+    if (type == nullptr) return nullptr;    // a pointer without data, as for a type that was not declared
 
     if (!strcmp(type, "short")) {
         return (short*)getNodeStructureComponentData(logmalloclist, node, lastname);
