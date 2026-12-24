@@ -51,6 +51,17 @@ become the latest release.
 Tag the commit `X.Y.Z` in the same way, with the same check. It can be the commit of the last candidate: the release tag
 then takes precedence. This publishes to PyPI, where a version can never be replaced.
 
+### Bring main back into develop
+
+After a release is tagged on `main`, merge `main` into `develop` and into any open release branch, even if that changes no
+file. Otherwise the tag is not in their history: their development versions count from the release before, and sort below
+the release that is already out. (After 2.10.0 was tagged, `develop` still built as 2.9.3.) To check, run this on each
+branch: it must print the new release's tag, followed on most commits by a count and a commit id.
+
+```sh
+git describe --tags
+```
+
 ## Always use annotated tags
 
 Create release and candidate tags with `git tag -a`, never plain `git tag`. A GitHub source archive has no git history:
