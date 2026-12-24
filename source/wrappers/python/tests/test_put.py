@@ -101,3 +101,43 @@ def test_none_is_a_put_without_data(echo, arguments):
 def test_a_type_that_cannot_be_sent_is_refused(data):
     with pytest.raises(cpyuda.UDAException, match="cannot be put"):
         cpyuda.put_data(b"TESTPLUGIN::putecho()", data)
+
+
+TOO_LARGE = [np.broadcast_to(np.int8(0), 2**32 + 3), np.broadcast_to(np.int8(0), 2**31), np.broadcast_to(0.0, (2**16, 2**16)),
+             np.broadcast_to(np.bool_(True), (2**32, 0)), np.broadcast_to(np.array("a"), 2**32 + 3),
+             np.broadcast_to(np.array("a" * 4095), 2**19), bytes(2**32 + 3)]    # none of them takes real memory
+
+
+@pytest.mark.parametrize("data", TOO_LARGE, ids=range(len(TOO_LARGE)))
+def test_more_elements_than_a_put_can_describe_are_refused(data):
+    with pytest.raises(cpyuda.UDAException, match="too large"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", data)
+
+
+@pytest.mark.parametrize("data", [np.ma.array([1, 2, 3], mask=[0, 1, 0]), np.ma.masked, np.ma.array(["a", "b"], mask=[0, 1])],
+                         ids=["array", "masked", "strings"])
+def test_masked_elements_are_refused(data):
+    with pytest.raises(cpyuda.UDAException, match="masked"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", data)
+
+
+@pytest.mark.parametrize("mask", [np.ma.nomask, [False, False, False]])
+def test_a_masked_array_with_nothing_masked_is_sent(echo, mask):
+    np.testing.assert_array_equal(echo(np.ma.array([1, 2, 3], mask=mask)), [1, 2, 3])
+
+
+@pytest.mark.parametrize("data", [np.array(["ok", "a\0b"]), np.array([b"ok", b"a\0b"]), np.array("a\0b")])
+def test_string_arrays_that_would_be_cut_are_refused(data):
+    with pytest.raises(cpyuda.UDAException, match="null character"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", data)
+
+
+@pytest.mark.parametrize("dtype", ["U3", "S3"])
+def test_an_empty_string_array_is_refused(dtype):
+    with pytest.raises(cpyuda.UDAException, match="empty string array"):
+        cpyuda.put_data(b"TESTPLUGIN::putecho()", np.array([], dtype=dtype))
+
+
+@pytest.mark.parametrize("data", [np.array("some text"), np.array(b"some text")])
+def test_a_string_array_of_rank_0_is_sent_as_a_string(echo, data):
+    assert echo(data).rstrip("\0") == "some text"

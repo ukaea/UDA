@@ -29,6 +29,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
   `complex` and `str`. Such calls used to send the request with no data and report no error. Anything else that UDA
   cannot send, such as a list or an integer beyond 64 bits, raises `UDAException`, and so does a string with a null
   character in it, which was cut there. `None` still means a put without data.
+- pyuda: put now raises `UDAException` for data with more than 2147483647 elements (characters, for strings), which were cut with
+  no error reported; for arrays with masked elements, whose hidden values were sent; and for string arrays that are empty
+  or hold a null character. A string array of rank 0 is sent as a string.
 
 ### Known issues
 
