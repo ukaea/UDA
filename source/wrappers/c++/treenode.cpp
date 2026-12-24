@@ -293,16 +293,17 @@ uda::Scalar uda::TreeNode::atomicScalar(const std::string& target)
 template <typename T>
 static uda::Vector getVector(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int count)
 {
-    const void* data = count > 0 ? getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str()) : nullptr;
-    if (count > 0 && data == nullptr) {
+    if (count <= 0) {
+        return uda::Vector(static_cast<T*>(nullptr), 0);
+    }
+    const void* data = getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str());
+    if (data == nullptr) {
         return uda::Vector::Null;    // the type of the field is not transferred in structures
     }
 
     // Copy to an aligned buffer first: the Vector constructor reads the elements through a typed pointer.
     std::vector<T> aligned((size_t)count);
-    if (count > 0) {
-        memcpy(aligned.data(), data, (size_t)count * sizeof(T));
-    }
+    memcpy(aligned.data(), data, (size_t)count * sizeof(T));
 
     return uda::Vector(aligned.data(), (size_t)count);
 }
