@@ -257,3 +257,77 @@ TEST_CASE("a dimension calibration is applied to a 64-bit integer model", "[appl
     }
     CHECK(errors_reported() == 0);
 }
+
+namespace {
+
+// A calibration of the first dimension only
+struct DimensionCalibration {
+    DIMENSION dimension = {};
+    ACTION action;
+
+    DimensionCalibration(double factor, double offset)
+    {
+        dimension.dimType = UDA_DIM_CALIBRATION_TYPE;
+        dimension.dimid = 0;
+        dimension.dimcalibration.factor = factor;
+        dimension.dimcalibration.offset = offset;
+        initAction(&action);
+        action.actionType = UDA_CALIBRATION_TYPE;
+        action.inRange = 1;
+        action.actionId = 1;
+        action.calibration.factor = 1.0;
+        action.calibration.offset = 0.0;
+        snprintf(action.calibration.target, sizeof(action.calibration.target), "data");
+        action.calibration.ndimensions = 1;
+        action.calibration.dimensions = &dimension;
+    }
+};
+
+template <typename T>
+char* copy_of(const std::vector<T>& values)
+{
+    char* copy = static_cast<char*>(malloc(values.size() * sizeof(T)));
+    memcpy(copy, values.data(), values.size() * sizeof(T));
+    return copy;
+}
+
+template <typename T>
+void check_single_domain(int type)
+{
+    CAPTURE(type);
+    DATA_BLOCK db = make_block(3);
+    DIMS& dim = db.dims[0];
+    dim.dim_n = 4;
+    dim.data_type = type;
+    dim.udoms = 4;
+    dim.offs = copy_of<T>({10, 7, 7, 7});
+    dim.ints = copy_of<T>({2, 7, 7, 7});
+    DimensionCalibration calibration(3.0, 1.0);
+    CHECK(apply(db, calibration.action) == 0);
+    REQUIRE(dim.compressed == 1);
+    const T* offs = reinterpret_cast<const T*>(dim.offs);
+    const T* ints = reinterpret_cast<const T*>(dim.ints);
+    CHECK(ints[0] == 6);
+    for (int i = 1; i < 4; i++) {
+        CHECK(offs[i] == 7);
+        CHECK(ints[i] == 7);
+    }
+    take_dimension<T>(db);
+}
+
+} // namespace
+
+TEST_CASE("a dimension calibration uses only the elements that a method 3 model has", "[applyXML]")
+{
+    // The model is one origin and one step, whatever its count of points: here each is followed by other values
+    check_single_domain<float>(UDA_TYPE_FLOAT);
+    check_single_domain<double>(UDA_TYPE_DOUBLE);
+    check_single_domain<signed char>(UDA_TYPE_CHAR);
+    check_single_domain<short>(UDA_TYPE_SHORT);
+    check_single_domain<int>(UDA_TYPE_INT);
+    check_single_domain<long>(UDA_TYPE_LONG);
+    check_single_domain<unsigned char>(UDA_TYPE_UNSIGNED_CHAR);
+    check_single_domain<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
+    check_single_domain<unsigned int>(UDA_TYPE_UNSIGNED_INT);
+    check_single_domain<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+}

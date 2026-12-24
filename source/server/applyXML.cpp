@@ -883,7 +883,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 fp0[0] = fp0[0] +
                                                                          (float)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     fp[jj] = fp[jj] *
@@ -933,7 +933,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (double)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -984,7 +984,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1035,7 +1035,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1086,7 +1086,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1137,7 +1137,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1188,7 +1188,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (unsigned char)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1239,7 +1239,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (unsigned short)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1290,7 +1290,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (unsigned int)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *
@@ -1341,7 +1341,7 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                                                 ar0[0] = ar0[0] +
                                                                          (unsigned long)actions.action[i].calibration.dimensions[j].dimcalibration.offset;
                                                             }
-                                                            for (jj = 0; jj < data_block->dims[dimid].udoms; jj++)
+                                                            for (jj = 0; jj < 1 && jj < data_block->dims[dimid].udoms; jj++)    // the model has one step
                                                                 if (actions.action[i].calibration.dimensions[j].dimcalibration.factor !=
                                                                     (double)1.0E0) {
                                                                     ar[jj] = ar[jj] *

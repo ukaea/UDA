@@ -77,6 +77,10 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - **Known issue:** if the errors of that dimension are asymmetric, they are still dropped without an error or a warning,
   as in earlier releases: the dimension arrives with no errors. Request the other signal itself to get them.
 
+**Dimension calibrations.**
+- Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. No
+  values change.
+
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
 
