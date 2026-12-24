@@ -35,8 +35,8 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 
 **Native `long` data: a changed type code, and a new error in place of wrong values.**
 
-These rules apply to data, their errors, and put data of type `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG`. Only 32 bits
-of each value are sent under these types. A negative `UDA_TYPE_LONG` could arrive as a positive number (-5 as 4294967291),
+These rules apply to data, their errors, and put data of type `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG`; dimensions
+have a rule of their own, below. Only 32 bits of each value are sent under these types. A negative `UDA_TYPE_LONG` could arrive as a positive number (-5 as 4294967291),
 values that need more than 32 bits were cut without an error, and on macOS any value could arrive wrong.
 - *Sending.* An array that these types cannot carry is now sent under a type that can, so it arrives as it was sent, at
   older clients and servers too: `UDA_TYPE_LONG64` if a `UDA_TYPE_LONG` value is negative or 2147483648 or above, and
@@ -46,6 +46,10 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - *Receiving.* A `UDA_TYPE_LONG` array from an older release with a value that could be either negative or 2147483648 or
   above is refused with the error `UDA_AMBIGUOUS_LONG` (18008), which names the side to upgrade: the server for a get, the
   client for a put. Before, a value was returned that could be wrong. In a batch the item fails like any other.
+- *Dimensions from servers older than 2.10.0.* The same refusal applies to a dimension, or its errors, received as
+  `UDA_TYPE_LONG` from such a server. **A negative coordinate, which used to arrive right, is refused too,** because it
+  cannot be told from one of 2147483648 or above, which arrived negative. To read such data, upgrade the server.
+  Regularly spaced dimensions that the server sends compressed are not affected, nor are servers from 2.10.0 on.
 - A value of more than 32 bits that an older release has already cut cannot always be recognised. Upgrade both sides if
   such values are possible.
 

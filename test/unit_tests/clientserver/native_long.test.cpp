@@ -8,6 +8,7 @@
 #include <clientserver/nativeLong.h>
 #include <clientserver/protocol.h>
 #include <clientserver/socketIO.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
@@ -357,4 +358,130 @@ TEST_CASE("the rules for a peer whose long has 4 bytes", "[native_long]")
     CHECK_FALSE(uda::isAmbiguousLong(UDA_TYPE_LONG, bytes(ordinary), 3, 4));
     CHECK(uda::isAmbiguousLong(UDA_TYPE_LONG, bytes(negative), 3, 4));
     CHECK_FALSE(uda::isAmbiguousLong(UDA_TYPE_UNSIGNED_LONG, bytes(negative), 3, 4));
+}
+
+namespace {
+
+// Sends a block with one three-element dimension that `fill` completes, and says whether the client accepts it from a
+// server of the given version. The values used fit a signed 32-bit integer, so every release sends them as LONG.
+template <typename Fill>
+bool dimension_refused(int version, Fill fill)
+{
+    int data[3] = {1, 2, 3};
+    long coordinates[3] = {9, 5, 7};
+    DIMS dim;
+    initDimBlock(&dim);
+    dim.data_type = UDA_TYPE_LONG;
+    dim.dim_n = 3;
+    dim.dim = reinterpret_cast<char*>(coordinates);
+    fill(dim, coordinates);
+    DATA_BLOCK block;
+    initDataBlock(&block);
+    block.data_type = UDA_TYPE_INT;
+    block.data_n = 3;
+    block.data = reinterpret_cast<char*>(data);
+    block.rank = 1;
+    block.dims = &dim;
+    block.client_block.compressDim = 1;
+    DATA_BLOCK_LIST list{};
+    list.count = 1;
+    list.data = &block;
+
+    Pipe pipe;
+    XDR x;
+    make_stream(&x, &pipe, XDR_ENCODE);
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_SEND, nullptr, nullptr, nullptr, &list, version, nullptr, 0, 0) == 0);
+    REQUIRE(xdrrec_endofrecord(&x, 1));
+    xdr_destroy(&x);
+
+    make_stream(&x, &pipe, XDR_DECODE);
+    REQUIRE(xdrrec_skiprecord(&x));
+    DATA_BLOCK_LIST received{};
+    REQUIRE(protocol2(&x, UDA_PROTOCOL_DATA_BLOCK_LIST, XDR_RECEIVE, nullptr, nullptr, nullptr, &received, version, nullptr, 0, 0) == 0);
+    xdr_destroy(&x);
+    REQUIRE(received.count == 1);
+    const bool refused = uda::hasAmbiguousLongDimension(received.data[0], version);
+    freeDataBlockList(&received);
+    return refused;
+}
+
+} // namespace
+
+TEST_CASE("an uncertain LONG dimension is refused from a server older than 2.10 only", "[native_long]")
+{
+    const int version = GENERATE(UDA_PROTOCOL_2_10 - 1, UDA_PROTOCOL_2_10);
+    const bool old_server = version < UDA_PROTOCOL_2_10;
+    CAPTURE(version);
+    long errors[3] = {1, 1, 1};
+    long negative_errors[3] = {1, -1, 1};
+
+    SECTION("ordinary") {
+        CHECK_FALSE(dimension_refused(version, [&](DIMS& dim, long*) {
+            dim.error_type = UDA_TYPE_LONG;
+            dim.errhi = reinterpret_cast<char*>(errors);
+        }));
+    }
+    SECTION("the largest certain value") {
+        CHECK_FALSE(dimension_refused(version, [&](DIMS&, long* v) { v[1] = static_cast<long>(MAX32); }));
+    }
+    SECTION("a negative coordinate") {
+        CHECK(dimension_refused(version, [&](DIMS&, long* v) { v[1] = -5; }) == old_server);
+        CHECK(dimension_refused(version, [&](DIMS&, long* v) { v[1] = static_cast<long>(-MAX32 - 1); }) == old_server);
+    }
+    SECTION("a negative error") {
+        CHECK(dimension_refused(version, [&](DIMS& dim, long*) {
+            dim.error_type = UDA_TYPE_LONG;
+            dim.errhi = reinterpret_cast<char*>(negative_errors);
+        }) == old_server);
+    }
+    SECTION("a negative lower error") {
+        CHECK(dimension_refused(version, [&](DIMS& dim, long*) {
+            dim.error_type = UDA_TYPE_LONG;
+            dim.errasymmetry = 1;
+            dim.errhi = reinterpret_cast<char*>(errors);
+            dim.errlo = reinterpret_cast<char*>(negative_errors);
+        }) == old_server);
+    }
+    SECTION("UNSIGNED_LONG with the top bit set") {
+        CHECK_FALSE(dimension_refused(version, [&](DIMS& dim, long* v) {
+            dim.data_type = UDA_TYPE_UNSIGNED_LONG;
+            v[1] = static_cast<long>(4000000000UL);
+        }));
+    }
+}
+
+TEST_CASE("a compressed LONG dimension from an older server is judged by the arrays it was sent as", "[native_long]")
+{
+    long values[2] = {-5, -4};
+    long origin[1] = {-5};
+    long step[1] = {1};
+    int samples[1] = {2};
+    DIMS dim;
+    initDimBlock(&dim);
+    dim.data_type = UDA_TYPE_LONG;
+    dim.dim_n = 2;
+    dim.dim = reinterpret_cast<char*>(values); // as expanded by the client
+    dim.compressed = 1;
+    DATA_BLOCK block;
+    initDataBlock(&block);
+    block.rank = 1;
+    block.dims = &dim;
+    const int old = UDA_PROTOCOL_2_10 - 1;
+
+    dim.method = 0; // the origin and the step are doubles
+    CHECK_FALSE(uda::hasAmbiguousLongDimension(block, old));
+
+    dim.udoms = 1;
+    dim.sams = samples;
+    dim.offs = reinterpret_cast<char*>(origin);
+    dim.ints = reinterpret_cast<char*>(step);
+    for (int method : {1, 2, 3}) {
+        CAPTURE(method);
+        dim.method = method;
+        origin[0] = -5;
+        CHECK(uda::hasAmbiguousLongDimension(block, old));
+        CHECK_FALSE(uda::hasAmbiguousLongDimension(block, UDA_PROTOCOL_2_10));
+        origin[0] = 5;
+        CHECK_FALSE(uda::hasAmbiguousLongDimension(block, old));
+    }
 }

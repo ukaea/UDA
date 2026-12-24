@@ -1,5 +1,6 @@
 #include "nativeLong.h"
 
+#include "udaDefines.h"
 #include "udaTypes.h"
 
 #include <cstdint>
@@ -69,4 +70,31 @@ bool uda::hasAmbiguousLong(const DATA_BLOCK& block)
 bool uda::hasAmbiguousLong(const PUTDATA_BLOCK& block)
 {
     return isAmbiguousLong(block.data_type, block.data, block.count);
+}
+
+bool uda::hasAmbiguousLongDimension(const DATA_BLOCK& block, int protocol_version)
+{
+    if (protocol_version >= UDA_PROTOCOL_2_10 || block.dims == nullptr) {
+        return false;
+    }
+    for (unsigned int i = 0; i < block.rank; ++i) {
+        const DIMS& dim = block.dims[i];
+        const size_t count = dim.dim_n > 0 ? static_cast<size_t>(dim.dim_n) : 0;
+        if (!dim.compressed) {
+            if (isAmbiguousLong(dim.data_type, dim.dim, count)) {
+                return true;
+            }
+        } else if (dim.method >= 1 && dim.method <= 3) {
+            const size_t domains = dim.method == 3 ? 1 : dim.udoms;
+            if (isAmbiguousLong(dim.data_type, dim.offs, domains) ||
+                (dim.method != 2 && isAmbiguousLong(dim.data_type, dim.ints, domains))) {
+                return true;
+            }
+        }
+        if (isAmbiguousLong(dim.error_type, dim.errhi, count) ||
+            (dim.errasymmetry && isAmbiguousLong(dim.error_type, dim.errlo, count))) {
+            return true;
+        }
+    }
+    return false;
 }

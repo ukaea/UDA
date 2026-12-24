@@ -8,7 +8,9 @@
 // 2^31 or more, and the receiver cannot tell which. From 2.10.1 a sender uses another type code for an array with such
 // a value, and a receiver refuses a LONG array in which one arrives.
 //
-// Dimensions are not covered: they have rules of their own (widen_for_wire in compressDim.cpp).
+// Dimensions differ. From 2.10.0 a sender widens only what does not fit a signed 32-bit integer (widen_for_wire in
+// compressDim.cpp) and a receiver extends the sign, so a negative LONG coordinate is certain. From an older server it is
+// not, and the client refuses it.
 
 #include "udaStructs.h"
 
@@ -29,6 +31,12 @@ bool isAmbiguousLong(int type, const char* data, size_t count, size_t long_size 
 // The same for the data and the error arrays of a received block, and for a received put block
 bool hasAmbiguousLong(const DATA_BLOCK& block);
 bool hasAmbiguousLong(const PUTDATA_BLOCK& block);
+
+// True if a block received from a server of the given protocol version (the one agreed in the handshake) has a dimension
+// or dimension errors sent as LONG values that are uncertain. Always false from UDA_PROTOCOL_2_10. A dimension
+// compressed to its origin and step (method 0) is certain, as those are sent as doubles; the arrays of the other
+// models are checked. For a reply only: a cache entry does not say which release wrote it.
+bool hasAmbiguousLongDimension(const DATA_BLOCK& block, int protocol_version);
 
 // The messages for UDA_AMBIGUOUS_LONG, naming the side to upgrade
 extern const char* const AMBIGUOUS_LONG_FROM_SERVER;

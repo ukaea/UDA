@@ -1385,6 +1385,18 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             break;
         }
 
+        // Not needed for a batch reply (above), which only a server from 2.10 on sends
+        for (int i = 0; i < recv_data_block_list.count && err == 0; ++i) {
+            if (uda::hasAmbiguousLongDimension(recv_data_block_list.data[i], environment->protocol_version)) {
+                err = UDA_AMBIGUOUS_LONG;
+            }
+        }
+        if (err != 0) {
+            freeDataBlockList(&recv_data_block_list);
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, uda::AMBIGUOUS_LONG_FROM_SERVER);
+            break;
+        }
+
         // Flush (mark as at EOF) the input socket buffer (All regular Data has been received)
 
         printDataBlockList(recv_data_block_list);
