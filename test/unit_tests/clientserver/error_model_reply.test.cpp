@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <clientserver/errorParams.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/protocol.h>
 #include <clientserver/udaDefines.h>
@@ -247,4 +248,26 @@ TEST_CASE("a received reply without data has no error model parameters", "[proto
     CHECK(list.data[0].error_model == ERROR_MODEL_DEFAULT);
     CHECK(list.data[0].error_param_n == 0);
     freeDataBlockList(&list);
+}
+
+TEST_CASE("without an error model only a count from a plugin can be ignored", "[error_model]")
+{
+    const int model = GENERATE(ERROR_MODEL_UNKNOWN, ERROR_MODEL_DEFAULT, ERROR_MODEL_UNDEFINED, -1);
+    INFO("model " << model);
+    DIMS dim;
+    initDimBlock(&dim);
+    DATA_BLOCK block;
+    initDataBlock(&block);
+    block.data_n = 3;
+    block.rank = 1;
+    block.dims = &dim;
+    for (auto from : {uda::ErrorParamsFrom::PEER, uda::ErrorParamsFrom::PLUGIN}) {
+        block.error_model = dim.error_model = model;
+        block.error_param_n = dim.error_param_n = MAXERRPARAMS + 1;
+        const bool ignored = from == uda::ErrorParamsFrom::PLUGIN && model == ERROR_MODEL_UNKNOWN;
+        CHECK(uda::checkErrorParams(&block, from) == (ignored ? 0 : UDA_INVALID_ERROR_MODEL));
+        CHECK(uda::checkDimErrorParams(&block, from) == (ignored ? 0 : UDA_INVALID_ERROR_MODEL));
+        CHECK(block.error_param_n == 0);
+        CHECK(dim.error_param_n == 0);
+    }
 }

@@ -769,7 +769,7 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                 err = UDA_PROTOCOL_ERROR_61;
                 break;
             }
-            if ((err = uda::checkErrorParams(data_block)) != 0) break;
+            if ((err = uda::checkErrorParams(data_block, uda::ErrorParamsFrom::PEER)) != 0) break;
 
             // Check client/server understands new data types
             // direction == XDR_RECEIVE && protocolVersion == 3 Means Client receiving data from a
@@ -818,7 +818,7 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                     err = UDA_PROTOCOL_ERROR_63;
                     break;
                 }
-                if ((err = uda::checkDimErrorParams(data_block)) != 0) break;
+                if ((err = uda::checkDimErrorParams(data_block, uda::ErrorParamsFrom::PEER)) != 0) break;
 
                 if (protocolVersion < 3) {
                     for (unsigned int i = 0; i < data_block->rank; i++) {
