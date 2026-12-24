@@ -73,12 +73,18 @@ Two forms do not do what they may suggest:
   element, and `[,1]` means `[0,1]`. Write `[1,*]` for all of the second dimension. A dimension left out
   altogether, with no comma, is whole: `[1]` is the same as `[1,*]`. (The server function `SS::SUBSET` refuses an empty
   component with an error.)
-* **A single negative index is refused.** `[-1]` fails with `start must be before end`. A negative bound of a range counts
+* **A single negative index does not work.** `[-1]` fails with `start must be before end`, or gives an empty selection if the
+  dimension has length 1. A negative bound of a range counts
   from the end, so write `[-1:]` for the last element and `[-2:]` for the last two.
 
 The dimension values are subset in step with the data. A malformed subset fails the request:
 `[1:2:3:4]` gives `Invalid number of elements in subset operation` and `[0:10:0]` gives
 `stride must not be zero`. More about index checks: [API changes]({{ '/api_changes/' | relative_url }}).
+
+The server function `SS::SUBSET("signal", [subset], reform, function="name(argument)")` can also remove the dimensions of length 1
+(`reform`) and then apply a function, in that order. The `dim_id` of a function therefore counts the dimensions that the
+selection and `reform` leave, from 0: on data with two dimensions,
+`SS::SUBSET("signal", [2], reform, function="minimum(dim_id=0)")` works along what was the second dimension, and `dim_id=1` is refused.
 
 Subsetting needs data of a numeric type: on character data (`testplugin::test2()`) it fails with
 `Invalid data type for sub-setting operation!`. For data of rank 2 or more, check how the brackets map to dimensions against your own data first.
