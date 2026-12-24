@@ -1022,6 +1022,79 @@ TEST_CASE("reform removes every dimension of length 1", "[reform]")
     }
 }
 
+TEST_CASE("an argument of a subset function without its = or ) is refused", "[function_arguments]")
+{
+    for (const char* function : {"minimum(dim_id", "minimum(dim_id=0", "minimum(dim_id)", "maximum(dim_id", "maximum(dim_id=0",
+                                 "count(dim_id", "count(dim_id=0", "const(value", "const(value=2", "order(dim_id", "order(dim_id=0"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 5, false);
+        CHECK(apply_function(db, function) != 0);
+        CHECK(db.rank == 1);
+        CHECK(data_values(db) == V{0, 10, 20, 30, 40});
+        CHECK(std::string(db.data_label).empty());
+    }
+}
+
+TEST_CASE("subset functions with a complete argument, a negative one or none", "[function_arguments]")
+{
+    for (const char* function : {"count(dim_id=0)", "count()", "count", "count(dim_id = -1)"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        make_rank1(owned.db, 5, false);
+        REQUIRE(apply_function(owned.db, function) == 0);
+        CHECK(owned.db.rank == 0);
+        CHECK(*(unsigned int*)owned.db.data == 5);
+    }
+    for (const auto& c : std::vector<std::pair<std::string, double>>{{"const(value=-2.5)", -2.5}, {"const( value = 3 )", 3}, {"const()", 0}}) {
+        CAPTURE(c.first);
+        OwnedBlock owned;
+        make_rank1(owned.db, 2, false);
+        REQUIRE(apply_function(owned.db, c.first) == 0);
+        CHECK(data_values(owned.db) == V{c.second, c.second});
+        CHECK(owned.db.data_label == c.first);
+    }
+    for (const auto& c : std::vector<std::pair<std::string, int>>{{"order(dim_id=1)", 1}, {"order(dim_id=-1)", -1}, {"order()", 0}}) {
+        CAPTURE(c.first);
+        OwnedBlock owned;
+        make_rank2(owned.db, 2, 3);
+        owned.db.order = 0;
+        REQUIRE(apply_function(owned.db, c.first) == 0);
+        CHECK(owned.db.order == c.second);
+    }
+    for (const char* arguments : {"(dim_id=0)", "()", ""}) {      // the first dimension, of 2 elements
+        CAPTURE(arguments);
+        OwnedBlock least, most;
+        make_rank2(least.db, 2, 3);
+        make_rank2(most.db, 2, 3);
+        REQUIRE(apply_function(least.db, std::string("minimum") + arguments) == 0);
+        CHECK(data_values(least.db) == V{0, 2, 4});
+        REQUIRE(apply_function(most.db, std::string("maximum") + arguments) == 0);
+        CHECK(data_values(most.db) == V{1, 3, 5});
+    }
+}
+
+TEST_CASE("the minimum or maximum of an empty selection is refused", "[empty_extreme]")
+{
+    for (const char* function : {"minimum(dim_id=0)", "maximum(dim_id=0)", "minimum()", "maximum()"}) {
+        for (int rank : {1, 2}) {
+            CAPTURE(function, rank);
+            OwnedBlock owned;
+            DATA_BLOCK& db = owned.db;
+            if (rank == 1) {
+                make_rank1(db, 5, false);
+            } else {
+                make_rank2(db, 5, 2);
+            }
+            REQUIRE(serverSubsetData(&db, make_action(make_subset(0, 2, 2, 1)), nullptr) == 0);
+            REQUIRE(db.data_n == 0);
+            CHECK(apply_function(db, function) != 0);
+            CHECK(db.data_n == 0);
+        }
+    }
+}
+
 // The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is
 // refused with an error before anything is written, and the fields beside it are untouched.
 #include <server/serverParseServerSide.h>

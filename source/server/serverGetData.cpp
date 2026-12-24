@@ -1082,9 +1082,12 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
             while (!feof(xmlfile) && nchar < MAXMETA) {
                 request->signal[nchar++] = (char)getc(xmlfile);
             }
+            fclose(xmlfile);
+            if (nchar < 2) {
+                UDA_THROW_ERROR(123, "There is NO XML defining the signal");
+            }
             request->signal[nchar - 2] = '\0';    // Remove EOF Character and replace with String Terminator
             strcpy(signal_desc->xml, request->signal);
-            fclose(xmlfile);
         } else {
             UDA_THROW_ERROR(123, "There is NO XML defining the signal");
         }

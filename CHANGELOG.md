@@ -81,7 +81,9 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - A time offset is refused with an error if the signal has no dimension with the number given for its time dimension, and
   so is a replaced dimension whose `to_dim` or `from_dim` does not exist.
 - A subset is refused with an error if it asks for the last element (`#`) of an empty dimension, or for the count of a
-  dimension of a scalar.
+  dimension of a scalar. So is the minimum or maximum of an empty selection, which has no value.
+- A subset function whose argument has no `=` or no closing `)` is refused with an error.
+- An error model with an empty `<params/>` element is accepted, as one without parameters.
 - `reform` removes every dimension of length 1 when there are several.
 - Memory handling is more robust in these cases.
 

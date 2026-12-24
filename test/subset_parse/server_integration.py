@@ -61,6 +61,7 @@ ACCEPTED = [
     (composite("ONE", inside=replace_dim(-1, 0)), list(range(10)), list(range(10))),
     (composite("ONE", inside=subsets("1:4", "#")), [3], [3]),
     (composite("ONE", inside=subsets("1:1")), [], None),
+    (composite("ONE", after='<errormodel id="1" model="1"><params/></errormodel>'), list(range(10)), list(range(10))),
 ]
 
 
@@ -71,11 +72,21 @@ def subset(signal, operation, function):
 
 FUNCTIONS_REFUSED = [
     (subset("scalartest", "0", "count(dim_id=0)"), "Function count"),
+    *((subset("asymerrtest", "1:4", f"{name}({argument}{end}"), "Function count" if name == "count" else "Function Syntax Error")
+      for name, argument in (("minimum", "dim_id"), ("maximum", "dim_id"), ("count", "dim_id"), ("const", "value"), ("order", "dim_id"))
+      for end in ("", ")", "=0")),
+    *((subset(signal, "1:1", f"{name}{arguments}"), "An empty selection has no minimum or maximum")
+      for signal in ("asymerrtest", "asymerr2dtest") for name in ("minimum", "maximum") for arguments in ("(dim_id=0)", "()")),
 ]
 FUNCTIONS_ACCEPTED = [
     (subset("scalartest", "0", "count()"), [1], None),
     *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
     (subset("asymerrtest", "1:1", "count(dim_id=0)"), [0], None),
+    *((subset("asymerr2dtest", "1:3", f"minimum{arguments}"), [1, 5, 9], None) for arguments in ("(dim_id=0)", "()", "")),
+    *((subset("asymerr2dtest", "1:3", f"maximum{arguments}"), [2, 6, 10], None) for arguments in ("(dim_id=0)", "()", "")),
+    (subset("asymerrtest", "1:4", "const(value=-2.5)"), [-2.5] * 3, [1, 2, 3]),
+    (subset("asymerrtest", "1:4", "const()"), [0] * 3, [1, 2, 3]),
+    *((subset("asymerrtest", "1:4", f"order{arguments}"), [1, 2, 3], [1, 2, 3]) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()")),
 ]
 
 
