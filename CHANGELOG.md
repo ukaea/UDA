@@ -25,6 +25,10 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   gave 2, 4, 6, 200. An integer type cannot hold the right values, so **such a request now fails with an error** that
   names the factor and the offset. Read the signal with `get_uncal` and apply the calibration in the client, or have the
   signal supplied as floating point data. Floating point data are not affected.
+- *Integer data and dimensions: whole numbers.* A calibration in whole numbers is exact, also for 64-bit values. A
+  negative offset on `UDA_TYPE_UNSIGNED_INT`, `UDA_TYPE_UNSIGNED_LONG` or `UDA_TYPE_UNSIGNED_LONG64` values, which had no
+  effect on some platforms, is applied. A result beyond the range of the type, which used to wrap round (200 for
+  `UDA_TYPE_CHAR` as -56), is an error. The same holds for time offsets.
 - *Time offsets of integer dimensions.* The fraction of the offset is dropped, as before, and now also when a plugin
   supplied the dimension as a start and a spacing. There, the fraction was added before rounding, which could make the
   spacing uneven: for -3, -1, 1, 3 with an offset of 0.5, earlier releases returned -3, -1, 2, 4; now they stay as they

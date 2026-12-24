@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -658,4 +660,82 @@ TEST_CASE("a calibration that is not applied is not refused", "[applyXML]")
         release(db);
     }
     CHECK(errors_reported() == 0);
+}
+
+namespace {
+
+template <typename T>
+void check_whole_calibration(int type)
+{
+    CAPTURE(type);
+    constexpr T low = std::numeric_limits<T>::min();
+    constexpr T high = std::numeric_limits<T>::max();
+
+    // Results up to the limits of the type are exact
+    DATA_BLOCK db = make_data<T>(type, {1, 2, 3, 100});
+    ACTION down = data_calibration(1.0, -1.0);
+    CHECK(apply(db, down) == 0);
+    CHECK(data_of<T>(db) == std::vector<T>{0, 1, 2, 99});
+    release(db);
+    db = make_data<T>(type, {high, 1});
+    CHECK(apply(db, down) == 0);
+    CHECK(data_of<T>(db) == std::vector<T>{static_cast<T>(high - 1), 0});
+    release(db);
+    db = make_data<T>(type, {static_cast<T>(low + 1), 5});
+    CHECK(apply(db, down) == 0);
+    CHECK(data_of<T>(db) == std::vector<T>{low, 4});
+    release(db);
+    db = make_data<T>(type, {3, 0, 7});
+    ACTION mirror = data_calibration(-2.0, 20.0);
+    CHECK(apply(db, mirror) == 0);
+    CHECK(data_of<T>(db) == std::vector<T>{14, 20, 6});
+    release(db);
+    CHECK(errors_reported() == 0);
+
+    // A result beyond them is an error
+    for (auto [value, factor, offset] : {std::tuple{low, 1.0, -1.0}, {high, 1.0, 1.0}, {high, 2.0, 0.0}, {T{1}, 1e30, 0.0},
+                                         {T{0}, 1.0, -1e30}, {T{0}, static_cast<double>(INFINITY), 0.0}}) {
+        CAPTURE(factor, offset);
+        db = make_data<T>(type, {1, value});
+        ACTION action = data_calibration(factor, offset);
+        CHECK(apply(db, action) != 0);
+        CHECK(error_text().find("get_uncal") != std::string::npos);
+        release(db);
+    }
+
+    // The same rules hold for a time offset, whatever the form of the dimension
+    for (int method = -1; method <= 4; method++) {
+        CAPTURE(method);
+        ACTION earlier = time_offset(-3.0);
+        db = make_dimension<T>(type, method, 10, 2, 4);
+        CHECK(apply(db, earlier) == 0);
+        CHECK(take_dimension<T>(db) == std::vector<T>{7, 9, 11, 13});
+        ACTION far = time_offset(-1e30);
+        db = make_dimension<T>(type, method, 10, 2, 4);
+        CHECK(apply(db, far) != 0);
+        CHECK(error_text().find("get_notoff") != std::string::npos);
+        take_dimension<T>(db);
+        DimensionCalibration too_large(1e30, 0.0);
+        db = make_dimension<T>(type, method, 10, 2, 4);
+        CHECK(apply(db, too_large.action) != 0);
+        CHECK(error_text().find("get_uncal") != std::string::npos);
+        take_dimension<T>(db);
+    }
+}
+
+} // namespace
+
+TEST_CASE("a calibration of integer values in whole numbers is exact or an error", "[applyXML]")
+{
+    closeUdaError();
+    check_whole_calibration<signed char>(UDA_TYPE_CHAR);
+    check_whole_calibration<short>(UDA_TYPE_SHORT);
+    check_whole_calibration<int>(UDA_TYPE_INT);
+    check_whole_calibration<long>(UDA_TYPE_LONG);
+    check_whole_calibration<int64_t>(UDA_TYPE_LONG64);
+    check_whole_calibration<unsigned char>(UDA_TYPE_UNSIGNED_CHAR);
+    check_whole_calibration<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
+    check_whole_calibration<unsigned int>(UDA_TYPE_UNSIGNED_INT);
+    check_whole_calibration<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+    check_whole_calibration<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
 }

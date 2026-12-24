@@ -132,147 +132,98 @@ int serverParseSignalXML(DATA_SOURCE data_source, SIGNAL signal, SIGNAL_DESC sig
 }
 
 
-void applyCalibration(int type, int ndata, double factor, double offset, int invert, char* array)
+// factor * x + offset for integers, exactly or not at all: a double cannot hold every 64-bit value, and the conversion of
+// a negative double to an unsigned type is undefined. Both corrections must be whole numbers. Returns false if a result,
+// or the product on the way to it, is out of range; the values are then not to be used.
+template <typename T>
+static bool calibrateIntegers(char* array, int ndata, double factor, double offset)
 {
-    float* fp;
-    double* dp;
-    char* cp;
-    short* sp;
-    int* ip;
-    long* lp;
-    long long* llp;
-    unsigned char* uc;
-    unsigned short* us;
-    unsigned int* up;
-    unsigned long* ul;
-    unsigned long long* ull;
-
-    if (array == nullptr) return;                                // No Data
-    if (factor == (double)1.0E0 && offset == (double)0.0E0 && !invert) return;        // Nothing to be applied
-
-
-    if (factor != (double)1.0E0 || offset != (double)0.0E0) {
-        switch (type) {
-
-            case UDA_TYPE_FLOAT:
-                fp = (float*)array;
-                for (int i = 0; i < ndata; i++) fp[i] = (float)factor * fp[i] + (float)offset;
-                break;
-
-            case UDA_TYPE_DOUBLE:
-                dp = (double*)array;
-                for (int i = 0; i < ndata; i++) dp[i] = factor * dp[i] + offset;
-                break;
-
-            case UDA_TYPE_CHAR:
-                cp = (char*)array;
-                for (int i = 0; i < ndata; i++) cp[i] = (char)factor * cp[i] + (char)offset;
-                break;
-
-            case UDA_TYPE_SHORT:
-                sp = (short*)array;
-                for (int i = 0; i < ndata; i++) sp[i] = (short)factor * sp[i] + (short)offset;
-                break;
-
-            case UDA_TYPE_INT:
-                ip = (int*)array;
-                for (int i = 0; i < ndata; i++) ip[i] = (int)factor * ip[i] + (int)offset;
-                break;
-
-            case UDA_TYPE_LONG:
-                lp = (long*)array;
-                for (int i = 0; i < ndata; i++) lp[i] = (long)factor * lp[i] + (long)offset;
-                break;
-
-// cause a bug: unresolved __fixunsdfdi  - need gcc_s library
-            case UDA_TYPE_LONG64:
-                llp = (long long*)array;
-                for (int i = 0; i < ndata; i++) llp[i] = (long long)factor * llp[i] + (long long)offset;
-                break;
-
-            case UDA_TYPE_UNSIGNED_CHAR:
-                uc = (unsigned char*)array;
-                for (int i = 0; i < ndata; i++) uc[i] = (unsigned char)factor * uc[i] + (unsigned char)offset;
-                break;
-
-            case UDA_TYPE_UNSIGNED_SHORT:
-                us = (unsigned short*)array;
-                for (int i = 0; i < ndata; i++) us[i] = (unsigned short)factor * us[i] + (unsigned short)offset;
-                break;
-
-            case UDA_TYPE_UNSIGNED_INT:
-                up = (unsigned int*)array;
-                for (int i = 0; i < ndata; i++) up[i] = (unsigned int)factor * up[i] + (unsigned int)offset;
-                break;
-
-            case UDA_TYPE_UNSIGNED_LONG:
-                ul = (unsigned long*)array;
-                for (int i = 0; i < ndata; i++) ul[i] = (unsigned long)factor * ul[i] + (unsigned long)offset;
-                break;
-
-            case UDA_TYPE_UNSIGNED_LONG64:
-                ull = (unsigned long long*)array;
-                for (int i = 0; i < ndata; i++) ull[i] = (unsigned long long)factor * ull[i] +
-                                                         (unsigned long long)offset;
-                break;
-
-            default:
-                break;
-        }
+    // The arithmetic is on magnitudes and signs, in 64 bits
+    constexpr uint64_t MOST = std::numeric_limits<uint64_t>::max();
+    if (!(std::fabs(factor) < 18446744073709551616.0 && std::fabs(offset) < 18446744073709551616.0)) {      // 2^64
+        return false;
     }
+    const auto scale = static_cast<uint64_t>(std::fabs(factor));
+    const auto shift = static_cast<uint64_t>(std::fabs(offset));
+    const uint64_t largest_scaled = scale == 0 ? MOST : MOST / scale;
 
-    // Invert floating point number: Integers would all be zero!
-
-    if (invert) {
-        switch (type) {
-
-            case UDA_TYPE_FLOAT:
-                fp = (float*)array;
-                for (int i = 0; i < ndata; i++)
-                    if (fp[i] != 0.0) { fp[i] = 1.0f / fp[i]; }
-                    else { fp[i] = NAN; }
-                break;
-
-            case UDA_TYPE_DOUBLE:
-                dp = (double*)array;
-                for (int i = 0; i < ndata; i++)
-                    if (dp[i] != 0.0) { dp[i] = 1.0 / dp[i]; }
-                    else { dp[i] = NAN; }
-                break;
-
-            default:
-                break;
+    T* values = reinterpret_cast<T*>(array);
+    for (int i = 0; i < ndata; i++) {
+        const bool value_negative = values[i] < 0;
+        const uint64_t value = value_negative ? 0 - static_cast<uint64_t>(values[i]) : static_cast<uint64_t>(values[i]);
+        if (value > largest_scaled) {
+            return false;
         }
+        const uint64_t product = value * scale;
+        const bool product_negative = value_negative != (factor < 0.0);
+        const bool shift_negative = offset < 0.0;
+
+        uint64_t result = 0;
+        bool negative = product_negative;
+        if (product_negative == shift_negative) {
+            if (product > MOST - shift) {
+                return false;
+            }
+            result = product + shift;
+        } else if (product >= shift) {
+            result = product - shift;
+        } else {
+            result = shift - product;
+            negative = shift_negative;
+        }
+
+        const uint64_t limit = negative ? 0 - static_cast<uint64_t>(std::numeric_limits<T>::min())
+                                        : static_cast<uint64_t>(std::numeric_limits<T>::max());
+        if (result > limit) {
+            return false;
+        }
+        values[i] = static_cast<T>(negative ? 0 - result : result);
     }
+    return true;
 }
 
-
-// Add a time offset to an array of 64-bit integers, exactly or not at all: a double cannot hold every such value. The
-// fraction of the offset is dropped, as it is for the other integer types.
-template <typename T>
-static int offsetInteger64(char* array, int ndata, double offset)
+// Returns false if the result does not fit an integer type
+bool applyCalibration(int type, int ndata, double factor, double offset, int invert, char* array)
 {
-    if (array == nullptr) return 0;
+    if (array == nullptr) return true;                                // No Data
+    if (factor == (double)1.0E0 && offset == (double)0.0E0 && !invert) return true;        // Nothing to be applied
 
-    T* values = (T*)array;
-    const double magnitude = std::trunc(std::fabs(offset));
-    bool fits = magnitude < 18446744073709551616.0;                // 2^64 (false for NaN)
-    const uint64_t shift = fits ? (uint64_t)magnitude : 0;
-    for (int i = 0; fits && i < ndata; i++) {
-        // The distance to the limit of the type, and the sum, are exact in unsigned arithmetic
-        const uint64_t value = (uint64_t)values[i];
-        if (offset < 0.0) {
-            fits = shift <= value - (uint64_t)std::numeric_limits<T>::min();
-            if (fits) values[i] = (T)(value - shift);
-        } else {
-            fits = shift <= (uint64_t)std::numeric_limits<T>::max() - value;
-            if (fits) values[i] = (T)(value + shift);
+    // Integers are not inverted: they would all be zero!
+
+    switch (type) {
+        case UDA_TYPE_FLOAT: {
+            float* fp = (float*)array;
+            if (factor != (double)1.0E0 || offset != (double)0.0E0) {
+                for (int i = 0; i < ndata; i++) fp[i] = (float)factor * fp[i] + (float)offset;
+            }
+            if (invert) {
+                for (int i = 0; i < ndata; i++) fp[i] = fp[i] != 0.0 ? 1.0f / fp[i] : NAN;
+            }
+            return true;
         }
+        case UDA_TYPE_DOUBLE: {
+            double* dp = (double*)array;
+            if (factor != (double)1.0E0 || offset != (double)0.0E0) {
+                for (int i = 0; i < ndata; i++) dp[i] = factor * dp[i] + offset;
+            }
+            if (invert) {
+                for (int i = 0; i < ndata; i++) dp[i] = dp[i] != 0.0 ? 1.0 / dp[i] : NAN;
+            }
+            return true;
+        }
+        // UDA_TYPE_CHAR is a signed 8-bit integer on every platform (plain char is unsigned on some)
+        case UDA_TYPE_CHAR:             return calibrateIntegers<signed char>(array, ndata, factor, offset);
+        case UDA_TYPE_SHORT:            return calibrateIntegers<short>(array, ndata, factor, offset);
+        case UDA_TYPE_INT:              return calibrateIntegers<int>(array, ndata, factor, offset);
+        case UDA_TYPE_LONG:             return calibrateIntegers<long>(array, ndata, factor, offset);
+        case UDA_TYPE_LONG64:           return calibrateIntegers<int64_t>(array, ndata, factor, offset);
+        case UDA_TYPE_UNSIGNED_CHAR:    return calibrateIntegers<unsigned char>(array, ndata, factor, offset);
+        case UDA_TYPE_UNSIGNED_SHORT:   return calibrateIntegers<unsigned short>(array, ndata, factor, offset);
+        case UDA_TYPE_UNSIGNED_INT:     return calibrateIntegers<unsigned int>(array, ndata, factor, offset);
+        case UDA_TYPE_UNSIGNED_LONG:    return calibrateIntegers<unsigned long>(array, ndata, factor, offset);
+        case UDA_TYPE_UNSIGNED_LONG64:  return calibrateIntegers<uint64_t>(array, ndata, factor, offset);
+        default:                        return true;
     }
-    if (!fits) {
-        UDA_THROW_ERROR(999, "The time offset takes a 64-bit integer time dimension beyond the range of its type");
-    }
-    return 0;
 }
 
 static bool isInteger(int type)
@@ -321,8 +272,10 @@ static bool correctModel(DIMS* dim, double factor, double offset)
         const size_t bytes = elements * getSizeOf((UDA_TYPE)dim->data_type);
         origins.assign(dim->offs, dim->offs + bytes);
         steps.assign(dim->ints, dim->ints + bytes);
-        applyCalibration(dim->data_type, (int)elements, factor, offset, 0, origins.data());
-        applyCalibration(dim->data_type, (int)elements, factor, 0.0, 0, steps.data());
+        if (!applyCalibration(dim->data_type, (int)elements, factor, offset, 0, origins.data()) ||
+            !applyCalibration(dim->data_type, (int)elements, factor, 0.0, 0, steps.data())) {
+            return false;
+        }
         corrected.offs = origins.data();
         corrected.ints = steps.data();
     } else if (dim->data_type == UDA_TYPE_FLOAT) {
@@ -338,8 +291,7 @@ static bool correctModel(DIMS* dim, double factor, double offset)
     }
 
     const bool exact = correctedModelIsExact(dim, &corrected, [&](char* values, int n) {
-        applyCalibration(dim->data_type, n, factor, offset, 0, values);
-        return true;
+        return applyCalibration(dim->data_type, n, factor, offset, 0, values);
     });
     if (exact) {
         dim->dim0 = corrected.dim0;
@@ -371,7 +323,13 @@ static int calibrateArray(int type, int ndata, double factor, double offset, int
     if (int err = checkCalibration(type, factor, offset, what)) {
         return err;
     }
-    applyCalibration(type, ndata, factor, offset, invert, array);
+    if (!applyCalibration(type, ndata, factor, offset, invert, array)) {
+        std::ostringstream msg;
+        msg << "The calibration of the " << what << " (factor " << factor << ", offset " << offset
+            << ") takes a value beyond the range of its integer type. To read the values without calibration, set the"
+               " client property get_uncal";
+        UDA_THROW_ERROR(999, msg.str().c_str());
+    }
     return 0;
 }
 
@@ -404,15 +362,13 @@ static int offsetIntegerDim(DIMS* dim, double offset)
             return err;
         }
     }
-    switch (dim->data_type) {
-        case UDA_TYPE_LONG64:
-            return offsetInteger64<int64_t>(dim->dim, dim->dim_n, whole);
-        case UDA_TYPE_UNSIGNED_LONG64:
-            return offsetInteger64<uint64_t>(dim->dim, dim->dim_n, whole);
-        default:
-            applyCalibration(dim->data_type, dim->dim_n, 1.0, whole, 0, dim->dim);
-            return 0;
+    if (!applyCalibration(dim->data_type, dim->dim_n, 1.0, whole, 0, dim->dim)) {
+        std::ostringstream msg;
+        msg << "The time offset " << offset << " takes a coordinate beyond the range of the integer type of the time"
+               " dimension. To read the signal without it, set the client property get_notoff";
+        UDA_THROW_ERROR(999, msg.str().c_str());
     }
+    return 0;
 }
 
 int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
