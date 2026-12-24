@@ -15,6 +15,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
   structured data is not valid!". Leave the option unset, which gives those attributes as pointers, or fix the plugin.
 - Structure members with the same name, as an attribute and a variable of a netCDF group may have, are now read as one of
   them: the first that is not itself a structure. The type of one could be given with the data of another.
+- `getNodeStructureComponentData()` and `getNodeStructureComponentDataCount()` now give the member when a structure has a
+  member of its own name that is not a structure, as for a netCDF group with an attribute of the same name. They gave the
+  structure, with the type and shape of the member. If the member is a structure they still give the outer one, and its
+  type is now null and its rank 0, as for any structure found by its own name.
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.

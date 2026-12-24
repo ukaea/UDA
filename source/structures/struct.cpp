@@ -1477,6 +1477,15 @@ static int named_member(const USERDEFINEDTYPE* type, const char* name)
     return first;
 }
 
+// The member that a node found by findNTreeStructureComponent2 gives for the name. The name may be that of the node as well:
+// it gives the atomic member if there is one, and otherwise the structure itself, for which this returns -1
+static int located_member(const NTREE* ntree, const char* name)
+{
+    const int i = named_member(ntree->userdefinedtype, name);
+    const bool atomic = i >= 0 && ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN;
+    return atomic || strcmp(ntree->name, name) != 0 ? i : -1;
+}
+
 // For each atomic member, in order, the index of the member that its name gives
 static std::vector<int> named_atomic_members(const USERDEFINEDTYPE* type)
 {
@@ -1508,7 +1517,7 @@ COMPOUNDFIELD* getNodeStructureComponent(LOGMALLOCLIST* logmalloclist, NTREE* nt
 
     if (ntree != nullptr) {
         userdefinedtype = ntree->userdefinedtype;
-        if (const int i = named_member(userdefinedtype, target); i >= 0) {
+        if (const int i = located_member(ntree, target); i >= 0) {
             return &userdefinedtype->compoundfield[i];
         }
     }
@@ -2386,11 +2395,11 @@ int getNodeStructureComponentDataCount(LOGMALLOCLIST* logmalloclist, NTREE* ntre
         return 0;
     }
 
-//dgm 05Aug2015        structure and first component share the same address
-    if (!strcmp(ntree->name, lastname)) return ntree->parent->branches;
-
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    const int i = located_member(ntree, lastname);
+    if (i < 0 && !strcmp(ntree->name, lastname)) return ntree->parent->branches;    // the structure itself
+
+    if (i >= 0) {
         if (userdefinedtype->compoundfield[i].pointer) {
             if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
@@ -2420,7 +2429,7 @@ int getNodeStructureComponentDataRank(LOGMALLOCLIST* logmalloclist, NTREE* ntree
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    if (const int i = located_member(ntree, lastname); i >= 0) {
         if (userdefinedtype->compoundfield[i].pointer) {
             if ((data = (char*)ntree->data) == nullptr) return 0;
             findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
@@ -2451,7 +2460,7 @@ int* getNodeStructureComponentDataShape(LOGMALLOCLIST* logmalloclist, NTREE* ntr
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return nullptr;
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    if (const int i = located_member(ntree, lastname); i >= 0) {
         if (userdefinedtype->compoundfield[i].pointer) {
             if ((data = (char*)ntree->data) == nullptr) return 0;
             findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
@@ -2480,7 +2489,7 @@ int getNodeStructureComponentDataIsPointer(LOGMALLOCLIST* logmalloclist, NTREE* 
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    if (const int i = located_member(ntree, lastname); i >= 0) {
         ispointer = userdefinedtype->compoundfield[i].pointer;
     }
     return ispointer;
@@ -2503,7 +2512,7 @@ int getNodeStructureComponentDataSize(LOGMALLOCLIST* logmalloclist, NTREE* ntree
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    if (const int i = located_member(ntree, lastname); i >= 0) {
         if (userdefinedtype->compoundfield[i].pointer) {
             if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
@@ -2534,7 +2543,7 @@ const char* getNodeStructureComponentDataDataType(LOGMALLOCLIST* logmalloclist, 
         return "unknown";
     }
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    if (const int i = located_member(ntree, lastname); i >= 0) {
         if (userdefinedtype->compoundfield[i].pointer) {
             if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
@@ -2565,17 +2574,11 @@ void* getNodeStructureComponentData(LOGMALLOCLIST* logmalloclist, NTREE* ntree, 
         return nullptr;
     }
 
-    if ((strchr(target, '.') != nullptr || strchr(target, '/') != nullptr) && !strcmp(ntree->name, lastname)) {
-        return ntree->data;
-    }
-
-
-    if (strcmp(ntree->name, lastname)==0 && strcmp(target, lastname)==0) {
-        return ntree->data;
-    }
-
     userdefinedtype = ntree->userdefinedtype;
-    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+    const int i = located_member(ntree, lastname);
+    if (i < 0 && !strcmp(ntree->name, lastname)) return ntree->data;    // the structure itself
+
+    if (i >= 0) {
         p = (char*)ntree->data;
         offset = userdefinedtype->compoundfield[i].offset;
         if (userdefinedtype->compoundfield[i].pointer) {

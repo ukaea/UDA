@@ -649,6 +649,73 @@ TEST_CASE("members of the same name are read as one of them", "[receive-checks]"
     freeUserDefinedType(&type);
 }
 
+TEST_CASE("a member with the name of its structure is read by that name", "[receive-checks]")
+{
+    // As from a netCDF group that has an attribute (atomic) or a variable (a structure) of its own name
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    auto extents = static_cast<int*>(malloc(2 * sizeof(int)));    // freed with the log
+    extents[0] = 2;
+    extents[1] = 3;
+    auto values = static_cast<double*>(malloc(6 * sizeof(double)));
+    for (int i = 0; i < 6; ++i) values[i] = i;
+    addMalloc2(&mallocs, values, 6, sizeof(double), "double *", 2, extents);
+
+    USERDEFINEDTYPE hold = make_type("HOLD", 8, {place_field("a", "T", UDA_TYPE_UNKNOWN, 1, 8, 0)});
+    NTREE outer, inner;
+    initNTree(&outer);
+    initNTree(&inner);
+    NTREE* child = &inner;
+    outer.userdefinedtype = &hold;
+    outer.branches = 1;
+    outer.children = &child;
+    inner.parent = &outer;
+    strcpy(inner.name, "a");
+
+    SECTION("an atomic member")
+    {
+        USERDEFINEDTYPE type = make_type("T", 8, {place_field("a", "double *", UDA_TYPE_DOUBLE, 1, 8, 0)});
+        inner.userdefinedtype = &type;
+        inner.data = &values;
+        void* held = &values;
+        outer.data = &held;
+        // From the structure, from the one that holds it, and by both names
+        for (const auto& [from, name] : {std::pair{&inner, "a"}, {&outer, "a"}, {&outer, "a.a"}, {&inner, "a.a"}}) {
+            CAPTURE(name, from == &inner);
+            CHECK(getNodeStructureComponentData(&mallocs, from, name) == values);
+            CHECK(getNodeStructureComponentDataCount(&mallocs, from, name) == 6);
+            CHECK(getNodeStructureComponentDataRank(&mallocs, from, name) == 2);
+            const int* shape = getNodeStructureComponentDataShape(&mallocs, from, name);
+            REQUIRE(shape != nullptr);
+            CHECK((shape[0] == 2 && shape[1] == 3));
+            CHECK(getNodeStructureComponentDataIsPointer(&mallocs, from, name) == 1);
+            CHECK(getNodeStructureComponentDataSize(&mallocs, from, name) == sizeof(double));
+            CHECK(std::string(getNodeStructureComponentDataDataType(&mallocs, from, name)) == "double *");
+        }
+        freeUserDefinedType(&type);
+    }
+    SECTION("a member that is a structure")
+    {
+        USERDEFINEDTYPE type = make_type("T", 16, {place_field("n", "int", UDA_TYPE_INT, 0, 4, 0),
+                                                   place_field("a", "OTHER", UDA_TYPE_UNKNOWN, 1, 8, 8)});
+        inner.userdefinedtype = &type;
+        void* data[2] = {nullptr, values};
+        inner.data = data;
+        for (NTREE* from : {&inner, &outer}) {    // the outer structure, as before, and nothing of its member
+            CHECK(getNodeStructureComponentData(&mallocs, from, "a") == data);
+            CHECK(getNodeStructureComponentDataCount(&mallocs, from, "a") == 1);
+            CHECK(getNodeStructureComponentDataRank(&mallocs, from, "a") == 0);
+            CHECK(getNodeStructureComponentDataShape(&mallocs, from, "a") == nullptr);
+            CHECK(getNodeStructureComponentDataIsPointer(&mallocs, from, "a") == 0);
+            CHECK(getNodeStructureComponentDataSize(&mallocs, from, "a") == 0);
+            CHECK(getNodeStructureComponentDataDataType(&mallocs, from, "a") == nullptr);
+        }
+        freeUserDefinedType(&type);
+    }
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&hold);
+}
+
 TEST_CASE("a member array of several dimensions is read from a header file", "[receive-checks]")
 {
     char name[] = "/tmp/uda_header_XXXXXX";
