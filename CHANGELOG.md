@@ -224,7 +224,12 @@ macOS any value could arrive wrong.
 - *Dimensions from servers older than 2.10.0.* The same refusal applies to a dimension, or its errors, received as
   `UDA_TYPE_LONG` from such a server. **A negative coordinate, which used to arrive right, is refused too,** because it
   cannot be told from one of 2147483648 or above, which arrived negative. To read such data, upgrade the server.
-  Regularly spaced dimensions that the server sends compressed are not affected, nor are servers from 2.10.0 on.
+  A 2.9.3 server sends a `UDA_TYPE_LONG` axis as an array, to which this applies, if it is irregular, descending, or has
+  fewer than four points: 5, 4, ... -4 is refused, though a 2.10.0 client read it correctly. A descending axis with no
+  negative value, and none of 2147483648 or above, is read as before, and so is a constant axis or a regular ascending
+  one of four or more points, which is sent compressed. A dimension that a plugin supplies in compressed form with a
+  list of steps (methods 1 and 3) is also refused if a start or step is negative, even if all its coordinates are
+  positive. Servers from 2.10.0 on are not affected.
 - *What the client cannot detect.* A value of more than 32 bits that an older release has already cut cannot always be
   recognised. Nor can an uncertain dimension that a 2.10.0 server received from an older server and passed on, because
   the client sees only the version of the server it is connected to. Upgrade both sides, and every server in the chain,
@@ -348,10 +353,14 @@ macOS any value could arrive wrong.
     `function = "..."`, are ignored without an error. Write `reform`, `member="..."` and `function="..."`.
   - `[-1]` is refused, except for a dimension of length 1, where it gives an empty selection. This also applies to the
     form `...[-1]`. Use `[-1:]` for the last element.
+  - A second bracket, as in `SS::SUBSET("...", [1:3][2])`, is ignored without an error. Write both parts in one,
+    `[1:3, 2]`.
   - `abs` does not swap the upper and lower errors of the negative values.
   - `minimum` and `maximum` do not handle NaN: it is skipped, unless it is the first value compared, and then the result is NaN.
 - A structure field that is a pointer to a type the plugin did not declare is null at the client, with no error there.
   The server logs a warning. Declare the type in the plugin.
+- pyuda: `get()` returns only the first element when a result is an array of structures, without an error. This is so in
+  earlier releases too.
 - `newoffset()` and `defineField()` place `long`, `unsigned long` and `unsigned long long` fields on multiples of 4 bytes,
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
