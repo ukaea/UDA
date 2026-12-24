@@ -403,6 +403,8 @@ macOS any value could arrive wrong.
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
   rank to 0.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
+- The fat client does not release the metadata, about 100 kB, of each get made with the property `get_meta` set, so a long
+  session keeps growing. This is so in 2.10.0 too. The property is off by default: set it only for the gets that need it.
 - Structured data requested through another UDA server (`UDA::get()`) fails with an error ("Unknown package Type control
   option") when the inner server, which has the data, is 2.7.0 or later, this release included. Request the data
   directly from that server. Plain data is not affected. When the outer server is 2.10.0, the next request on the
