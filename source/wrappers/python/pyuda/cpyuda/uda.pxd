@@ -34,12 +34,23 @@ cdef extern from "client/udaGetAPI.h":
     int udaSetThreadInterruptCancel(int setting);
 
 cdef extern from "structures/genStructs.h":
+    ctypedef struct COMPOUNDFIELD:          # A field of a structure
+        int atomictype;                     # Type ID when atomic
+        int pointer;                        # The field is a pointer
+        char type[256];                     # The name of its type
+        char name[256];                     # The name of the field
+
+    ctypedef struct USERDEFINEDTYPE:        # The definition of a structure
+        int fieldcount;
+        COMPOUNDFIELD* compoundfield;
+
     ctypedef struct NTREE:                  # N-ary Tree linking all related user defined data structures: definitions and data
         int branches;                       # Children (Branch) Count from this node
         char name[1024];                    # The Structure's and also the tree node's name
         void* data;                         # the Data
         NTREE* parent;                      # Pointer to the parent node
         NTREE** children;                   # Pointer Array of sibling tree nodes (branches).
+        USERDEFINEDTYPE* userdefinedtype;   # Definition of the data
 
     ctypedef struct LOGMALLOCLIST
 

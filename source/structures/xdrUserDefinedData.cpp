@@ -10,8 +10,11 @@
 #include <clientserver/udaErrors.h>
 #include <climits>
 #include <structures/xdrReceiveChecks.h>
+#include <set>
+#include <string>
 
 #include "struct.h"
+#include "untransferredFields.h"
 
 // NOTE: sizeUserDefinedData.cpp (udaSizeOfUserDefinedData) mirrors this traversal and its type rules to size the
 // payload for access logging. A change to which fields are encoded, or how, must also be made there.
@@ -30,6 +33,16 @@ static bool leaves_out_ulong64(const XDR* xdrs, int protocolVersion)
     (void)protocolVersion;
     return false;
 #endif
+}
+
+// The receiver has no data for this field: say so where the plugin's author can see it, once for each definition
+static void warn_not_sent(const XDR* xdrs, const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field, const std::string& reason)
+{
+    if (xdrs->x_op != XDR_ENCODE) return;
+    static thread_local std::set<std::string> warned;
+    if (warned.insert(std::string(type.name) + "." + field.name).second) {
+        UDA_LOG(UDA_LOG_WARN, "Structure %s is sent without one of its fields. %s\n", type.name, reason.c_str());
+    }
 }
 
 int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* log_struct_list,
@@ -776,7 +789,12 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
             case UDA_TYPE_UNSIGNED_LONG64: {
                 UDA_LOG(UDA_LOG_DEBUG, "Type: UNSIGNED LONG LONG\n");
-                if (leaves_out_ulong64(xdrs, protocolVersion)) break;
+                if (leaves_out_ulong64(xdrs, protocolVersion)) {
+                    warn_not_sent(xdrs, *userdefinedtype, userdefinedtype->compoundfield[j],
+                                  "Field " + std::string(userdefinedtype->compoundfield[j].name) +
+                                          " has type unsigned long long, which a client older than 2.10 is not sent from macOS");
+                    break;
+                }
 
                 if (userdefinedtype->compoundfield[j].pointer) {        // Pointer to Data array
                     if (xdrs->x_op == XDR_DECODE) {                // Allocate Heap for Data
@@ -1395,6 +1413,8 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
                 if ((utype = findUserDefinedType(userdefinedtypelist, type, 0)) == nullptr &&
                     strcmp(userdefinedtype->compoundfield[j].type, "void") != 0) {
 
+                    warn_not_sent(xdrs, *userdefinedtype, userdefinedtype->compoundfield[j],
+                                  untransferred_reason(userdefinedtype->compoundfield[j]));
                     UDA_LOG(UDA_LOG_DEBUG, "**** Error #1: User Defined Type %s not known!\n",
                               userdefinedtype->compoundfield[j].type);
                     UDA_LOG(UDA_LOG_DEBUG, "structure Name: %s\n", userdefinedtype->name);

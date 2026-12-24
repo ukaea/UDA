@@ -19,6 +19,12 @@ This file lists what to check when upgrading. The client API and ABI changes are
   server got an error. A macOS server still leaves the field out for clients of 2.9.x and older, as before.
   **Upgrade a macOS client no later than the macOS server it uses:** a 2.10.0 client on macOS cannot be told from a
   2.10.1 client, and reads such structures from a 2.10.1 macOS server wrongly, as it already does from any Linux server.
+- Reading a structure field of a type that UDA does not transfer in structures is an error. The types are `long`,
+  `unsigned long`, `COMPLEX`, `DCOMPLEX` and any type the plugin did not declare. The field never had the server's value:
+  it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and the functions that convert a field
+  return null and record an error, and pyuda raises `FieldNotReceivedError` (also an `AttributeError`) when the field is
+  read. Receiving the structure and reading its other fields work as before. The server logs one warning for each such
+  field it sends. C code that casts the structure must not use the field. In a plugin, use `long long`.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)
