@@ -415,6 +415,12 @@ macOS any value could arrive wrong.
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
   rank to 0.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
+- When the server fails part way through sending a result, the client waits, with no error, until the server reaches its idle
+  limit: 600 seconds, unless the client sets another. Examples are structures nested through pointers more than about 30
+  levels deep, such as a long linked list, and a dimension of string type. This is so in earlier releases too. It is fixed
+  in 2.11.
+- On a Linux arm64 server, a calibration or time offset with a negative factor or offset can give wrong values for data of
+  type `char`, with no error.
 - The fat client loses about 40 kB of memory on each get, and about twice that on a get that fails, so a long session keeps
   growing. This is so in 2.10.0 too. Restart it from time to time, or read through a server.
 - The fat client does not return the metadata that the property `get_meta` asks for. On Linux, with the property set, each
