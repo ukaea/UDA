@@ -75,6 +75,9 @@ float* parse_float_array(xmlDocPtr doc, xmlNodePtr cur, const char* target, int*
     while (cur != nullptr) {
         if ((!xmlStrcmp(cur->name, (const xmlChar*)target))) {
             key = xmlNodeListGetString(doc, cur->xmlChildrenNode, 1);
+            if (key == nullptr) {        // an element with no text has no values
+                break;
+            }
             convertNonPrintable((char*)key);
             if (strlen((char*)key) > 0) {
                 int lkey = (int)strlen((char*)key);

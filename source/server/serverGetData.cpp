@@ -30,11 +30,11 @@
 #  include "pluginStreamRedirect.hpp"
 #endif
 
-static int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
-// Not static, for its unit test
+// Not static, for their unit test
+int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry);
 int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2);
-static int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2,
-                                 int asymmetry);
+int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2,
+                          int asymmetry);
 static int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block, DATA_BLOCK* data_block,
                      DATA_SOURCE* data_source, SIGNAL* signal_rec, SIGNAL_DESC* signal_desc,
                      const PLUGINLIST* pluginlist, LOGMALLOCLIST* logmalloclist,
@@ -56,6 +56,13 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     ACTIONS actions_serverside;
     ACTIONS actions_comp_desc, actions_comp_sig;
     ACTIONS actions_comp_desc2, actions_comp_sig2;
+
+    // Not every path below fills all of these before the first request for a substitute that uses them
+    request_block2 = *request_data;
+    initDataBlock(&data_block2);
+    initDataSource(&data_source2);
+    initSignal(&signal_rec2);
+    initSignalDesc(&signal_desc2);
 
     static int original_request = 0;        // First entry value of the Plugin Request
     static int original_xml = 0;        // First entry flag that XML was passed in
@@ -754,6 +761,16 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     return 0;
 }
 
+// Lower errors are sent with the upper ones, under one type: they need upper errors, of the same type. Nothing is sent
+// when there are no points.
+static bool can_add_lower_errors(const char* errhi, int error_type, const DATA_BLOCK* lower)
+{
+    if (lower->data_n == 0) {
+        return true;
+    }
+    return errhi != nullptr && lower->data != nullptr && error_type == lower->data_type;
+}
+
 int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymmetry)
 {
     // Check Rank and Array Block Size are equal
@@ -764,8 +781,13 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
             if (data_block->errhi != nullptr) free(data_block->errhi);    // Free unwanted Error Data Heap
             data_block->errhi = data_block2->data;                // straight swap!
             data_block2->data = nullptr;                        // Prevent Double Heap Free
+            free(data_block->errlo);        // The old lower errors have another source, and perhaps another type
+            data_block->errlo = nullptr;
             data_block->errasymmetry = 0;
         } else {
+            if (!can_add_lower_errors(data_block->errhi, data_block->error_type, data_block2)) {
+                UDA_THROW_ERROR(7777, "Error Data Substitution Not Possible - asymmetric errors need upper errors of the same type");
+            }
             if (data_block->errlo != nullptr) free(data_block->errlo);
             data_block->errlo = data_block2->data;
             data_block2->data = nullptr;
@@ -781,15 +803,35 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
     return 0;
 }
 
+// A signal without data and dimensions, such as that of an empty pulse: it has no dimension to replace
+static bool is_empty(const DATA_BLOCK* data_block)
+{
+    return data_block->rank == 0 && data_block->data_n == 0;
+}
+
+// Is there a dimension with this number, which comes from the XML of the composite signal?
+static bool has_dim(const DATA_BLOCK* data_block, int dim_id)
+{
+    return data_block->dims != nullptr && dim_id >= 0 && dim_id < (int)data_block->rank;
+}
+
 int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2)
 {
     void* cptr = nullptr;
+
+    if (is_empty(data_block)) {
+        return 0;
+    }
 
     // Possible Swaps: Replace Dimension with Signal Data or with a Dimension of the Swap Signal Data
 
     // Swap Signal Data
 
     if (dimcomposite.from_dim < 0 && dimcomposite.to_dim >= 0) {
+
+        if (!has_dim(data_block, dimcomposite.to_dim)) {
+            UDA_THROW_ERROR(7777, "Dimension Data Substitution Not Possible - the signal has no dimension with the number given by to_dim");
+        }
 
         if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->data_n) {
 
@@ -843,6 +885,9 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
     } else {
 
         if (dimcomposite.from_dim >= 0 && dimcomposite.to_dim >= 0) {
+            if (!has_dim(data_block, dimcomposite.to_dim) || !has_dim(data_block2, dimcomposite.from_dim)) {
+                UDA_THROW_ERROR(7777, "Dimension Data Substitution Not Possible - no dimension with the number given by to_dim or from_dim");
+            }
             if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->dims[dimcomposite.from_dim].dim_n) {
 
                 if ((cptr = (void*)data_block->dims[dimcomposite.to_dim].dim) != nullptr) {
@@ -910,9 +955,17 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
 {
     void* cptr = nullptr;
 
+    if (is_empty(data_block)) {
+        return 0;
+    }
+
 // Replace Dimension Error Data with Signal Data
 
     if (dimcomposite.from_dim < 0 && dimcomposite.to_dim >= 0) {
+
+        if (!has_dim(data_block, dimcomposite.to_dim)) {
+            UDA_THROW_ERROR(7777, "Dimension Error Data Substitution Not Possible - the signal has no dimension with the number given by to_dim");
+        }
 
         if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->data_n) {
 
@@ -922,8 +975,14 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
                 }    // Unwanted
                 data_block->dims[dimcomposite.to_dim].errhi = data_block2->data;                // straight swap!
                 data_block2->data = nullptr;                                    // Prevent Double Heap Free
+                free(data_block->dims[dimcomposite.to_dim].errlo);      // They have another source, perhaps another type
+                data_block->dims[dimcomposite.to_dim].errlo = nullptr;
                 data_block->dims[dimcomposite.to_dim].errasymmetry = 0;
             } else {
+                if (!can_add_lower_errors(data_block->dims[dimcomposite.to_dim].errhi,
+                                          data_block->dims[dimcomposite.to_dim].error_type, data_block2)) {
+                    UDA_THROW_ERROR(7777, "Dimension Error Data Substitution Not Possible - asymmetric errors need upper errors of the same type");
+                }
                 if ((cptr = (void*)data_block->dims[dimcomposite.to_dim].errlo) != nullptr) free(cptr);
                 data_block->dims[dimcomposite.to_dim].errlo = data_block2->data;
                 data_block2->data = nullptr;
@@ -1078,9 +1137,12 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
             while (!feof(xmlfile) && nchar < MAXMETA) {
                 request->signal[nchar++] = (char)getc(xmlfile);
             }
+            fclose(xmlfile);
+            if (nchar < 2) {
+                UDA_THROW_ERROR(123, "There is NO XML defining the signal");
+            }
             request->signal[nchar - 2] = '\0';    // Remove EOF Character and replace with String Terminator
             strcpy(signal_desc->xml, request->signal);
-            fclose(xmlfile);
         } else {
             UDA_THROW_ERROR(123, "There is NO XML defining the signal");
         }

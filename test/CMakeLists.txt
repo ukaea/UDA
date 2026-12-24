@@ -118,9 +118,19 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_pl
   find_package( Python3 COMPONENTS Interpreter QUIET )
   if( Python3_Interpreter_FOUND )
     enable_testing()
+    set( SUBSET_PARSE_SIGNALS )
+    if( TARGET plugins-shared AND BUILD_SHARED_LIBS )
+      # A plugin that serves signals by name, for the requests in XML
+      add_library( subset_parse_signals SHARED subset_parse/signals_plugin.cpp )
+      target_include_directories( subset_parse_signals PRIVATE ${CMAKE_SOURCE_DIR}/source )
+      target_compile_definitions( subset_parse_signals PRIVATE SERVERBUILD UDA_PLUGIN_ABI_STAMP )
+      target_link_libraries( subset_parse_signals PRIVATE plugins-shared )
+      set( SUBSET_PARSE_SIGNALS $<TARGET_FILE:subset_parse_signals> )
+    endif()
     add_test( NAME SubsetParse_server_integration
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/subset_parse/server_integration.py
-      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> $<TARGET_FILE:testplugin_plugin> )
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:bytes_plugin> $<TARGET_FILE:testplugin_plugin>
+      ${SUBSET_PARSE_SIGNALS} )
     set_tests_properties( SubsetParse_server_integration PROPERTIES TIMEOUT 180 )
   endif()
 endif()

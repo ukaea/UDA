@@ -289,3 +289,24 @@ TEST_CASE("text of an XML action that does not fit its field is refused and the 
         }
     }
 }
+
+TEST_CASE("an error model with an empty list of parameters has no parameters", "[parse-operation][xml-params]")
+{
+    for (const auto& c : std::vector<std::pair<std::string, int>>{
+             {"<params/>", 0}, {"<params></params>", 0}, {"<params>  </params>", 0}, {"", 0}, {"<params>0.5 2</params>", 2}}) {
+        CAPTURE(c.first);
+        Parsed parsed = parse_document("<?xml version=\"1.0\"?><action><signal><errormodel id=\"1\" model=\"1\">" + c.first +
+                                       "<dimension dimid=\"0\" model=\"1\">" + c.first + "</dimension></errormodel></signal></action>");
+        REQUIRE(parsed.rc == 0);
+        REQUIRE(parsed.actions.nactions == 1);
+        const ERRORMODEL& model = parsed.actions.action[0].errormodel;
+        CHECK(model.param_n == c.second);
+        REQUIRE(model.ndimensions == 1);
+        CHECK(model.dimensions[0].dimerrormodel.param_n == c.second);
+        if (c.second == 2) {
+            CHECK(model.params[1] == 2.0f);
+            CHECK(model.dimensions[0].dimerrormodel.params[0] == 0.5f);
+        }
+        freeActions(&parsed.actions);
+    }
+}

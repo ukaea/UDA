@@ -65,14 +65,51 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
-  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset, without its fraction, as for the other integer
-  types. If a coordinate would leave the range of the type, the request fails with an error.
+  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset. For a dimension sent as values, or in a
+  compressed form other than a start and a spacing, it does so without the fraction of the offset, as for the other
+  integer types, and the request fails with an error if a coordinate would leave the range of the type.
 - A dimension calibration was ignored in the same way if the dimension came from a plugin in a compressed form. It is now
   applied.
 
 **Composite signals: errors of a replaced dimension.**
 - When a composite signal takes one of its dimensions from a dimension of another signal, the errors of that dimension
   now arrive with it. They were lost before. The fix is in the server.
+
+**Minimum and maximum of one-dimensional data: valid requests could return a wrong value.**
+- `SS::SUBSET(..., function="minimum(...)")` and `maximum(...)` of data with one dimension could return an unrelated
+  number, with no error. In tests a server on macOS returned wrong values for arrays of up to 1000 elements
+  and right ones from 20000 elements, and a server on Linux (arm64, glibc) returned the right value for every size.
+  The defect is in the code for every platform, so upgrade all servers, and check results obtained from a server on
+  macOS, or on a system with another C library. Data with two or more dimensions were not affected.
+
+**Members of structures: `SS::SUBSET(..., member="...")`.**
+- Extracting a member often ended the server process, and only members of type `double` arrived with values. Members of
+  every numeric type, and fixed-size arrays of them, are now extracted.
+- For an array of structures whose member is an array, the values now follow the dimensions of the result: that of the
+  structures comes first and varies fastest. They were in another order than the dimensions said.
+- Any other member (a pointer, a string, a nested structure) is refused with an error.
+
+**Composite signals and subsets: arguments that do not fit the signal.**
+- A time offset is refused with an error if the signal has no dimension with the number given for its time dimension, and
+  so is a replaced dimension whose `to_dim` or `from_dim` does not exist.
+- A subset is refused with an error if it asks for the last element (`#`) of an empty dimension, or for the count of a
+  dimension that the signal does not have. So is the minimum or maximum of an empty selection, which has no value.
+- A subset function whose argument has no `=` or no closing `)` is refused with an error.
+- Asymmetric errors (`aserror`) of a composite signal, or of one of its dimensions, are refused with an error unless
+  there are upper errors (`error`) of the same data type. Without them the request ended the server process, and with
+  another type wrong error values could arrive. The two types must be the same, also for integer types of the same size:
+  supply both with one type.
+- When a composite signal replaces the upper errors of a signal or dimension, the lower errors that came with the old
+  ones no longer remain.
+- A time offset or a replaced dimension leaves a signal without data, such as that of an empty pulse, as it is. If the
+  signal had no dimensions either, the request ended the server process.
+- An error model with an empty `<params/>` element is accepted, as one without parameters.
+- `reform` removes every dimension of length 1 when there are several.
+- Memory handling is more robust in these cases.
+
+**Dimension calibrations.**
+- Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. No
+  values change.
 
 ### Client users
 
