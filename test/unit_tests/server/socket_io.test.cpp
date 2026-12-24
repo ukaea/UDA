@@ -453,3 +453,101 @@ TEST_CASE("completing the handshake cancels the backstop and leaves SIGALRM as i
     REQUIRE(after.sa_handler == on_alarm);
     REQUIRE(sigismember(&mask_after, SIGALRM) == 1);
 }
+
+namespace {
+
+// Runs body in a child process, which exits with what it returns. Gives up after limit_ms: -1. Otherwise the wait status.
+template <typename Body>
+int run_in_child(Body body, long long limit_ms)
+{
+    const auto t0 = Clock::now();
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) _exit(body());
+    int wstatus = 0;
+    while (waitpid(pid, &wstatus, WNOHANG) == 0) {
+        if (ms_since(t0) > limit_ms) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &wstatus, 0);
+            return -1;
+        }
+        usleep(20000);
+    }
+    return wstatus;
+}
+
+// Until after the backstop of a 1 s deadline would have ended the process
+void outlive_backstop()
+{
+    const auto t0 = Clock::now();
+    while (ms_since(t0) < (2 + uda::server::HANDSHAKE_BACKSTOP_SECONDS) * 1000) usleep(50000);
+}
+
+} // namespace
+
+// Plugin libraries are opened during the handshake, and code that runs as they load may change SIGALRM
+TEST_CASE("a library that changes SIGALRM during the handshake does not leave the backstop running",
+          "[socket_io][server][handshake]")
+{
+    enum { SetsDefault, RestoresOursLater, HasOwnHandler };
+    const int library = GENERATE(as<int>{}, SetsDefault, RestoresOursLater, HasOwnHandler);
+    CAPTURE(library);
+
+    const int wstatus = run_in_child([library] {
+        g_alarms = 0;    // the tests before this one have counted some
+        uda::server::startHandshakeDeadline(-1, udaMonotonicMs(), 1);
+        const auto ours = signal(SIGALRM, library == SetsDefault ? SIG_DFL : on_alarm);
+        uda::server::endHandshakeDeadline();
+        if (library == RestoresOursLater) signal(SIGALRM, ours);
+        outlive_backstop();
+        return g_alarms == 0 ? 0 : 1;
+    }, 10000);
+
+    INFO("child wait status " << wstatus);
+    REQUIRE(WIFEXITED(wstatus));
+    REQUIRE(WEXITSTATUS(wstatus) == 0);
+}
+
+TEST_CASE("a timer that a library started during the handshake is kept", "[socket_io][server][handshake]")
+{
+    const int wstatus = run_in_child([] {
+        uda::server::startHandshakeDeadline(-1, udaMonotonicMs(), 1);
+        signal(SIGALRM, on_alarm);
+        itimerval theirs = {};
+        theirs.it_value.tv_sec = 100;
+        theirs.it_interval.tv_sec = 7;
+        setitimer(ITIMER_REAL, &theirs, nullptr);
+        uda::server::endHandshakeDeadline();
+        itimerval now = {};
+        getitimer(ITIMER_REAL, &now);
+        struct sigaction action = {};
+        sigaction(SIGALRM, nullptr, &action);
+        return now.it_value.tv_sec >= 98 && now.it_interval.tv_sec == 7 && action.sa_handler == on_alarm ? 0 : 1;
+    }, 10000);
+    REQUIRE(WIFEXITED(wstatus));
+    REQUIRE(WEXITSTATUS(wstatus) == 0);
+}
+
+TEST_CASE("the backstop is not held up by a standard error that nobody reads", "[socket_io][server][handshake]")
+{
+    int err[2];
+    REQUIRE(pipe(err) == 0);
+    fcntl(err[1], F_SETFL, O_NONBLOCK);
+    const std::vector<char> filler(4096, 'x');
+    while (write(err[1], filler.data(), filler.size()) > 0) {}
+    while (write(err[1], filler.data(), 1) > 0) {}
+    fcntl(err[1], F_SETFL, 0);
+
+    const int wstatus = run_in_child([&err] {
+        dup2(err[1], STDERR_FILENO);
+        uda::server::startHandshakeDeadline(-1, udaMonotonicMs(), 1);
+        outlive_backstop();
+        return 0;
+    }, 6000);
+    close(err[0]);
+    close(err[1]);
+
+    REQUIRE(wstatus != -1);
+    REQUIRE(WIFEXITED(wstatus));
+    REQUIRE(WEXITSTATUS(wstatus) == 128 + SIGALRM);
+}
