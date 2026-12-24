@@ -73,7 +73,7 @@ int reduce_data(DATA_BLOCK* data_block)
                     reduce = reduce_dim<double>(ddim);
                     break;
                 case UDA_TYPE_CHAR:
-                    reduce = reduce_dim<char>(ddim);
+                    reduce = reduce_dim<signed char>(ddim);    // plain char is unsigned on some platforms
                     break;
                 case UDA_TYPE_SHORT:
                     reduce = reduce_dim<short>(ddim);
@@ -189,7 +189,7 @@ int cast_data(DATA_BLOCK* data_block, const CLIENT_BLOCK* client_block)
             } else {
                 switch (ddim->data_type) {
                     case UDA_TYPE_CHAR:
-                        rc = cast_dim<char>(ddim);
+                        rc = cast_dim<signed char>(ddim);
                         break;
                     case UDA_TYPE_SHORT:
                         rc = cast_dim<short>(ddim);

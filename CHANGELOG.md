@@ -10,9 +10,9 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 
 ### Returned values that change: check earlier results
 
-Earlier releases returned these values wrongly without an error. All of these fixes are in the server, so they take
-effect when it is upgraded, except those for uncertainties and for `char` data, which are in the client. See also "Native
-`long` data" under "Client users".
+Earlier releases returned these values wrongly without an error. These fixes are in the server, so they take effect when
+it is upgraded, except those for uncertainties, which are in the client, and those for `char` data, which are in both. See
+also "Native `long` data" under "Client users".
 
 **`SS::SUBSET` of data with two dimensions: returned values change.**
 - A selection in more than one dimension was ignored without an error, and the whole array was returned, unless each
@@ -101,12 +101,15 @@ effect when it is upgraded, except those for uncertainties and for `char` data, 
   generated. Before, the call could crash the program.
 - Memory handling in this code is more robust.
 
-**`char` values read as `float` or `double` on Linux arm64 clients: returned values change.**
-- A negative value of type `UDA_TYPE_CHAR` was returned 256 too high (-1 as 255) by the functions that convert data,
+**`char` values read as `float` or `double` on Linux arm64: returned values change.**
+- *Client.* A negative value of type `UDA_TYPE_CHAR` was returned 256 too high (-1 as 255) by the functions that convert data,
   coordinates or their uncertainties to `float` or `double`, such as `getIdamFloatData`, `getIdamDoubleDimData` and
   `getIdamFloatError`. Uncertainties that the client computes from an error model were computed from the wrong value too. No
   error was reported. **Check results obtained this way on Linux arm64,** and on any other platform where the C type `char`
-  is unsigned. Clients on x86-64 and macOS were not affected. This needs only the client upgraded.
+  is unsigned. Clients on x86-64 and macOS were not affected.
+- *Server.* A server on such a platform made the same error, for any client, when the client property `get_dimdble` or
+  `get_timedble` was set and a plugin supplied a coordinate of type `UDA_TYPE_CHAR` in a compressed form other than a
+  start and a spacing.
 
 **Errors of data and dimensions that have none: returned values change.**
 - Data and dimensions without errors give errors of 0 from the client library for these types too: string data, for which
