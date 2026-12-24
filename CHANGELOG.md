@@ -24,8 +24,8 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   integers exactly, floating point coordinates within rounding. For the coordinates 10, 12, 14, 16 with factor 3 and
   offset 1, earlier releases returned 11, 17, 23, 29 (or, for a dimension of two domains, 11, 17, 15, 21); now they are
   31, 37, 43, 49. **If the offset in a catalogue entry was chosen to make up for this fault, correct the entry when you
-  upgrade the server.** Dimensions supplied as arrays do not change, and those of one domain that start at 0 change at
-  most by rounding.
+  upgrade the server.** This fault did not affect dimensions supplied as arrays, and compressed dimensions of one domain
+  that start at 0 change at most by rounding.
 - *`invert`.* An `invert` attribute of a dimension's calibration was ignored if the dimension came in a compressed form,
   or if the calibration had no factor or offset. It is now applied to floating point dimensions. For integer data and
   dimensions, whose inverse the type cannot hold, it was ignored, and **such a request now fails with an error**.
@@ -450,8 +450,10 @@ macOS any value could arrive wrong.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
 - When the server fails part way through sending a result, the client waits, with no error, until the server reaches its idle
   limit: 600 seconds, unless the client sets another. Examples are structures nested through pointers more than about 30
-  levels deep, such as a long linked list, and a dimension of string type. This is so in earlier releases too. It is fixed
-  in 2.11.
+  levels deep, such as a long linked list, and a dimension of string type. This is so in earlier releases too. A fix is
+  planned for 2.11.
+- A calibration with the target `error`, `aserror` or `all` treats uncertainties as if they were values. See "Calibrations
+  and time offsets applied by the server" above.
 - The fat client loses about 40 kB of memory on each get, and about twice that on a get that fails, so a long session keeps
   growing. This is so in 2.10.0 too. Restart it from time to time, or read through a server.
 - The fat client does not return the metadata that the property `get_meta` asks for. On Linux, with the property set, each
