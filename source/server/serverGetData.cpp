@@ -768,6 +768,12 @@ int swap_signal_error(DATA_BLOCK* data_block, DATA_BLOCK* data_block2, int asymm
     return 0;
 }
 
+// Is there a dimension with this number, which comes from the XML of the composite signal?
+static bool has_dim(const DATA_BLOCK* data_block, int dim_id)
+{
+    return data_block->dims != nullptr && dim_id >= 0 && dim_id < (int)data_block->rank;
+}
+
 int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOCK* data_block2)
 {
     void* cptr = nullptr;
@@ -777,6 +783,10 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
     // Swap Signal Data
 
     if (dimcomposite.from_dim < 0 && dimcomposite.to_dim >= 0) {
+
+        if (!has_dim(data_block, dimcomposite.to_dim)) {
+            UDA_THROW_ERROR(7777, "Dimension Data Substitution Not Possible - the signal has no dimension with the number given by to_dim");
+        }
 
         if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->data_n) {
 
@@ -830,6 +840,9 @@ int swap_signal_dim(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DATA_BLOC
     } else {
 
         if (dimcomposite.from_dim >= 0 && dimcomposite.to_dim >= 0) {
+            if (!has_dim(data_block, dimcomposite.to_dim) || !has_dim(data_block2, dimcomposite.from_dim)) {
+                UDA_THROW_ERROR(7777, "Dimension Data Substitution Not Possible - no dimension with the number given by to_dim or from_dim");
+            }
             if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->dims[dimcomposite.from_dim].dim_n) {
 
                 if ((cptr = (void*)data_block->dims[dimcomposite.to_dim].dim) != nullptr) {
@@ -900,6 +913,10 @@ int swap_signal_dim_error(DIMCOMPOSITE dimcomposite, DATA_BLOCK* data_block, DAT
 // Replace Dimension Error Data with Signal Data
 
     if (dimcomposite.from_dim < 0 && dimcomposite.to_dim >= 0) {
+
+        if (!has_dim(data_block, dimcomposite.to_dim)) {
+            UDA_THROW_ERROR(7777, "Dimension Error Data Substitution Not Possible - the signal has no dimension with the number given by to_dim");
+        }
 
         if (data_block->dims[dimcomposite.to_dim].dim_n == data_block2->data_n) {
 

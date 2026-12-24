@@ -83,6 +83,39 @@ TEST_CASE("a time offset moves the origin of a method 4 dimension as it does met
     }
 }
 
+TEST_CASE("a time offset is refused when the signal has no dimension with the number of its time dimension", "[applyXML]")
+{
+    for (int method : {0, 1, 2}) {
+        for (int order : {1, 100}) {
+            CAPTURE(method, order);
+            DATA_BLOCK db = make_block(UDA_DIM_METHOD_LINEAR);
+            db.order = order;
+            ACTION action;
+            initAction(&action);
+            action.actionType = UDA_TIME_OFFSET_TYPE;
+            action.inRange = 1;
+            action.actionId = 1;
+            action.timeoffset.method = method;
+            action.timeoffset.offset = 5.0;
+            action.timeoffset.interval = 3.0;
+            CHECK(apply(db, action) != 0);
+            CHECK(db.dims[0].dim0 == 1.0);
+            CHECK(db.dims[0].diff == 2.0);
+
+            // nothing to correct, or no time dimension: not an error
+            action.timeoffset.offset = 0.0;
+            action.timeoffset.interval = 0.0;
+            CHECK(apply(db, action) == 0);
+            action.timeoffset.offset = 5.0;
+            action.timeoffset.interval = 3.0;
+            db.order = -1;
+            CHECK(apply(db, action) == 0);
+            CHECK(db.dims[0].dim0 == 1.0);
+            release(db);
+        }
+    }
+}
+
 TEST_CASE("a dimension calibration scales and shifts a method 4 dimension as it does method 0", "[applyXML]")
 {
     for (int method : {UDA_DIM_METHOD_LINEAR, UDA_DIM_METHOD_LINEAR_FMA}) {

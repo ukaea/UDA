@@ -286,6 +286,15 @@ static int expandInteger64Model(DIMS* dim)
     return 0;
 }
 
+// The time dimension of a block is named by its plugin, or by the order of a composite or subset action
+static int check_time_dimension(const DATA_BLOCK* data_block)
+{
+    if (data_block->dims == nullptr || data_block->order >= (int)data_block->rank) {
+        UDA_THROW_ERROR(9999, "The time offset cannot be applied: the signal has no dimension with the number given for its time dimension");
+    }
+    return 0;
+}
+
 int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
                           SIGNAL_DESC* signal_desc,
                           DATA_BLOCK* data_block, ACTIONS actions)
@@ -393,6 +402,10 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                 if ((actions.action[i].timeoffset.method == 1 || actions.action[i].timeoffset.method == 2) &&
                     actions.action[i].timeoffset.interval != (double)0.0E0) {
 
+                    if (int order_err = check_time_dimension(data_block)) {
+                        return order_err;
+                    }
+
                     // Correct the Interval Only not the Starting value: Change to the standard simple data compression model
 
                     if (actions.action[i].timeoffset.method == 2) {
@@ -459,6 +472,10 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                 // Standard Offset Correction Only
 
                 if (actions.action[i].timeoffset.method == 0 && actions.action[i].timeoffset.offset != (double)0.0E0) {
+
+                    if (int order_err = check_time_dimension(data_block)) {
+                        return order_err;
+                    }
 
                     if (int model_err = expandInteger64Model(&data_block->dims[data_block->order])) {
                         return model_err;

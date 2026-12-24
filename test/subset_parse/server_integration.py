@@ -5,7 +5,10 @@ A supported operation still works. One server process (as under inetd) serves ev
 The signal's upper and lower errors are subset with its data, on both routes that subset it, and returned for the selected
 positions.
 
-Usage: server_integration.py <server> <client-library> <bytes-plugin-library> [<test-plugin-library>]"""
+A dimension number, or an argument of a subset function, that does not fit the signal gets an error reply too, whether it
+comes in the XML of a composite signal or in the SUBSET function, and those that fit still work.
+
+Usage: server_integration.py <server> <client-library> <bytes-plugin-library> [<test-plugin-library> [<signals-plugin-library>]]"""
 import ctypes
 import os
 from pathlib import Path
@@ -20,7 +23,41 @@ SCALE = float(os.environ.get("UDA_TEST_TIMEOUT_SCALE") or 1)
 CONTENT = bytes(range(200))
 
 
-def client(library, port, data_file, with_test_plugin="0"):
+# A client's XML request. The signals, ONE (0..9 with the dimension 0..9) and SCALAR, are those of signals_plugin.cpp
+def composite(signal, attributes="", inside="", after=""):
+    return (f'<?xml version="1.0"?><action><signal><composite id="1" data="{signal}" file="/data/x" format="SIGNALS" {attributes}>'
+            f'{inside}</composite>{after}</signal></action>')
+
+
+def offset(method=0):
+    return f'<time_offset id="1" method="{method}" value="5" interval="2"/>'
+
+
+def replace_dim(to_dim, from_dim, signal="ONE"):
+    return f'<composite_dim to_dim="{to_dim}" from_dim="{from_dim}" data="{signal}"/>'
+
+
+# Requests with a number or an argument that does not fit: each must get an error reply with this text
+NO_TIME_DIM, NO_DIM = "no dimension with the number given for its time dimension", "no dimension with the number given by"
+REFUSED = [
+    *((composite("ONE", f'order="{order}"', after=offset(method)), NO_TIME_DIM) for order in (1, 100) for method in (0, 1, 2)),
+    (composite("SCALAR", 'order="0"', after=offset()), NO_TIME_DIM),
+    *((composite("ONE", inside=replace_dim(to_dim, from_dim)), NO_DIM)
+      for to_dim, from_dim in ((1, 0), (100, 0), (0, 1), (0, 100), (1, -1), (100, -1))),
+]
+
+# Requests that fit, with the data and the first dimension expected
+ACCEPTED = [
+    (composite("ONE", 'order="0"', after=offset()), list(range(10)), list(range(5, 15))),
+    (composite("ONE", 'order="0"', after=offset(1)), list(range(10)), list(range(5, 25, 2))),
+    (composite("ONE", 'order="-1"', after=offset()), list(range(10)), list(range(10))),
+    (composite("ONE", inside=replace_dim(0, 0)), list(range(10)), list(range(10))),
+    (composite("ONE", inside=replace_dim(0, -1)), list(range(10)), list(range(10))),
+    (composite("ONE", inside=replace_dim(-1, 0)), list(range(10)), list(range(10))),
+]
+
+
+def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamDataNum.argtypes = [ctypes.c_int]
@@ -38,6 +75,10 @@ def client(library, port, data_file, with_test_plugin="0"):
     uda.getIdamDataErrAsymmetry.argtypes = [ctypes.c_int]
     uda.getIdamDimNum.argtypes = [ctypes.c_int, ctypes.c_int]
     uda.getIdamRank.argtypes = [ctypes.c_int]
+    uda.getIdamDataType.argtypes = [ctypes.c_int]
+    uda.getIdamDimType.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimData.argtypes = [ctypes.c_int, ctypes.c_int]
+    uda.getIdamDimData.restype = ctypes.c_void_p
 
     def get(signal, source=""):
         return uda.idamGetAPIWithHost(signal.encode(), source.encode(), b"127.0.0.1", int(port))
@@ -62,6 +103,16 @@ def client(library, port, data_file, with_test_plugin="0"):
 
     def doubles(address, count):
         return list(ctypes.cast(address, ctypes.POINTER(ctypes.c_double))[:count])
+
+    number_types = {3: ctypes.c_int, 4: ctypes.c_uint, 6: ctypes.c_float, 7: ctypes.c_double}    # clientserver/udaTypes.h
+
+    def values(handle):
+        kind = number_types[uda.getIdamDataType(handle)]
+        return list(ctypes.cast(uda.getIdamData(handle), ctypes.POINTER(kind))[:uda.getIdamDataNum(handle)])
+
+    def dim_values(handle):
+        kind = number_types[uda.getIdamDimType(handle, 0)]
+        return list(ctypes.cast(uda.getIdamDimData(handle, 0), ctypes.POINTER(kind))[:uda.getIdamDimNum(handle, 0)])
 
     if with_test_plugin == "1":
         # TESTPLUGIN::asymerrtest(): data i, upper errors 100 + i, lower errors 200 + i, i = 0..9
@@ -119,6 +170,19 @@ def client(library, port, data_file, with_test_plugin="0"):
                 assert get(signal) < 0, f"a value subset was accepted: {signal}"
             normal_request()
 
+    if with_signals == "1":
+        for request, text in REFUSED:
+            assert get(request) < 0, f"accepted: {request}"
+            assert text in " ".join(errors()), (request, errors())
+            normal_request()
+        for request, expected, dimension in ACCEPTED:
+            handle = get(request)
+            assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, (request, errors())
+            assert values(handle) == expected, (request, values(handle))
+            if dimension is not None:
+                assert dim_values(handle) == dimension, (request, dim_values(handle))
+        normal_request()
+
     # forms the parser has no branch for, an index that does not fit, and text that is not a number
     for operation in (">=1", "<=0.5", "!=3", "=2", "abc", "99999999999999999999", "1:abc"):
         handle = get(subset_function % (data_file, operation))
@@ -154,7 +218,7 @@ def client(library, port, data_file, with_test_plugin="0"):
         normal_request()
 
 
-def integration(server, library, plugin, test_plugin=None):
+def integration(server, library, plugin, test_plugin=None, signals_plugin=None):
     with tempfile.TemporaryDirectory(prefix="uda-subset-parse-") as temporary:
         root = Path(temporary).resolve()
         allowed = root / "allowed"
@@ -165,12 +229,15 @@ def integration(server, library, plugin, test_plugin=None):
         configuration.write_text(f"BYTES,function,bytesPlugin,{Path(plugin).name},*,2,1,1,Bytes,BYTES::read()\n")
         plugin_dir = root / "plugins"      # the server loads every plugin library from one directory
         plugin_dir.mkdir()
-        for library_file in (plugin, test_plugin):
+        for library_file in (plugin, test_plugin, signals_plugin):
             if library_file:
                 (plugin_dir / Path(library_file).name).symlink_to(Path(library_file).resolve())
         if test_plugin:
             with configuration.open("a") as lines:
                 lines.write(f"TESTPLUGIN,function,testplugin,{Path(test_plugin).name},*,1,1,1,Test,testplugin::help()\n")
+        if signals_plugin:
+            with configuration.open("a") as lines:
+                lines.write(f"SIGNALS,function,signalsPlugin,{Path(signals_plugin).name},*,1,1,1,Signals,SIGNALS::read()\n")
 
         base = {key: value for key, value in os.environ.items()
                 if not key.startswith("UDA_") and key not in ("LD_PRELOAD", "EXTERNAL_USER")}
@@ -195,7 +262,7 @@ def integration(server, library, plugin, test_plugin=None):
             listener.listen(1)
             listener.settimeout(15 * SCALE)
             request = subprocess.Popen([sys.executable, __file__, "--client", library, str(listener.getsockname()[1]),
-                                        str(data_file), "1" if test_plugin else "0"], env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                        str(data_file), "1" if test_plugin else "0", "1" if signals_plugin else "0"], env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             process = None
             try:
                 try:
@@ -223,4 +290,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:5])
+        integration(*sys.argv[1:6])
