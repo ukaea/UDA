@@ -224,7 +224,7 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 **Metadata of each request (`get_meta`): memory.**
 - A client that sets the property `get_meta`, which is off by default, did not release about 100 kB for each successful
   get, or for each call of `idamGetBatchAPI`, so a long session kept growing. It now releases it. The metadata returned do
-  not change. The fat client still does not release it.
+  not change. For the fat client, see the known issues.
 
 **Error of a request the client refuses.**
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
@@ -403,8 +403,9 @@ macOS any value could arrive wrong.
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
   rank to 0.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
-- The fat client does not release the metadata, about 100 kB, of each get made with the property `get_meta` set, so a long
-  session keeps growing. This is so in 2.10.0 too. The property is off by default: set it only for the gets that need it.
+- The fat client does not return the metadata that the property `get_meta` asks for. On Linux, with the property set, each
+  get also loses about 100 kB more memory, so a long session keeps growing. This is so in 2.10.0 too. Leave the property
+  off, as it is by default, or request the metadata through a server.
 - Structured data requested through another UDA server (`UDA::get()`) fails with an error ("Unknown package Type control
   option") when the inner server, which has the data, is 2.7.0 or later, this release included. Request the data
   directly from that server. Plain data is not affected. When the outer server is 2.10.0, the next request on the
