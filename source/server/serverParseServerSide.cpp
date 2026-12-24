@@ -184,6 +184,10 @@ int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serversi
 
     initServerside(&action[nactions - 1].serverside);
 
+    // The caller owns the action, and its subsets below, from here on: it frees them after an error too
+    actions_serverside->action = action;
+    actions_serverside->nactions = nactions;
+
     int nsubsets = 1;
     if ((subsets = (SUBSET*)malloc(sizeof(SUBSET))) == nullptr) {
         UDA_THROW_ERROR(9999, "Unable to Allocate Heap memory");
@@ -193,7 +197,8 @@ int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serversi
         initSubset(&subsets[i]);
     }
 
-    action[nactions - 1].serverside.nsubsets = 1;
+    action[nactions - 1].serverside.nsubsets = nsubsets;
+    action[nactions - 1].serverside.subsets = subsets;
     strcpy(subsets[nsubsets - 1].data_signal, request_block->signal);
 
     // Seek specific options
@@ -281,12 +286,6 @@ int serverParseServerSide(REQUEST_DATA* request_block, ACTIONS* actions_serversi
     if (int rc = parseOperation(&subsets[nsubsets - 1])) {
         return rc;
     }
-
-    action[nactions - 1].serverside.nsubsets = nsubsets;
-    action[nactions - 1].serverside.subsets = subsets;
-
-    actions_serverside->action = action;
-    actions_serverside->nactions = nactions;
 
     return ierr;
 }

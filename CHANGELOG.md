@@ -43,6 +43,10 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   upper case.
 - `order(dim_id=...)` with a number that is not that of a dimension is refused. -1 still means that there is no time dimension.
 
+**`SS::SUBSET`: memory of refused requests.**
+- The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the
+  client property `get_asis`, so a long session with many of them kept growing. It now releases it.
+
 **`SS::SUBSET`: known issues.**
 - Options that are misspelled, in upper case, or followed by a space before the `=`, such as `Reform`, `member = "..."` or
   `function = "..."`, are ignored without an error. Write `reform`, `member="..."` and `function="..."`.
