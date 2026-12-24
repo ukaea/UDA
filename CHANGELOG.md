@@ -21,6 +21,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
     there is no refusal record. With libcurl older than 7.87 (Rocky Linux 8 has 7.61) a stalled lookup of the identity
     provider ends in this way.
   - Nothing changes once a client has connected: an idle session lasts as long as before.
+- **On a TLS connection the idle limit now also applies when a client stops part of the way through a request.** Before,
+  the server could wait for the rest without a limit. Plain connections already behaved this way. The limit is still the
+  one that the client asks for (600 seconds unless it is changed).
 - **systemd no longer keeps failed connection instances.** `uda@.service` now has `CollectMode=inactive-or-failed`, so
   refused or timed-out connections do not pile up in `systemctl --failed`. The journal still records each one. It needs
   systemd 236; older versions ignore the setting with a warning. If you keep your own copy of the unit, add the line.
