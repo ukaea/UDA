@@ -1,7 +1,3 @@
-// To Do:
-//
-//    Only rank 1 arrays are handled. Higher rank causes a seg fault
-//
 //----------------------------------------------------------------------------------------------------------------------------
 // parse a standard include/header file for structure definitions.
 // alternatively, query an SQL database for the structure definition: Always up-to-date!
@@ -21,6 +17,7 @@
 //----------------------------------------------------------------------------------------------------------------------------
 #include "parseIncludeFile.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <string.h>
 #include <cstdlib>
@@ -571,31 +568,30 @@ int parseIncludeFile(USERDEFINEDTYPELIST* userdefinedtypelist, const char* heade
                                     if (!pointer[itemCount] &&
                                         ((p = strchr(item[itemCount], '[')) != nullptr)) {        // Array
                                         char* p1 = p;
+                                        // The shape is given from the last extent to the first, as elsewhere: for text the
+                                        // length of a string comes first
+                                        int extents = 1;
                                         char* p2 = nullptr;
-                                        do {
-                                            if ((p2 = strchr(item[itemCount], ']')) != nullptr) {
-                                                lstr = (int)(p2 - p) - 1;
-                                                strncpy(buffer, &p[1], lstr);
-                                                buffer[lstr] = '\0';
-                                                shape[itemCount][rnk] = 0;
+                                        for (; p != nullptr && (p2 = strchr(p, ']')) != nullptr && rnk < MAXRANK;
+                                             p = strchr(p2, '[')) {
+                                            lstr = (int)(p2 - p) - 1;
+                                            strncpy(buffer, &p[1], lstr);
+                                            buffer[lstr] = '\0';
 
-                                                if (IsNumber(buffer)) {                        // hard coded size
-                                                    shape[itemCount][rnk] = atoi(buffer);
-                                                    count[itemCount] = count[itemCount] + shape[itemCount][rnk++];
-                                                } else {
-
-                                                    for (int j = 0; j < defCount; j++) {
-                                                        if (STR_STARTSWITH(defnames[j], buffer)) {
-                                                            shape[itemCount][rnk++] = defvalues[j];             // Array Shape
-                                                            count[itemCount] = count[itemCount] +
-                                                                               defvalues[j];    // Total Count of Array elements
-                                                            break;
-                                                        }
+                                            if (IsNumber(buffer)) {                        // hard coded size
+                                                shape[itemCount][rnk++] = atoi(buffer);
+                                            } else {
+                                                for (int j = 0; j < defCount; j++) {
+                                                    if (STR_STARTSWITH(defnames[j], buffer)) {
+                                                        shape[itemCount][rnk++] = defvalues[j];             // Array Shape
+                                                        break;
                                                     }
-
                                                 }
                                             }
-                                        } while (p2 != nullptr && (p = strchr(p2, '[')) != nullptr);
+                                        }
+                                        for (int j = 0; j < rnk; j++) extents *= shape[itemCount][j];
+                                        if (rnk > 0) count[itemCount] = extents;    // Total Count of Array elements
+                                        std::reverse(shape[itemCount], shape[itemCount] + rnk);
                                         p1[0] = '\0';
                                     }
                                     rank[itemCount] = rnk;

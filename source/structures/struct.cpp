@@ -216,7 +216,7 @@ void expandImage(char* buffer, char defnames[MAXELEMENTS][MAXELEMENTNAME], int* 
         expand[len + (int)(p1 - buffer + 1)] = '\0';
         len = (int)strlen(expand);
         do {
-            if ((p2 = strchr(buffer, ']')) != nullptr) {
+            if ((p2 = strchr(p1, ']')) != nullptr) {
                 lstr = (int)(p2 - p1 - 1);
                 strncpy(work, &p1[1], lstr);
                 work[lstr] = '\0';
@@ -239,8 +239,12 @@ void expandImage(char* buffer, char defnames[MAXELEMENTS][MAXELEMENTNAME], int* 
                     }
                 }
             }
-            p3 = p2;
-        } while (p2 != nullptr && (p1 = strchr(p2, '[')) != nullptr);
+            p3 = p2 != nullptr ? p2 : p1;
+            if (p2 != nullptr && (p1 = strchr(p2, '[')) != nullptr) {
+                strcat(expand, "[");    // the next extent
+                len = (int)strlen(expand);
+            }
+        } while (p2 != nullptr && p1 != nullptr);
         strcat(expand, &p3[1]);
     } else {
         strcat(expand, buffer);

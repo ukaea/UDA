@@ -14,6 +14,7 @@
 #include <clientserver/xdrlib.h>
 #include <structures/accessors.h>
 #include <structures/genStructs.h>
+#include <structures/parseIncludeFile.h>
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
 
@@ -588,6 +589,56 @@ TEST_CASE("members of the same name are read as one of them", "[receive-checks]"
     }
     freeMallocLogList(&mallocs);
     freeUserDefinedType(&type);
+}
+
+TEST_CASE("a member array of several dimensions is read from a header file", "[receive-checks]")
+{
+    char name[] = "/tmp/uda_header_XXXXXX";
+    const int fd = mkstemp(name);
+    REQUIRE(fd >= 0);
+    close(fd);
+    FILE* file = std::fopen(name, "w");
+    REQUIRE(file != nullptr);
+    std::fputs("#define NSTR 3\n"
+               "#define LSTR 56\n"
+               "typedef struct ARRAYS {\n"
+               "    int one[5];\n"
+               "    short two[2][3];\n"
+               "    STRING text[NSTR][LSTR];\n"
+               "    double three[2][3][4];\n"
+               "    int last;\n"
+               "} ARRAYS;\n",
+               file);
+    std::fclose(file);
+    struct Arrays
+    {
+        int one[5];
+        short two[2][3];
+        char text[3][56];
+        double three[2][3][4];
+        int last;
+    };
+
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    REQUIRE(parseIncludeFile(&types, name) == 0);
+    std::remove(name);
+    REQUIRE(types.listCount == 1);
+    const USERDEFINEDTYPE& type = types.userdefinedtype[0];
+    CHECK(type.size == sizeof(Arrays));
+    REQUIRE(type.fieldcount == 5);
+    const std::vector<int> shapes[] = {{5}, {3, 2}, {56, 3}, {4, 3, 2}, {}};
+    const int counts[] = {5, 6, 168, 24, 1};
+    const size_t offsets[] = {offsetof(Arrays, one), offsetof(Arrays, two), offsetof(Arrays, text),
+                              offsetof(Arrays, three), offsetof(Arrays, last)};
+    for (int i = 0; i < type.fieldcount; ++i) {
+        const COMPOUNDFIELD& field = type.compoundfield[i];
+        CAPTURE(field.name);
+        CHECK(std::vector<int>(field.shape, field.shape + field.rank) == shapes[i]);
+        CHECK(field.count == counts[i]);
+        CHECK(field.offset == static_cast<int>(offsets[i]));
+    }
+    freeUserDefinedTypeList(&types);
 }
 
 TEST_CASE("the shape of a member array has no more elements than its count", "[receive-checks]")
