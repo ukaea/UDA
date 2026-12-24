@@ -138,9 +138,13 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
     // a signal that the metadata function below resolved has its name in the signal description
     const SIGNAL_DESC* signal_desc = plugin_interface->signal_desc;
     const char* name = signal_desc != nullptr && signal_desc->signal_name[0] != '\0' ? signal_desc->signal_name : request->signal;
+    if (strcmp(name, "STRUCTURES") == 0) {
+        return structures(plugin_interface, 3);
+    }
+    const bool model = strcmp(name, "MODEL") == 0;          // its dimension is given by a model, with arrays of its own
     const bool integer = strcmp(name, "INT") == 0;
     const bool empty = strcmp(name, "EMPTY") == 0 || strcmp(request->signal, "NONE") == 0;
-    if (!scalar && !integer && !empty && strcmp(name, "ONE") != 0) {
+    if (!scalar && !integer && !empty && !model && strcmp(name, "ONE") != 0) {
         return 999;
     }
     const int n = empty ? 0 : scalar ? 1 : 10;
@@ -165,7 +169,14 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
         initDimBlock(data_block->dims);
         data_block->dims[0].data_type = UDA_TYPE_DOUBLE;
         data_block->dims[0].dim_n = n;
-        data_block->dims[0].dim = empty ? nullptr : ramp(n);
+        data_block->dims[0].dim = empty || model ? nullptr : ramp(n);
+        if (model) {
+            data_block->dims[0].compressed = 1;
+            data_block->dims[0].method = 3;
+            data_block->dims[0].udoms = 1;
+            data_block->dims[0].offs = ramp(1);
+            data_block->dims[0].ints = ramp(1);
+        }
     }
     return 0;
 }
@@ -193,6 +204,10 @@ extern "C" UDA_PLUGIN_API int signalsMetadata(IDAM_PLUGIN_INTERFACE* plugin_inte
         {"EMPTY_BOTH", "<composite id=\"1\" data=\"EMPTY\" error=\"EMPTY\" aserror=\"EMPTY\"/>"},
         {"EMPTY_BOTH_DIM", "<composite id=\"1\" data=\"EMPTY\"><composite_dim to_dim=\"0\" error=\"EMPTY\" aserror=\"EMPTY\"/></composite>"},
         {"NO_DIM", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"1\" error=\"ONE\"/></composite>"},
+        {"NESTED", "<composite id=\"1\" data=\"BOTH\" error=\"BOTH\"/>"},
+        {"OF_STRUCTURES", "<composite id=\"1\" data=\"ONE\"/>"},
+        {"OF_MODEL", "<composite id=\"1\" data=\"ONE\"/>"},
+        {"OF_NOTHING", "<composite id=\"1\" data=\"NOSUCH\"/>"},
         {"NO_DIM_LOWER", "<composite id=\"1\" data=\"ONE\"><composite_dim to_dim=\"1\" aserror=\"ONE\"/></composite>"},
     };
 
@@ -208,7 +223,9 @@ extern "C" UDA_PLUGIN_API int signalsMetadata(IDAM_PLUGIN_INTERFACE* plugin_inte
     for (const auto& item : composites) {
         if (strcmp(request->signal, item.name) == 0) {
             signal_desc->type = 'C';
-            strcpy(signal_desc->signal_name, "ONE");        // also read for the composite signal itself
+            // also read for the composite signal itself
+            strcpy(signal_desc->signal_name, strcmp(item.name, "OF_STRUCTURES") == 0 ? "STRUCTURES"
+                                             : strcmp(item.name, "OF_MODEL") == 0    ? "MODEL" : "ONE");
             snprintf(signal_desc->xml, MAXMETA, "<?xml version=\"1.0\"?><action><signal>%s</signal></action>", item.composite);
         }
     }

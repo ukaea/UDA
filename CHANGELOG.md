@@ -196,6 +196,11 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 - The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the
   client property `get_asis`, so a long session with many of them kept growing. It now releases it.
 
+**Composite signals from a metadata plugin: memory.**
+- For each request for a composite signal that a metadata plugin defines, successful or not, the server did not release the data
+  of the signal's own first read, so a long session kept growing by the size of that data. It now releases it. The values
+  returned do not change.
+
 **Dimension calibrations.**
 - Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. No
   values change.

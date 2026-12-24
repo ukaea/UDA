@@ -1168,8 +1168,10 @@ int read_data(REQUEST_DATA* request, CLIENT_BLOCK client_block,
 
         UDA_LOG(UDA_LOG_DEBUG, "creating the plugin interface structure\n");
 
-        // Initialise the Data Block
+        // Initialise the Data Block. It is not empty if the signal of a composite was read before its component: that
+        // result is not used
 
+        freeDataBlock(data_block);
         initDataBlock(data_block);
 
         udaInitHostPluginInterface(&idam_plugin_interface);
