@@ -439,6 +439,8 @@ TEST_CASE("batch reply: a structure that is refused is a failure of its own requ
             CHECK(int_field(d.handles[i], "before") == 10 + i);
             CHECK(int_field(d.handles[i], "after") == 30 + i);
         }
+        static unsigned int position = 0;
+        setLastMallocIndexValue(&position);    // int_field() made it that of a handle, which is released here
         release(d);
 
         // A call that does not collect fails as a whole
