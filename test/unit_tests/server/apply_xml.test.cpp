@@ -139,6 +139,7 @@ TEST_CASE("a dimension calibration scales and shifts a method 4 dimension as it 
         action.actionId = 1;
         action.calibration.factor = 1.0;
         action.calibration.offset = 0.0;
+        action.calibration.invert = 0;
         snprintf(action.calibration.target, sizeof(action.calibration.target), "data");
         action.calibration.ndimensions = 1;
         action.calibration.dimensions = &dimension;
@@ -281,6 +282,7 @@ TEST_CASE("a dimension calibration is applied to a 64-bit integer model", "[appl
     action.actionId = 1;
     action.calibration.factor = 1.0;
     action.calibration.offset = 0.0;
+    action.calibration.invert = 0;
     snprintf(action.calibration.target, sizeof(action.calibration.target), "data");
     action.calibration.ndimensions = 1;
     action.calibration.dimensions = &dimension;
@@ -315,6 +317,7 @@ struct DimensionCalibration {
         action.actionId = 1;
         action.calibration.factor = 1.0;
         action.calibration.offset = 0.0;
+        action.calibration.invert = 0;
         snprintf(action.calibration.target, sizeof(action.calibration.target), "data");
         action.calibration.ndimensions = 1;
         action.calibration.dimensions = &dimension;
@@ -642,6 +645,7 @@ ACTION data_calibration(double factor, double offset, const char* target = "data
     action.actionId = 1;
     action.calibration.factor = factor;
     action.calibration.offset = offset;
+    action.calibration.invert = 0;
     snprintf(action.calibration.target, sizeof(action.calibration.target), "%s", target);
     action.calibration.ndimensions = 0;
     return action;
