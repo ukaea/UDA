@@ -14,6 +14,47 @@ Earlier releases returned these values wrongly without an error. These fixes are
 it is upgraded, except those for uncertainties, which are in the client, and those for `char` data, which are in both. See
 also "Native `long` data" under "Client users".
 
+**Calibrations and time offsets applied by the server: returned values change.**
+
+This concerns signals with a calibration or a time offset in the metadata catalogue, or in the XML of a composite signal.
+Data that the server calibrates in no way are not affected. To read a signal without its calibration, set the
+`get_uncal` property; `get_notoff` leaves out the time offset, and `get_asis` all corrections.
+- *Dimensions that a plugin supplies in a compressed form.* The factor of a calibration was applied to the spacing of
+  the coordinates but not to where they start. The coordinates are now those of the same dimension sent as an array:
+  integers exactly, floating point coordinates within rounding. For the coordinates 10, 12, 14, 16 with factor 3 and
+  offset 1, earlier releases returned 11, 17, 23, 29 (or, for a dimension of two domains, 11, 17, 15, 21); now they are
+  31, 37, 43, 49. **If the offset in a catalogue entry was chosen to make up for this fault, correct the entry when you
+  upgrade the server.** Dimensions supplied as arrays do not change, and those of one domain that start at 0 change at
+  most by rounding.
+- *`invert`.* An `invert` attribute of a dimension's calibration was ignored if the dimension came in a compressed form,
+  or if the calibration had no factor or offset. It is now applied to floating point dimensions. For integer data and
+  dimensions, whose inverse the type cannot hold, it was ignored, and **such a request now fails with an error**.
+- *Integer data and dimensions: a new error in place of wrong values.* The server dropped the fraction of the factor and
+  of the offset before it used them, so for the values 1, 2, 3, 100 a factor of 0.5 gave 0, 0, 0, 0, and a factor of 2.7
+  gave 2, 4, 6, 200. An integer type cannot hold the right values, so **such a request now fails with an error** that
+  names the factor and the offset. Read the signal with `get_uncal` and apply the calibration in the client, or have the
+  signal supplied as floating point data. Floating point data are not affected.
+- *Integer data and dimensions: whole numbers.* A calibration in whole numbers is exact, also for 64-bit values. A
+  negative offset on `UDA_TYPE_UNSIGNED_INT`, `UDA_TYPE_UNSIGNED_LONG` or `UDA_TYPE_UNSIGNED_LONG64` values, which had no
+  effect on some platforms, is applied. So is a negative factor or offset on `UDA_TYPE_CHAR` values, which could give wrong
+  values from a server on Linux arm64. A result beyond the range of the type, which used to wrap round (200 for
+  `UDA_TYPE_CHAR` as -56), is an error. The same holds for time offsets.
+- *Time offsets of integer dimensions.* The fraction of a time offset, or of the interval of a new time axis, was dropped
+  or rounded, so the coordinates were wrong. **Such a request now fails with an error**; read the signal with
+  `get_notoff`. A small offset on a dimension that a plugin supplied as a start and a spacing, with values beyond 2^53,
+  was lost, and is now applied.
+- **Known issue:** a calibration with the target `error`, `aserror` or `all` treats uncertainties as if they were values:
+  it adds the offset to them and inverts them, as in earlier releases. This includes the dimension calibrations with only
+  an `invert`, which are now applied. Read a signal with such a calibration with
+  `get_uncal` if you need its uncertainties.
+
+**Time offsets and calibrations of 64-bit integer dimensions.**
+- The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
+  `UDA_TYPE_UNSIGNED_LONG64`, without an error, unless a plugin supplied the dimension as a start and a spacing. It now
+  applies the offset. If a coordinate would leave the range of the type, the request fails with an error.
+- A dimension calibration was ignored in the same way for some of the compressed forms in which a plugin can supply a
+  dimension. It is now applied.
+
 **`SS::SUBSET` of data with two dimensions: returned values change.**
 - A selection in more than one dimension was ignored without an error, and the whole array was returned, unless each
   part was `*` or `#`. All releases from 2.6.0 to 2.10.0 are affected. For data of 4 by 3 values,
@@ -79,14 +120,6 @@ also "Native `long` data" under "Client users".
 - A name that the structure does not have is refused with an error that gives the name. With `[*]` the whole structure was
   returned. The name is case sensitive and cannot be a path to a member of a nested structure.
 - `[0]` of a single structure without dimensions returned the structure; it now returns the member.
-
-**Time offsets and calibrations of 64-bit integer dimensions.**
-- The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
-  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset. For a dimension sent as values, or in a
-  compressed form other than a start and a spacing, it does so without the fraction of the offset, as for the other
-  integer types, and the request fails with an error if a coordinate would leave the range of the type.
-- A dimension calibration was ignored in the same way if the dimension came from a plugin in a compressed form. It is now
-  applied.
 
 **Uncertainties generated by the client: returned values change.**
 - When the server sends an error model instead of error values, the client computes the uncertainties. Those of a
@@ -225,8 +258,8 @@ also "Native `long` data" under "Client users".
   returned do not change.
 
 **Dimension calibrations.**
-- Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. No
-  values change.
+- Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. The
+  values can change too: see "Calibrations and time offsets applied by the server" above.
 
 ### Client users
 
@@ -419,8 +452,6 @@ macOS any value could arrive wrong.
   limit: 600 seconds, unless the client sets another. Examples are structures nested through pointers more than about 30
   levels deep, such as a long linked list, and a dimension of string type. This is so in earlier releases too. It is fixed
   in 2.11.
-- On a Linux arm64 server, a calibration or time offset with a negative factor or offset can give wrong values for data of
-  type `char`, with no error.
 - The fat client loses about 40 kB of memory on each get, and about twice that on a get that fails, so a long session keeps
   growing. This is so in 2.10.0 too. Restart it from time to time, or read through a server.
 - The fat client does not return the metadata that the property `get_meta` asks for. On Linux, with the property set, each

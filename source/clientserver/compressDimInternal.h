@@ -6,6 +6,10 @@
 
 #include "compressDim.h"
 
+#ifdef __cplusplus
+#include <functional>
+#endif
+
 // Clients speaking protocol 11 or later reconstruct compressed dimensions with the per-element
 // fused multiply-add model (dim0 + i*diff), and understand 64-bit integer and descending dimensions.
 // Clients below protocol 11 reconstruct by cumulative addition in the native type, so the server only
@@ -69,6 +73,17 @@ LIBRARY_API int prepareDimsForClient(DATA_BLOCK* data_block);
 #endif
 
 #ifdef __cplusplus
+/*---------------------------------------------------------------
+* Server corrections (internal, C++ only): may a compressed integer dimension be corrected by changing its model? True if
+* `corrected`, a copy of `original` with other origins and steps, gives bit for bit what `correct` makes of the values
+* of `original`. Needs no memory for the dimension's values. False for method 2, which holds the values themselves,
+* and for an invalid model.
+*
+* DimCorrection corrects n values of the dimension's type in place, and returns false if it cannot.
+*--------------------------------------------------------------*/
+using DimCorrection = std::function<bool(char* values, int n)>;
+bool correctedModelIsExact(DIMS* original, DIMS* corrected, const DimCorrection& correct);
+
 /*---------------------------------------------------------------
 * Protocol layer: put the dimensions into the form the receiving protocol version must be sent, and restore them
 * afterwards, so the data block the caller holds (which may be cached, or sent to another client) is unchanged.
