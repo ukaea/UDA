@@ -43,6 +43,7 @@
 #include "protocolXML2Put.h"
 #include "udaErrors.h"
 #include "errorLog.h"
+#include "errorParams.h"
 
 static int handle_request_block(XDR* xdrs, int direction, const void* str, int protocolVersion);
 static int handle_data_block(XDR* xdrs, int direction, const void* str, int protocolVersion);
@@ -768,6 +769,7 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                 err = UDA_PROTOCOL_ERROR_61;
                 break;
             }
+            if ((err = uda::checkErrorParams(data_block)) != 0) break;
 
             // Check client/server understands new data types
             // direction == XDR_RECEIVE && protocolVersion == 3 Means Client receiving data from a
@@ -816,6 +818,7 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                     err = UDA_PROTOCOL_ERROR_63;
                     break;
                 }
+                if ((err = uda::checkDimErrorParams(data_block)) != 0) break;
 
                 if (protocolVersion < 3) {
                     for (unsigned int i = 0; i < data_block->rank; i++) {
@@ -986,9 +989,9 @@ int receiveDataBlockList(XDR* xdrs, DATA_BLOCK_LIST* blocks, int protocol_versio
         DATA_BLOCK* block = &blocks->data[i];
         initDataBlock(block);
         ++blocks->count;
-        if (handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version) != 0) {
+        if (int err = handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version)) {
             freeDataBlockList(blocks);
-            return UDA_PROTOCOL_ERROR_2;
+            return err == UDA_INVALID_ERROR_MODEL ? err : UDA_PROTOCOL_ERROR_2;
         }
     }
     return 0;
@@ -1020,7 +1023,7 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
                 DATA_BLOCK* data_block = &data_block_list->data[i];
                 err = handle_data_block(xdrs, XDR_RECEIVE, data_block, protocolVersion);
                 if (err != 0) {
-                    err = UDA_PROTOCOL_ERROR_2;
+                    err = err == UDA_INVALID_ERROR_MODEL ? err : UDA_PROTOCOL_ERROR_2;
                     break;
                 }
             }

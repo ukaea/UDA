@@ -4,7 +4,10 @@ dimension, and the client's noDimCompression property (CLIENT_BLOCK::compressDim
 With the extra argument `nulldims` it instead checks that a plugin that fails after setting the rank, with no
 dimensions allocated, gets its own error to the client and leaves the server running (single, and legacy batch).
 
-With `silentbatch` it checks that a batch whose item fails without recording an error fails, wherever the item is."""
+With `silentbatch` it checks that a batch whose item fails without recording an error fails, wherever the item is.
+
+With `errormodel` it checks that an error model with too many parameters fails its own request only, with an error that
+says so, and that one of a signal without data is sent as having none."""
 import ctypes
 import os
 from pathlib import Path
@@ -79,6 +82,72 @@ def silent_batch_client(library, port):
         assert uda.getIdamErrorCode(rc) == 9876, uda.getIdamErrorCode(rc)
         rc, handles = batch(good, good)            # the same server process is still serving this connection
         assert rc == 0 and all(uda.getIdamErrorCode(handle) == 0 for handle in handles), (rc, handles)
+
+
+class BatchError(ctypes.Structure):        # UDA_BATCH_ERROR (client/udaGetAPI.h)
+    _fields_ = [("index", ctypes.c_int), ("code", ctypes.c_int), ("message", ctypes.c_char * 1024)]
+
+
+class BatchItem(ctypes.Structure):         # UDA_BATCH_ITEM
+    _fields_ = [("handle", ctypes.c_int), ("error", BatchError)]
+
+
+def error_model_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    strings = ctypes.POINTER(ctypes.c_char_p)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIWithHost.argtypes = [strings, strings, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                                            ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIExWithHost.argtypes = [strings, strings, ctypes.c_int, ctypes.c_int, ctypes.POINTER(BatchItem),
+                                              ctypes.POINTER(BatchError), ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
+    uda.getIdamDataNum.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackRecordMsg.argtypes = [ctypes.c_int]
+    uda.getIdamServerErrorStackRecordMsg.restype = ctypes.c_char_p
+    model = [ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_float)]
+    uda.getIdamErrorModel.argtypes = model
+    uda.getIdamDimErrorModel.argtypes = model[:1] + [ctypes.c_int] + model[1:]
+    host, port = b"127.0.0.1", int(port)
+    invalid_model = 18009                  # UDA_INVALID_ERROR_MODEL (clientserver/udaErrors.h)
+    valid, signal, dimension, empty = (f"TESTPLUGIN::errormodeltest_{kind}()".encode()
+                                       for kind in ("valid", "signal", "dimension", "empty"))
+
+    def check_valid(handle):
+        assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, uda.getIdamServerErrorStackRecordMsg(0)
+        number, count, params = ctypes.c_int(), ctypes.c_int(), (ctypes.c_float * 8)()
+        uda.getIdamErrorModel(handle, number, count, params)
+        assert (count.value, list(params)) == (8, [float(i + 1) for i in range(8)])
+        uda.getIdamDimErrorModel(handle, 0, number, count, params)
+        assert (count.value, list(params)) == (8, [float(100 + i) for i in range(8)])
+
+    def check_message(message):
+        assert message is not None and b"invalid error model" in message, message
+
+    check_valid(uda.idamGetAPIWithHost(valid, b"", host, port))
+    for request in (signal, dimension):
+        handle = uda.idamGetAPIWithHost(request, b"", host, port)
+        assert handle == -invalid_model, (request, handle)
+        check_message(uda.getIdamServerErrorStackRecordMsg(0))
+        check_valid(uda.idamGetAPIWithHost(valid, b"", host, port))     # still the same server process
+
+        signals, sources = (ctypes.c_char_p * 3)(valid, request, valid), (ctypes.c_char_p * 3)(b"", b"", b"")
+        rc = uda.idamGetBatchAPIWithHost(signals, sources, 3, (ctypes.c_int * 3)(), host, port)
+        assert rc < 0, rc
+        check_message(uda.getIdamServerErrorStackRecordMsg(0))
+
+        items, failure = (BatchItem * 3)(), BatchError()
+        rc = uda.idamGetBatchAPIExWithHost(signals, sources, 3, 1, items, failure, host, port)     # UDA_BATCH_COLLECT
+        assert rc == 0, (rc, failure.message)
+        check_valid(items[0].handle)
+        check_valid(items[2].handle)
+        assert (items[1].handle, items[1].error.code) == (-1, invalid_model), items[1].error.code
+        check_message(items[1].error.message)
+
+    handle = uda.idamGetAPIWithHost(empty, b"", host, port)
+    assert handle >= 0 and uda.getIdamErrorCode(handle) == 0, uda.getIdamServerErrorStackRecordMsg(0)
+    number, count, params = ctypes.c_int(), ctypes.c_int(-1), (ctypes.c_float * 8)()
+    uda.getIdamErrorModel(handle, number, count, params)
+    assert (uda.getIdamDataNum(handle), count.value) == (0, 0)
 
 
 # What testplugin's widedimtest_* functions hold (see do_widedimtest): a dimension of the native long types, values
@@ -179,6 +248,8 @@ def client(library, port, mode):
         return wide_dims_client(library, port)
     if mode == "silentbatch":
         return silent_batch_client(library, port)
+    if mode == "errormodel":
+        return error_model_client(library, port)
     uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
     uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
@@ -262,4 +333,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"]) else ("0", "1"))
+        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"], ["errormodel"]) else ("0", "1"))

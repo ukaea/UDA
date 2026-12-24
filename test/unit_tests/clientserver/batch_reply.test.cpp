@@ -7,8 +7,10 @@
 #include <client/accAPI.h>
 #include <client/udaClient.h>
 #include <client/detail/batchReply.h>
+#include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/protocol.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
@@ -63,6 +65,7 @@ struct Item {
     int value = 0;        // the data of a successful one
     bool data_on_error = false; // malformed: a failed block that still carries data
     int present = -1;     // metadata slot: -1 follows errcode == 0; 0 or 1 forces it
+    int error_params = 0; // number of error model parameters
 };
 
 // What reportToClient writes after the server block of a successful batch reply
@@ -82,6 +85,7 @@ void encode_reply(Pipe& pipe, std::vector<Item> items, bool get_meta, int list_c
             blocks[i].data_n = 1;
             blocks[i].rank = 0;
             blocks[i].data = reinterpret_cast<char*>(&values[i]);
+            blocks[i].error_param_n = items[i].error_params;
         }
     }
     DATA_BLOCK_LIST list{};
@@ -362,4 +366,22 @@ TEST_CASE("a dimension without lower errors does not share those of the one befo
     CHECK(getIdamDimBlock(h, 0)->errlo != nullptr);
     CHECK(getIdamDimBlock(h, 1)->errlo == nullptr);
     udaFree(h);
+}
+
+TEST_CASE("batch reply: an invalid error model is refused with an error that says so", "[batch_reply][error_model]")
+{
+    Item invalid{0, 22};
+    invalid.error_params = MAXERRPARAMS + 1;
+    Pipe pipe;
+    encode_reply(pipe, {{0, 11}, invalid}, false);
+    closeUdaError();
+    auto d = decode_reply(pipe, 2, true, false);
+    UDA_ERROR_STACK errors{};
+    concatUdaError(&errors);
+    closeUdaError();
+    CHECK(d.rc == UDA_INVALID_ERROR_MODEL);
+    REQUIRE(errors.nerrors == 1);
+    CHECK(errors.idamerror[0].code == UDA_INVALID_ERROR_MODEL);
+    CHECK(std::string(errors.idamerror[0].msg).find("invalid error model") != std::string::npos);
+    for (int h : d.handles) CHECK(h == -1);
 }

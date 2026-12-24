@@ -47,6 +47,7 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   unless another model passes the client's check and gives exactly the same values.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
+- **A plugin's result with an invalid error model is refused.** See "Validation of error models" below.
 
 ### Client users
 
@@ -86,9 +87,12 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
   error now says that server version 2.10 or later is required. Such servers send it as a model that a 2.10 client
   cannot read if they were built where plain `char` is unsigned, for example on arm64 Linux.
 
-**Validation of replies.**
-- The error model in a received reply is checked, and an invalid one is refused with a protocol error. A negative number
-  of parameters still means none, and is now reported as 0.
+**Validation of error models.**
+- The error model of a result, for the data and for the dimensions, is validated. If a plugin returns one with too many
+  parameters, the server fails that request, and in a batch only that item, with an error that says so. A client that
+  receives one refuses the reply and says that the server sent an invalid error model. Both use the new error code
+  `UDA_INVALID_ERROR_MODEL` (18009). A negative number of parameters, or any number in a result without data, still
+  means none, and is now reported as 0.
 - Handling of dimensions with asymmetric errors is more robust.
 
 ### Installing, packaging and Python

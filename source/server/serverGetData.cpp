@@ -8,9 +8,11 @@
 #  define strncasecmp _strnicmp
 #endif
 
+#include <clientserver/errorParams.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/stringUtils.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/makeRequestBlock.h>
 #include <clientserver/nameValueSubstitution.h>
 #include <structures/struct.h>
@@ -122,6 +124,17 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
                        pluginlist, logmalloclist, userdefinedtypelist, auth_payload);
 
     UDA_LOG(UDA_LOG_DEBUG, "After read_data rc = %d\n", rc);
+
+    // Check the error models a plugin returned here, before anything uses or logs them, and so for every kind of request.
+    // Both checks run, also after a failure (whose own error is the one reported): they leave the block safe to log.
+    const int signal_model_err = uda::checkErrorParams(data_block);
+    const int dim_model_err = uda::checkDimErrorParams(data_block);
+    if (rc <= 0 && (signal_model_err != 0 || dim_model_err != 0)) {
+        (*depth)--;
+        UDA_THROW_ERROR(UDA_INVALID_ERROR_MODEL,
+                        "The plugin returned an invalid error model: it has too many parameters");
+    }
+
     UDA_LOG(UDA_LOG_DEBUG, "Is the Signal a Composite? %d\n", signal_desc->type == 'C');
 
     if (rc > 0) {

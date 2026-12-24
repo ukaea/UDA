@@ -163,6 +163,7 @@ static int do_asymerrtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int rank);
 static int do_widedimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind);
 static int do_baddimtest(IDAM_PLUGIN_INTERFACE* plugin_interface, int method);
 static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int rank);
+static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind);
 
 static int do_call_plugin_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_index(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -389,6 +390,11 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_nulldimstest(plugin_interface, 2);
     } else if (STR_IEQUALS(request->function, "nulldims1test")) {
         err = do_nulldimstest(plugin_interface, 1);
+    } else if (STR_IEQUALS(request->function, "errormodeltest_valid") ||
+               STR_IEQUALS(request->function, "errormodeltest_signal") ||
+               STR_IEQUALS(request->function, "errormodeltest_dimension") ||
+               STR_IEQUALS(request->function, "errormodeltest_empty")) {
+        err = do_errormodeltest(plugin_interface, request->function + strlen("errormodeltest_"));
     } else if (STR_IEQUALS(request->function, "call_plugin_test")) {
         err = do_call_plugin_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "silent_error_test")) {
@@ -4334,6 +4340,52 @@ static int do_nulldimstest(IDAM_PLUGIN_INTERFACE* plugin_interface, unsigned int
     initDataBlock(data_block);
     data_block->rank = rank;
     UDA_PLUGIN_RAISE_ERROR(plugin_interface, "simulated read failure after the rank was set");
+}
+
+// An error model for the signal and for its dimension, with the maximum number of parameters or, as `kind` says, one more
+// for the signal, for the dimension, or for a signal without data
+static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* kind)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+    data_block->error_model = ERROR_MODEL_DEFAULT;
+    data_block->error_param_n = MAXERRPARAMS;
+    if (STR_IEQUALS(kind, "empty")) {
+        data_block->error_param_n = MAXERRPARAMS + 1;
+        return 0;
+    }
+
+    constexpr int N = 3;
+    auto data = (int*)malloc(N * sizeof(int));
+    auto coordinates = (int*)malloc(N * sizeof(int));
+    for (int i = 0; i < N; ++i) {
+        data[i] = 10 * (i + 1);
+        coordinates[i] = i * i;
+    }
+    data_block->data = (char*)data;
+    data_block->data_n = N;
+    data_block->data_type = UDA_TYPE_INT;
+    data_block->rank = 1;
+    data_block->dims = (DIMS*)malloc(sizeof(DIMS));
+
+    DIMS* dim = data_block->dims;
+    initDimBlock(dim);
+    dim->dim = (char*)coordinates;
+    dim->dim_n = N;
+    dim->data_type = UDA_TYPE_INT;
+    dim->error_model = ERROR_MODEL_DEFAULT;
+    dim->error_param_n = MAXERRPARAMS;
+    for (int i = 0; i < MAXERRPARAMS; ++i) {
+        data_block->errparams[i] = (float)(i + 1);
+        dim->errparams[i] = (float)(100 + i);
+    }
+
+    if (STR_IEQUALS(kind, "signal")) {
+        data_block->error_param_n = MAXERRPARAMS + 1;
+    } else if (STR_IEQUALS(kind, "dimension")) {
+        dim->error_param_n = MAXERRPARAMS + 1;
+    }
+    return 0;
 }
 
 int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface)

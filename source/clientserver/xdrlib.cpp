@@ -710,23 +710,6 @@ bool_t xdr_serialise_object(XDR* xdrs, LOGMALLOCLIST* logmalloclist, USERDEFINED
 //-----------------------------------------------------------------------
 // Data from File Source
 
-// The number of error model parameters. A received number that the parameter array cannot hold is refused. A negative one
-// means no parameters, as it always has: a plugin may have left the field unset.
-static bool_t xdr_error_param_n(XDR* xdrs, int* count)
-{
-    if (!xdr_int(xdrs, count)) {
-        return 0;
-    }
-    if (xdrs->x_op != XDR_DECODE) {
-        return 1;
-    }
-    const bool valid = *count <= MAXERRPARAMS;
-    if (!valid || *count < 0) {
-        *count = 0;
-    }
-    return valid;
-}
-
 bool_t xdr_data_block1(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)
 {
     int rc = xdr_int(xdrs, &str->data_n);
@@ -737,7 +720,7 @@ bool_t xdr_data_block1(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)
     rc = rc && xdr_int(xdrs, &str->error_type);
     rc = rc && xdr_int(xdrs, &str->error_model);
     rc = rc && xdr_int(xdrs, &str->errasymmetry);
-    rc = rc && xdr_error_param_n(xdrs, &str->error_param_n);
+    rc = rc && xdr_int(xdrs, &str->error_param_n);
     rc = rc && xdr_int(xdrs, &str->errcode);
     rc = rc && xdr_int(xdrs, &str->source_status);
     rc = rc && xdr_int(xdrs, &str->signal_status);
@@ -954,7 +937,7 @@ bool_t xdr_data_dim1(XDR* xdrs, DATA_BLOCK* str)
     for (unsigned int i = 0; i < str->rank; i++) {
         rc = rc && xdr_int(xdrs, &str->dims[i].data_type) && xdr_int(xdrs, &str->dims[i].error_type) &&
              xdr_int(xdrs, &str->dims[i].error_model) && xdr_int(xdrs, &str->dims[i].errasymmetry) &&
-             xdr_error_param_n(xdrs, &str->dims[i].error_param_n) && xdr_int(xdrs, &str->dims[i].dim_n) &&
+             xdr_int(xdrs, &str->dims[i].error_param_n) && xdr_int(xdrs, &str->dims[i].dim_n) &&
              xdr_int(xdrs, &str->dims[i].compressed) && xdr_double(xdrs, &str->dims[i].dim0) &&
              xdr_double(xdrs, &str->dims[i].diff) && xdr_int(xdrs, &str->dims[i].method) &&
              xdr_u_int(xdrs, &str->dims[i].udoms) &&

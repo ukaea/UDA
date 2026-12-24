@@ -30,6 +30,7 @@ set( SRC_FILES
   compressDim.cpp
   copyStructs.cpp
   errorLog.cpp
+  errorParams.cpp
   expand_path.cpp
   initStructs.cpp
   makeRequestBlock.cpp
@@ -165,7 +166,8 @@ if( NOT CLIENT_ONLY )
 endif()
 
 # The installed (public) headers, listed explicitly so that an internal header is never
-# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h.
+# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h,
+# errorParams.h.
 set( INSTALL_HEADER_FILES
   allocData.h
   allocXMLData.h
