@@ -99,11 +99,12 @@ not use `/` or any directory containing those. List only data directories. On Li
 [Landlock policy]({{ '/server_sandboxing' | relative_url }}) separately limits what the server process can open; it does not
 replace this list.
 
-### Finding clients that use a deprecated protocol
-Support for clients that use protocol version 6 or older (built from sources older than UDA 0.2.0, 2017, such as IDAM) is
-deprecated and will be removed in UDA 3.0. The server logs one warning, containing `DEPRECATED CLIENT PROTOCOL`, for each
-session it opens for such a client, with the client's address and the user name it sent. The shipped `UDA_LOG_LEVEL=ERROR`
-hides warnings: set it to `WARN` while you look for them. A server that requires bearer tokens refuses these clients
+### Finding clients that use an unsupported protocol
+Support for clients that use protocol version 6 or older (built from sources older than UDA 0.2.0, 2017, such as IDAM) has
+not worked since UDA 2.5.0, and its remaining code will be removed in UDA 3.0. Rebuild such a client with a current UDA
+release. The server logs one warning, containing `UNSUPPORTED CLIENT PROTOCOL`, for each session it opens for such a
+client, with the client's address and the user name it sent. The shipped `UDA_LOG_LEVEL=ERROR` hides warnings: set it to
+`WARN` while you look for clients that still try to connect. A server that requires bearer tokens refuses these clients
 instead, and records them as `CLIENT_PROTOCOL_TOO_OLD` in
 [`refused_requests.log`]({{ '/authentication-logs' | relative_url }}).
 

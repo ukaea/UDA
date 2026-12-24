@@ -6,11 +6,12 @@ This file lists what to check when upgrading. The client API and ABI changes are
 <!-- set version/date at tag -->
 ## 2.10.1 (unreleased)
 
-- **Deprecated: clients that use protocol version 6 or older.** They still work, and support will be removed in UDA 3.0.
+- **Clients that use protocol version 6 or older do not work.** Their requests have failed since UDA 2.5.0 (2021), and
+  the server process for the connection crashed. It now refuses the request and ends normally; the client reports a
+  general protocol error. The remaining code for them will be removed in UDA 3.0.
   Every client since UDA 0.2.0 (2017) uses version 7 or later, so only programs built from older sources, such as IDAM,
-  are affected: rebuild them with a current UDA release. The server logs a warning containing `DEPRECATED CLIENT PROTOCOL`
-  for each such connection, with the client's address and user name. The packaged `UDA_LOG_LEVEL=ERROR` hides warnings:
-  set it to `WARN` to look for these clients.
+  are affected: rebuild them with a current UDA release. At log level `WARN` the server logs a warning containing
+  `UNSUPPORTED CLIENT PROTOCOL` for each such connection, with the client's address and user name.
 
 ## 2.10.0 (2026-12-23)
 
