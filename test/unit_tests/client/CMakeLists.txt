@@ -37,3 +37,11 @@ if( NOT WIN32 AND TARGET fatclient-shared AND TARGET testplugin_plugin )
   set_tests_properties( TestFatBatch PROPERTIES ENVIRONMENT
     "UDA_PLUGIN_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/fat_batch_plugins.conf;UDA_PLUGIN_DIR=$<TARGET_FILE_DIR:testplugin_plugin>;UDA_LOG=${CMAKE_CURRENT_BINARY_DIR}/;UDA_LOG_LEVEL=DEBUG" )
 endif()
+
+if( NOT WIN32 AND TARGET client-static )
+  # The client against replies written as an older server writes them (the test plays the server)
+  add_executable( test_old_server old_server.test.cpp )
+  target_include_directories( test_old_server PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_old_server PRIVATE client-static Catch2::Catch2WithMain )
+  add_test( NAME TestOldServer COMMAND test_old_server )
+endif()

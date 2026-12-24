@@ -53,8 +53,10 @@ values that need more than 32 bits were cut without an error, and on macOS any v
   `UDA_TYPE_LONG` from such a server. **A negative coordinate, which used to arrive right, is refused too,** because it
   cannot be told from one of 2147483648 or above, which arrived negative. To read such data, upgrade the server.
   Regularly spaced dimensions that the server sends compressed are not affected, nor are servers from 2.10.0 on.
-- A value of more than 32 bits that an older release has already cut cannot always be recognised. Upgrade both sides if
-  such values are possible.
+- *What the client cannot detect.* A value of more than 32 bits that an older release has already cut cannot always be
+  recognised. Nor can an uncertain dimension that a 2.10.0 server received from an older server and passed on, because
+  the client sees only the version of the server it is connected to. Upgrade both sides, and every server in the chain,
+  if such values are possible.
 
 **Time offsets and calibrations of 64-bit integer dimensions.**
 - The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
