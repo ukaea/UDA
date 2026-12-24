@@ -735,7 +735,7 @@ static long long received_string_extent(const USERDEFINEDTYPE& type, const COMPO
     if (field.shape == nullptr) return 0;
     long long extent = 1;
     for (int i = 0; i < field.rank; i++) {
-        extent *= field.shape[i];
+        extent *= std::max(field.shape[i], 1);    // the codec multiplies the others, also when there are no strings
         if (extent > static_cast<long long>(type.size)) break;    // it does not fit
     }
     return extent;
@@ -763,6 +763,8 @@ static bool received_layout_valid(USERDEFINEDTYPELIST* types, const USERDEFINEDT
     for (int i = 0; i < type.fieldcount; i++) {
         const COMPOUNDFIELD& field = type.compoundfield[i];
         if (field.offset < 0 || field.size < 0 || field.count < 0) return false;
+        // The shape of what a pointer leads to is received with the data: the one given here is not used
+        if (!field.pointer && field.rank > 1 && !received_shape_fits(field.rank, field.shape, field.count)) return false;
         const long long extent = received_field_extent(types, type, field);
         if (extent > static_cast<long long>(type.size) - field.offset) return false;
         if (extent > 0) places.emplace_back(field.offset, field.offset + extent);

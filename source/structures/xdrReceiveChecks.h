@@ -39,9 +39,24 @@ static inline char* received_alloc(long long count, size_t elem, size_t extra, b
     return static_cast<char*>(zeroed ? calloc(bytes ? bytes : 1, 1) : malloc(bytes ? bytes : 1));
 }
 
+// Whether an array of this shape has no more elements than its count says, which is what is received and what those who
+// read it by its shape may use. Fewer are allowed
+static inline bool received_shape_fits(int rank, const int* shape, long long count)
+{
+    long long elements = 1;
+    bool empty = false;
+    for (int i = 0; i < rank; i++) {
+        if (shape[i] < 0) return false;
+        if (shape[i] == 0) empty = true;
+        if (elements <= count) elements *= shape[i];    // both are at most INT_MAX
+    }
+    return empty || elements <= count;
+}
+
 // The rest of the header of a pointer array whose count has been read: the rank, the shape when the rank is above one,
 // then storage for the data, which is entered in the malloc log with its shape. Returns the data, or nullptr with
-// nothing allocated when the rank is too large, the stream ends, or an allocation fails.
+// nothing allocated when the rank is too large, the shape has more elements than the count, the stream ends, or an
+// allocation fails.
 static inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmalloclist, int count, size_t elem, size_t extra,
                                     const char* type, int* rank, int** shape, bool zeroed = false)
 {
@@ -51,7 +66,8 @@ static inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmallocli
         if (*rank > RECEIVED_RANK_MAX) return nullptr;
         auto s = static_cast<int*>(malloc(*rank * sizeof(int)));    // freed via the malloc log registration
         if (s == nullptr) return nullptr;
-        if (!xdr_vector(xdrs, reinterpret_cast<char*>(s), *rank, sizeof(int), (xdrproc_t)xdr_int)) {
+        if (!xdr_vector(xdrs, reinterpret_cast<char*>(s), *rank, sizeof(int), (xdrproc_t)xdr_int) ||
+            !received_shape_fits(*rank, s, count)) {
             free(s);
             return nullptr;
         }

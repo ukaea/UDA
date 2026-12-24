@@ -17,6 +17,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -403,6 +404,121 @@ TEST_CASE("a structure is received within another only when it was defined first
     freeMallocLogList(&mallocs);
     freeUserDefinedTypeList(&sent);
     freeUserDefinedTypeList(&types);
+}
+
+namespace {
+
+// Shapes of an array with a count of 6, and whether they are received
+struct Shape
+{
+    std::vector<int> extents;
+    bool received;
+};
+
+const std::vector<Shape>& shapes_of_six()
+{
+    static const std::vector<Shape> shapes = {
+        {{2, 3}, true},         {{2, 2}, true},          {{1, 1, 6}, true},
+        {{100, 0}, true},       {{0, 100, 100}, true},   {{2, 4}, false},
+        {{100, 100}, false},    {{-1, -6}, false},       {{-2, 3}, false},
+        {{0, -1}, false},       {{100, -1}, false},      {{100, 100, -1}, false},
+        {{65536, 65536}, false}, {{INT_MAX, INT_MAX, INT_MAX, 4}, false}};
+    return shapes;
+}
+
+} // namespace
+
+TEST_CASE("the shape of a member array has no more elements than its count", "[receive-checks]")
+{
+    // Numbers, and strings of a fixed length, whose count includes the terminators
+    const bool text = GENERATE(false, true);
+    for (const auto& shape : shapes_of_six()) {
+        CAPTURE(text, shape.extents);
+        COMPOUNDFIELD field = text ? place_field("a", "STRING", UDA_TYPE_STRING, 0, 1, 0)
+                                   : place_field("a", "double", UDA_TYPE_DOUBLE, 0, 8, 0);
+        field.count = 6;
+        field.rank = static_cast<int>(shape.extents.size());
+        field.shape = static_cast<int*>(malloc(field.rank * sizeof(int)));
+        std::memcpy(field.shape, shape.extents.data(), field.rank * sizeof(int));
+        // No strings, or strings of no length, are refused when the other extents are more than the structure holds
+        const bool empty = std::count(shape.extents.begin(), shape.extents.end(), 0) > 0;
+        CHECK(definitions_received({make_type("SHAPED", 6 * (text ? 1 : 8), {field})}) == (shape.received && !(text && empty)));
+    }
+    // A member that is a pointer has a count of one, whatever it leads to
+    COMPOUNDFIELD pointer = place_field("a", "double *", UDA_TYPE_DOUBLE, 1, sizeof(double*), 0);
+    pointer.rank = 2;
+    pointer.shape = static_cast<int*>(calloc(2, sizeof(int)));
+    pointer.shape[0] = pointer.shape[1] = 3;
+    CHECK(definitions_received({make_type("POINTER", sizeof(double*), {pointer})}));
+}
+
+TEST_CASE("the shape of an array that a member points to has no more elements than its count", "[receive-checks]")
+{
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    enum Kind { NUMBERS, STRINGS, STRUCTURES };
+    const Kind kind = GENERATE(NUMBERS, STRINGS, STRUCTURES);
+    for (const auto& shape : shapes_of_six()) {
+        CAPTURE(kind, shape.extents);
+        USERDEFINEDTYPELIST types;
+        initUserDefinedTypeList(&types);
+        addUserDefinedType(&types,
+                           make_type("VALUE", sizeof(int), {place_field("x", "int", UDA_TYPE_INT, 0, sizeof(int), 0)}));
+        const char* names[] = {"int", "STRING", "VALUE"};
+        const int atomic[] = {UDA_TYPE_INT, UDA_TYPE_STRING, UDA_TYPE_UNKNOWN};
+        USERDEFINEDTYPE type =
+            make_type("HOLDER", sizeof(void*), {make_field("a", names[kind], atomic[kind], 1, sizeof(void*), 0)});
+
+        std::vector<char> buffer(4096);
+        XDR wire;
+        xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+        const auto put = [&wire](int value) { REQUIRE(xdr_int(&wire, &value)); };
+        put(1);    // the holder has data
+        put(6);
+        if (kind == STRUCTURES) {
+            put(sizeof(int));
+            char name[] = "VALUE";
+            char* text = name;
+            REQUIRE(xdr_string(&wire, &text, 100));
+        }
+        put(static_cast<int>(shape.extents.size()));
+        for (const int extent : shape.extents) put(extent);
+        for (int i = 0; i < 6; ++i) {
+            if (kind == STRUCTURES) put(1);    // it has data
+            if (kind == STRINGS) {
+                char letters[] = "abc";
+                char* text = letters;
+                put(sizeof(letters));    // with the terminator
+                REQUIRE(xdr_string(&wire, &text, 100));
+            } else {
+                put(i);
+            }
+        }
+        xdr_setpos(&wire, 0);
+        wire.x_op = XDR_DECODE;
+
+        LOGMALLOCLIST mallocs;
+        initLogMallocList(&mallocs);
+        LOGSTRUCTLIST structs;
+        initLogStructList(&structs);
+        void* member = nullptr;
+        void* data = &member;
+        NTREE* tree = nullptr;
+        const int rc = codec(&wire, &mallocs, &structs, &types, &type, &data, 0, 0, nullptr, 0, &tree, 7,
+                             UDA_MALLOC_SOURCE_NONE);
+        CHECK((rc != 0) == shape.received);
+        if (rc != 0) {
+            REQUIRE(member != nullptr);
+            if (kind == STRINGS) {
+                CHECK(std::strcmp(static_cast<char**>(member)[5], "abc") == 0);
+            } else {
+                CHECK(static_cast<int*>(member)[5] == 5);
+            }
+        }
+        xdr_destroy(&wire);
+        freeMallocLogList(&mallocs);
+        freeUserDefinedType(&type);
+        freeUserDefinedTypeList(&types);
+    }
 }
 
 TEST_CASE("each element of a received array of structures has storage, or is refused", "[receive-checks]")

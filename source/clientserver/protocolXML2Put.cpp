@@ -1287,7 +1287,8 @@ int xdrUserDefinedDataPut(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST
                             }
                             rc = rc &&
                                  xdr_vector(xdrs, (char*)structShape, structRank, sizeof(int), (xdrproc_t)xdr_int);
-                            if (!rc && xdrs->x_op == XDR_DECODE) {
+                            if (xdrs->x_op == XDR_DECODE && !(rc && received_shape_fits(structRank, structShape, count))) {
+                                rc = 0;
                                 free(structShape);
                                 structShape = nullptr;
                                 break;
