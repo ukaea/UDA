@@ -1659,7 +1659,7 @@ void getIdamDoubleData(int handle, double* fp)
                 break;
             }
             case UDA_TYPE_CHAR: {
-                auto cp = (char*)array;
+                auto cp = (signed char*)array;
                 for (int i = 0; i < ndata; i++) fp[i] = (double)cp[i];
                 break;
             }
@@ -1799,7 +1799,7 @@ void getIdamFloatData(int handle, float* fp)
                 break;
             }
             case UDA_TYPE_CHAR: {
-                auto cp = (char*)array;
+                auto cp = (signed char*)array;
                 for (int i = 0; i < ndata; i++) fp[i] = (float)cp[i];
                 break;
             }
@@ -2033,13 +2033,13 @@ void getIdamFloatAsymmetricError(int handle, int above, float* fp)
             break;
         }
         case UDA_TYPE_CHAR: {
-            char* cp;
+            signed char* cp;
             if (above) {
-                cp = data_blocks[handle].errhi;
+                cp = (signed char*)data_blocks[handle].errhi;
             } else if (!data_blocks[handle].errasymmetry) {
-                cp = data_blocks[handle].errhi;
+                cp = (signed char*)data_blocks[handle].errhi;
             } else {
-                cp = data_blocks[handle].errlo;
+                cp = (signed char*)data_blocks[handle].errlo;
             }
             for (int i = 0; i < ndata; i++) fp[i] = (float)cp[i];
             break;
@@ -2481,7 +2481,7 @@ void getIdamDoubleDimData(int handle, int ndim, double* fp)
                 break;
             }
             case UDA_TYPE_CHAR: {
-                auto cp = (char*)array;
+                auto cp = (signed char*)array;
                 for (int i = 0; i < ndata; i++) fp[i] = (double)cp[i];
                 break;
             }
@@ -2612,7 +2612,7 @@ void getIdamFloatDimData(int handle, int ndim, float* fp)
                 break;
             }
             case UDA_TYPE_CHAR: {
-                auto cp = (char*)array;
+                auto cp = (signed char*)array;
                 for (int i = 0; i < ndata; i++) fp[i] = (float)cp[i];
                 break;
             }
@@ -3066,11 +3066,11 @@ void getIdamFloatDimAsymmetricError(int handle, int ndim, int above, float* fp)
             break;
         }
         case UDA_TYPE_CHAR: {
-            char* cp;
+            signed char* cp;
             if (above || !data_blocks[handle].dims[ndim].errasymmetry) {
-                cp = data_blocks[handle].dims[ndim].errhi;
+                cp = (signed char*)data_blocks[handle].dims[ndim].errhi;
             } else {
-                cp = data_blocks[handle].dims[ndim].errlo;
+                cp = (signed char*)data_blocks[handle].dims[ndim].errlo;
             }
             for (int i = 0; i < ndata; i++) fp[i] = (float)cp[i];
             break;
