@@ -294,7 +294,8 @@ template <typename T>
 static uda::Vector getVector(LOGMALLOCLIST* logmalloclist, NTREE* node, const std::string& target, int count)
 {
     if (count <= 0) {
-        return uda::Vector(static_cast<T*>(nullptr), 0);
+        T none{};    // Vector copies from the address it is given, which must not be null even for no elements
+        return uda::Vector(&none, 0);
     }
     const void* data = getNodeStructureComponentData(logmalloclist, node, (char*)target.c_str());
     if (data == nullptr) {
