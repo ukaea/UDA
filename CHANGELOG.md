@@ -8,6 +8,7 @@ This file lists what to check when upgrading. The client API and ABI changes are
 
 - The client and server check the counts, sizes and structure layout in what they receive before using them. A message
   that is not consistent is refused with an error, and so is a reply with fewer data blocks than requests.
+  This includes a structure definition whose fields overlap, and an array whose shape has more elements than its count.
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.
