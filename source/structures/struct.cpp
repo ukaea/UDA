@@ -39,9 +39,12 @@
 
 #include "struct.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdlib>
 #include <stddef.h>
+#include <utility>
+#include <vector>
 
 #ifdef __GNUC__
 
@@ -688,15 +691,13 @@ void getInitialUserDefinedTypeList(USERDEFINEDTYPELIST** anew)
 }
 
 
-// The numeric data of a field is received by its atomic type, whatever the name of the type says (and so whatever size
-// the receiver derived from the name). What is written has to lie within the structure as the receiver lays it out
-static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+// The bytes that receiving the numeric data of a field writes where the field lies: these are received by the atomic type,
+// whatever the name of the type says (and so whatever size the receiver derived from the name)
+static long long received_atomic_extent(const COMPOUNDFIELD& field)
 {
+    if (field.pointer) return 0;
     // A non-pointer field of type void is received as a pointer, whatever its atomic type says (a sender has no such field)
-    if (!field.pointer && strcmp(field.type, "void") == 0 &&
-        static_cast<long long>(sizeof(void*)) > static_cast<long long>(type.size) - field.offset) {
-        return false;
-    }
+    const long long pointer = strcmp(field.type, "void") == 0 ? static_cast<long long>(sizeof(void*)) : 0;
     switch (field.atomictype) {
         case UDA_TYPE_CHAR:
         case UDA_TYPE_UNSIGNED_CHAR:
@@ -710,40 +711,67 @@ static bool atomic_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& f
         case UDA_TYPE_DOUBLE:
             break;
         default:
-            return true;
+            return pointer;
     }
-    if (field.pointer) return true;
     const long long elements = field.rank == 0 ? 1 : field.count;
-    const long long extent = elements * static_cast<long long>(getSizeOf(static_cast<UDA_TYPE>(field.atomictype)));
-    return extent <= static_cast<long long>(type.size) - field.offset;
+    return std::max(pointer, elements * static_cast<long long>(getSizeOf(static_cast<UDA_TYPE>(field.atomictype))));
 }
 
 // Strings held within a structure (not by a pointer) are received where the field lies, as many bytes as the codec
 // writes for the field's type and rank: one row after the other for a rank of 2 or more (whatever the count says), the
-// count for one string, a pointer for each of the count of an array of strings. They have to lie within the structure as
-// the receiver lays it out
-static bool string_data_fits(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+// count for one string, a pointer for each of the count of an array of strings
+static long long received_string_extent(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
 {
     if (field.pointer || (field.atomictype != UDA_TYPE_STRING && field.atomictype != UDA_TYPE_STRING2) || field.rank < 0) {
-        return true;
+        return 0;
     }
-    long long extent = 0;
     if (field.atomictype == UDA_TYPE_STRING2) {
-        if (field.rank != 1) return true;
-        extent = field.count;
-    } else if (field.rank == 0) {
-        extent = sizeof(char*);
-    } else if (field.rank == 1) {
-        extent = strcmp(field.type, "STRING *") == 0 ? static_cast<long long>(field.count) * sizeof(char*) : field.count;
-    } else {
-        if (field.shape == nullptr) return true;
-        extent = 1;
-        for (int i = 0; i < field.rank; i++) {
-            extent *= field.shape[i];
-            if (extent > static_cast<long long>(type.size)) return false;
-        }
+        return field.rank == 1 ? field.count : 0;
     }
-    return extent <= static_cast<long long>(type.size) - field.offset;
+    if (field.rank == 0) return sizeof(char*);
+    if (field.rank == 1) {
+        return strcmp(field.type, "STRING *") == 0 ? static_cast<long long>(field.count) * sizeof(char*) : field.count;
+    }
+    if (field.shape == nullptr) return 0;
+    long long extent = 1;
+    for (int i = 0; i < field.rank; i++) {
+        extent *= field.shape[i];
+        if (extent > static_cast<long long>(type.size)) break;    // it does not fit
+    }
+    return extent;
+}
+
+// The bytes that a received field takes in its structure
+static long long received_field_extent(USERDEFINEDTYPELIST* types, const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    if (field.pointer) return sizeof(void*);
+    long long size = field.size;
+    if (field.atomictype == UDA_TYPE_UNKNOWN && types != nullptr) {
+        // A structure held within this one is received with the size of its own definition, which comes before this one
+        const USERDEFINEDTYPE* held = findUserDefinedType(types, field.type, 0);
+        if (held != nullptr) size = std::max(size, static_cast<long long>(held->size));
+    }
+    return std::max({size * field.count, received_atomic_extent(field), received_string_extent(type, field)});
+}
+
+// The data of a received structure is laid out by its definition: every field has to lie within the structure, and none
+// may share its place with another. Senders lay the fields out one after the other, with or without padding between them
+static bool received_layout_valid(USERDEFINEDTYPELIST* types, const USERDEFINEDTYPE& type)
+{
+    std::vector<std::pair<long long, long long>> places;    // where each field begins and ends
+    places.reserve(type.fieldcount);
+    for (int i = 0; i < type.fieldcount; i++) {
+        const COMPOUNDFIELD& field = type.compoundfield[i];
+        if (field.offset < 0 || field.size < 0 || field.count < 0) return false;
+        const long long extent = received_field_extent(types, type, field);
+        if (extent > static_cast<long long>(type.size) - field.offset) return false;
+        if (extent > 0) places.emplace_back(field.offset, field.offset + extent);
+    }
+    std::sort(places.begin(), places.end());
+    for (size_t i = 1; i < places.size(); i++) {
+        if (places[i].first < places[i - 1].second) return false;
+    }
+    return true;
 }
 
 /** Print an error message.
@@ -1116,20 +1144,9 @@ bool_t xdr_userdefinedtype(XDR* xdrs, USERDEFINEDTYPELIST* userdefinedtypelist, 
         printUserDefinedType(*str);
     }
 
-    // The data of a received structure is laid out by its definition: every field has to lie within the structure
-    if (xdrs->x_op == XDR_DECODE && rc) {
-        for (int i = 0; i < str->fieldcount; i++) {
-            const COMPOUNDFIELD& field = str->compoundfield[i];
-            const long long extent =
-                    field.pointer ? static_cast<long long>(sizeof(void*)) : static_cast<long long>(field.size) * field.count;
-            if (field.offset < 0 || field.size < 0 || field.count < 0 ||
-                extent > static_cast<long long>(str->size) - field.offset || !string_data_fits(*str, field) ||
-                !atomic_data_fits(*str, field)) {
-                addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999,
-                             "Received structured data is not valid!");
-                return 0;
-            }
-        }
+    if (xdrs->x_op == XDR_DECODE && rc && !received_layout_valid(userdefinedtypelist, *str)) {
+        addIdamError(UDA_CODE_ERROR_TYPE, "xdr_userdefinedtype", 999, "Received structured data is not valid!");
+        return 0;
     }
 
     return rc;

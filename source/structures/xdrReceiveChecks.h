@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 
 #include <clientserver/xdrlib.h>
 #include <structures/struct.h>
@@ -64,6 +65,15 @@ static inline char* received_pointer_array(XDR* xdrs, LOGMALLOCLIST* logmallocli
     }
     addMalloc2(logmalloclist, static_cast<void*>(d), count, static_cast<int>(elem), type, *rank, *shape);
     return d;
+}
+
+// Whether the definition of a structure held within another was known when its holder was received, so that the layout of
+// the holder was checked with it. A list gives the definition of what is held before that of its holder
+static inline bool received_before_holder(const USERDEFINEDTYPELIST& types, const USERDEFINEDTYPE* held, const USERDEFINEDTYPE* holder)
+{
+    const std::less<const USERDEFINEDTYPE*> before;
+    const bool in_list = !before(holder, types.userdefinedtype) && before(holder, types.userdefinedtype + types.listCount);
+    return !in_list || before(held, holder);
 }
 
 // Structured data arrives in an SARRAY, whose members the receiver reads directly. Returns why the structure received is

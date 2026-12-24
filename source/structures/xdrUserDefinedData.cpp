@@ -1403,8 +1403,9 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                     // A structure held within this one lies within it, whatever size it was given while the list was received
                     if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
-                        static_cast<long long>(loopcount) * utype->size >
-                                static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset) {
+                        (!received_before_holder(*userdefinedtypelist, utype, userdefinedtype) ||
+                         static_cast<long long>(loopcount) * utype->size >
+                                 static_cast<long long>(userdefinedtype->size) - userdefinedtype->compoundfield[j].offset)) {
                         addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", 999, "Received structured data is not valid!");
                         rc = 0;
                         break;

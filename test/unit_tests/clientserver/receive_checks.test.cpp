@@ -258,6 +258,153 @@ USERDEFINEDTYPE point_type()
 
 } // namespace
 
+namespace {
+
+// A field laid out as the receiver expects, so that it keeps the offset it was sent with
+COMPOUNDFIELD place_field(const char* name, const char* type, int atomictype, int pointer, size_t size, size_t offset)
+{
+    COMPOUNDFIELD field = make_field(name, type, atomictype, pointer, size, offset);
+    field.alignment = getalignmentof(type);
+    return field;
+}
+
+// Whether a list of these definitions, sent as part of a file or a record, is received
+bool definitions_received(const std::vector<USERDEFINEDTYPE>& definitions)
+{
+    USERDEFINEDTYPELIST sent, received;
+    initUserDefinedTypeList(&sent);
+    initUserDefinedTypeList(&received);
+    for (const auto& definition : definitions) addUserDefinedType(&sent, definition);
+    std::vector<char> buffer(256 * 1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    REQUIRE(xdr_userdefinedtypelist(&wire, &sent, true));
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+    const bool rc = xdr_userdefinedtypelist(&wire, &received, true) != 0;
+    if (rc) {
+        REQUIRE(received.listCount == sent.listCount);
+        for (int i = 0; i < sent.listCount; ++i) {
+            for (int j = 0; j < sent.userdefinedtype[i].fieldcount; ++j) {
+                CHECK(received.userdefinedtype[i].compoundfield[j].offset ==
+                      sent.userdefinedtype[i].compoundfield[j].offset);
+            }
+        }
+    }
+    xdr_destroy(&wire);
+    freeUserDefinedTypeList(&sent);
+    freeUserDefinedTypeList(&received);
+    return rc;
+}
+
+} // namespace
+
+TEST_CASE("a definition whose fields each have their own place is received", "[receive-checks]")
+{
+    const auto int_at = [](const char* name, size_t offset) {
+        return place_field(name, "int", UDA_TYPE_INT, 0, sizeof(int), offset);
+    };
+    COMPOUNDFIELD array = int_at("array", 0);
+    array.rank = 1;
+    array.count = 3;
+    array.shape = static_cast<int*>(calloc(1, sizeof(int)));
+    array.shape[0] = 3;
+    COMPOUNDFIELD none = place_field("none", "char", UDA_TYPE_CHAR, 0, 1, 4);
+    none.count = 0;
+    none.rank = 1;
+    COMPOUNDFIELD unset;
+    initCompoundField(&unset);
+    unset.alignment = getalignmentof(unset.type);
+
+    CHECK(definitions_received({make_type("NEXT", 8, {int_at("a", 0), int_at("b", 4)})}));
+    CHECK(definitions_received({make_type("ANY_ORDER", 12, {int_at("a", 8), int_at("b", 0), int_at("c", 4)})}));
+    CHECK(definitions_received({make_type("UNPADDED", 9, {place_field("a", "char", UDA_TYPE_CHAR, 0, 1, 0),
+                                                          place_field("b", "double", UDA_TYPE_DOUBLE, 0, 8, 1)})}));
+    CHECK(definitions_received({make_type("ARRAY", 16, {array, int_at("b", 12)})}));
+    CHECK(definitions_received({make_type("EMPTY_FIELDS", 8, {int_at("a", 0), none, unset, int_at("b", 4)})}));
+    CHECK(definitions_received({make_type("HELD", 8, {int_at("a", 0), int_at("b", 4)}),
+                                make_type("HOLDS", 12, {place_field("held", "HELD", UDA_TYPE_UNKNOWN, 0, 8, 0),
+                                                        int_at("after", 8)})}));
+
+    // Those that every peer has
+    USERDEFINEDTYPELIST* initial = nullptr;
+    getInitialUserDefinedTypeList(&initial);
+    std::vector<USERDEFINEDTYPE> copies;
+    for (int i = 0; i < initial->listCount; ++i) {
+        copies.emplace_back();
+        copyUserDefinedType(&initial->userdefinedtype[i], &copies.back());
+    }
+    CHECK(definitions_received(copies));
+    freeUserDefinedTypeList(initial);
+    free(initial);
+}
+
+TEST_CASE("a definition whose fields share a place is refused", "[receive-checks]")
+{
+    const auto int_at = [](const char* name, size_t offset) {
+        return place_field(name, "int", UDA_TYPE_INT, 0, sizeof(int), offset);
+    };
+    CHECK_FALSE(definitions_received({make_type("SAME", 8, {int_at("a", 0), int_at("b", 0)})}));
+    CHECK_FALSE(definitions_received({make_type("PART", 8, {int_at("a", 2), int_at("b", 0)})}));
+    CHECK_FALSE(definitions_received({make_type(
+        "POINTERS", sizeof(char*), {place_field("a", "STRING *", UDA_TYPE_STRING, 1, sizeof(char*), 0),
+                                    place_field("b", "char *", UDA_TYPE_CHAR, 1, sizeof(char*), 0)})}));
+    CHECK_FALSE(definitions_received({make_type("BY_ATOMIC_TYPE", 16, {place_field("a", "int", UDA_TYPE_DOUBLE, 0, 4, 0),
+                                                                       int_at("b", 4)})}));
+    CHECK_FALSE(definitions_received({make_type("HELD", 8, {int_at("a", 0), int_at("b", 4)}),
+                                      make_type("HOLDS", 12, {place_field("held", "HELD", UDA_TYPE_UNKNOWN, 0, 8, 0),
+                                                              int_at("after", 4)})}));
+}
+
+TEST_CASE("a structure is received within another only when it was defined first", "[receive-checks]")
+{
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    const bool held_first = GENERATE(true, false);
+    const auto int_at = [](const char* name, size_t offset) {
+        return place_field(name, "int", UDA_TYPE_INT, 0, sizeof(int), offset);
+    };
+    const auto held = make_type("HELD", 8, {int_at("a", 0), int_at("b", 4)});
+    COMPOUNDFIELD after = int_at("after", 8);
+    after.rank = 1;
+    after.count = 3;
+    after.shape = static_cast<int*>(calloc(1, sizeof(int)));
+    // Defined first, the size of the structure held is not known, and so the member after it is given the same place
+    const auto holds = make_type("HOLDS", 20, {place_field("held", "HELD", UDA_TYPE_UNKNOWN, 0, 8, 0), after});
+    USERDEFINEDTYPELIST sent, types;
+    initUserDefinedTypeList(&sent);
+    initUserDefinedTypeList(&types);
+    addUserDefinedType(&sent, held_first ? held : holds);
+    addUserDefinedType(&sent, held_first ? holds : held);
+    std::vector<char> buffer(64 * 1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    REQUIRE(xdr_userdefinedtypelist(&wire, &sent, true));
+    for (int value : {1, 1, 11, 22, 33, 44, 55}) REQUIRE(xdr_int(&wire, &value));    // both have data, then the members
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+    REQUIRE(xdr_userdefinedtypelist(&wire, &types, true));
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    int members[16] = {};    // larger than the structure
+    void* data = members;
+    NTREE* tree = nullptr;
+    const int rc = codec(&wire, &mallocs, &structs, &types, findUserDefinedType(&types, "HOLDS", 0), &data, 0, 0, nullptr,
+                         0, &tree, 7, UDA_MALLOC_SOURCE_NONE);
+    CHECK((rc != 0) == held_first);
+    if (held_first) {
+        CHECK(members[0] == 11);
+        CHECK(members[1] == 22);
+        CHECK(members[4] == 55);
+    }
+    xdr_destroy(&wire);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedTypeList(&sent);
+    freeUserDefinedTypeList(&types);
+}
+
 TEST_CASE("each element of a received array of structures has storage, or is refused", "[receive-checks]")
 {
     const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
