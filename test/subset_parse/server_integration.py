@@ -82,6 +82,8 @@ FUNCTIONS_ACCEPTED = [
     (subset("scalartest", "0", "count()"), [1], None),
     *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
     (subset("asymerrtest", "1:1", "count(dim_id=0)"), [0], None),
+    *((subset("array1dtest", "5:90", f"minimum{arguments}"), [5], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
+    *((subset("array1dtest", "5:90", f"maximum{arguments}"), [89], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
     *((subset("asymerr2dtest", "1:3", f"minimum{arguments}"), [1, 5, 9], None) for arguments in ("(dim_id=0)", "()", "")),
     *((subset("asymerr2dtest", "1:3", f"maximum{arguments}"), [2, 6, 10], None) for arguments in ("(dim_id=0)", "()", "")),
     (subset("asymerrtest", "1:4", "const(value=-2.5)"), [-2.5] * 3, [1, 2, 3]),

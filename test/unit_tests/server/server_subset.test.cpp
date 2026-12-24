@@ -1095,6 +1095,30 @@ TEST_CASE("the minimum or maximum of an empty selection is refused", "[empty_ext
     }
 }
 
+TEST_CASE("the minimum and the maximum of data with one dimension", "[extreme_rank1]")
+{
+    for (bool single : {false, true}) {
+        for (bool least : {false, true}) {
+            CAPTURE(single, least);
+            OwnedBlock owned;
+            DATA_BLOCK& db = owned.db;
+            const int n = 100000;      // shrinking so large an array can move it
+            make_rank1(db, n, false);
+            if (single) {
+                std::free(db.data);
+                db.data = (char*)make_array<float>(n, 10.0f);
+                db.data_type = UDA_TYPE_FLOAT;
+            }
+            REQUIRE(serverSubsetData(&db, make_action(make_subset(0, 5, 90000, 1)), nullptr) == 0);
+            REQUIRE(apply_function(db, least ? "minimum(dim_id=0)" : "maximum(dim_id=0)") == 0);
+            CHECK(db.rank == 0);
+            REQUIRE(db.data_n == 1);
+            const double value = single ? *(float*)db.data : *(double*)db.data;
+            CHECK(value == (least ? 50.0 : 899990.0));
+        }
+    }
+}
+
 // The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is
 // refused with an error before anything is written, and the fields beside it are untouched.
 #include <server/serverParseServerSide.h>

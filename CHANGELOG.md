@@ -78,6 +78,13 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - **Known issue:** if the errors of that dimension are asymmetric, they are still dropped without an error or a warning,
   as in earlier releases: the dimension arrives with no errors. Request the other signal itself to get them.
 
+**Minimum and maximum of one-dimensional data: valid requests could return a wrong value.**
+- `SS::SUBSET(..., function="minimum(...)")` and `maximum(...)` of data with one dimension, or none, could return an
+  unrelated number, with no error. In tests a server on macOS returned wrong values for arrays of up to 1000 elements
+  and right ones from 20000 elements, and a server on Linux (arm64, glibc) returned the right value for every size.
+  The defect is in the code for every platform, so upgrade all servers, and check results obtained from a server on
+  macOS, or on a system with another C library. Data with two or more dimensions were not affected.
+
 **Composite signals and subsets: arguments that do not fit the signal.**
 - A time offset is refused with an error if the signal has no dimension with the number given for its time dimension, and
   so is a replaced dimension whose `to_dim` or `from_dim` does not exist.

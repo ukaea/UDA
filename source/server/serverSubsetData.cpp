@@ -747,7 +747,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             min = dp[j];
                         }
                     dp[0] = min;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -758,7 +758,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = min;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -824,7 +824,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             min = dp[j];
                         }
                     dp[0] = min;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -835,7 +835,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = min;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -941,7 +941,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -952,7 +952,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (float*)realloc((void*)dp, sizeof(float));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(float));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
@@ -1018,7 +1018,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                             max = dp[j];
                         }
                     dp[0] = max;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->data_n = 1;
                     break;
                 }
@@ -1029,7 +1029,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
                         }
                     }
                     dp[0] = max;
-                    dp = (double*)realloc((void*)dp, sizeof(double));        // Reduce array size
+                    data_block->data = (char*)realloc((void*)dp, sizeof(double));        // Reduce array size
                     data_block->rank = 0;
                     data_block->data_n = 1;
                     free(data_block->dims[0].dim);
