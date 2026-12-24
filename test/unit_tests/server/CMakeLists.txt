@@ -63,3 +63,11 @@ add_executable( test_old_abi_hint old_abi_hint.test.cpp )
 target_include_directories( test_old_abi_hint PRIVATE ${CMAKE_SOURCE_DIR}/source )
 target_link_libraries( test_old_abi_hint PRIVATE Catch2::Catch2WithMain )
 add_test( NAME TestOldAbiHint COMMAND test_old_abi_hint )
+
+# Text from a client cannot break a record of the error and access logs into several lines
+if( NOT WIN32 )
+  add_executable( test_log_text log_text.test.cpp )
+  target_include_directories( test_log_text PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_log_text PRIVATE server-static client-static Catch2::Catch2WithMain )
+  add_test( NAME TestLogText COMMAND test_log_text )
+endif()

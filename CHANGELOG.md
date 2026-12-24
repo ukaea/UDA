@@ -12,6 +12,10 @@ This file lists what to check when upgrading. The client API and ABI changes are
   Every client since UDA 0.2.0 (2017) uses version 7 or later, so only programs built from older sources, such as IDAM,
   are affected: rebuild them with a current UDA release. At log level `WARN` the server logs a warning containing
   `UNSUPPORTED CLIENT PROTOCOL` for each such connection, with the client's address and user name.
+- **The server's records of requests and errors in `Error.log` and `Access.log` are now one line each.** Control characters
+  in the text of a request, the user name or an error message, such as a line end or a tab, are written as spaces. All
+  other characters, including UTF-8, are written as before. Lines that plugins log themselves do not change. Check
+  scripts that parse these logs if they rely on such characters.
 
 ## 2.10.0 (2026-12-23)
 

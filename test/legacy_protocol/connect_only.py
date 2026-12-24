@@ -79,7 +79,8 @@ def main(server):
                 assert text in lines[0], f"version {version}: no '{text}' in: {lines[0]}"
         # The user name is the client's own text: it cannot add a line to the log
         _, log = connect(server, root, 6, b"a\n" + MARKER.encode())
-        assert sum(MARKER in line for line in log.splitlines()) == 1, log
+        assert sum(f">> {MARKER}: client" in line for line in log.splitlines()) == 1, log
+        assert not any(line.startswith(MARKER) for line in log.splitlines()), log
         _, log = connect(server, root, 7)
         assert MARKER not in log, log
     print("ok")

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <logging/logging.h>
+#include <clientserver/logText.h>
 #include <clientserver/stringUtils.h>
 
 static std::vector<UDA_ERROR> udaerrorstack;
@@ -49,17 +50,22 @@ void udaErrorLog(CLIENT_BLOCK client_block, REQUEST_BLOCK request_block, UDA_ERR
     convertNonPrintable2(accessdate);
     TrimString(accessdate);
 
+    // The client chooses most of this text, and error messages can quote it
+    using uda::logText;
+    const std::string uid = logText(client_block.uid);
+
     for (int i = 0; i < request_block.num_requests; ++i) {
         auto request = &request_block.requests[i];
         udaLog(UDA_LOG_ERROR, "0 %s [%s] [%d %s %d %d %s %s %s %s %s %s %s]\n",
-               client_block.uid, accessdate, request->request, request->signal, request->exp_number,
-               request->pass, request->tpass, request->path, request->file, request->format, request->archive,
-               request->device_name, request->server);
+               uid.c_str(), accessdate, request->request, logText(request->signal).c_str(), request->exp_number,
+               request->pass, logText(request->tpass).c_str(), logText(request->path).c_str(),
+               logText(request->file).c_str(), logText(request->format).c_str(), logText(request->archive).c_str(),
+               logText(request->device_name).c_str(), logText(request->server).c_str());
     }
 
     for (unsigned int i = 0; i < nerrors; i++) {
-        udaLog(UDA_LOG_ERROR, "1 %s [%s] %d %d [%s] [%s]\n", client_block.uid, accessdate,
-                errors[i].type, errors[i].code, errors[i].location, errors[i].msg);
+        udaLog(UDA_LOG_ERROR, "1 %s [%s] %d %d [%s] [%s]\n", uid.c_str(), accessdate,
+                errors[i].type, errors[i].code, logText(errors[i].location).c_str(), logText(errors[i].msg).c_str());
     }
 }
 

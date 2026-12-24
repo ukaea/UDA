@@ -165,7 +165,8 @@ if( NOT CLIENT_ONLY )
 endif()
 
 # The installed (public) headers, listed explicitly so that an internal header is never
-# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h.
+# installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h,
+# logText.h.
 set( INSTALL_HEADER_FILES
   allocData.h
   allocXMLData.h
