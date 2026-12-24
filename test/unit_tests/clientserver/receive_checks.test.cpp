@@ -12,6 +12,7 @@
 #include <clientserver/udaStructs.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
+#include <structures/accessors.h>
 #include <structures/genStructs.h>
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
@@ -531,6 +532,62 @@ TEST_CASE("a structure is not received for a member whose type is named as an at
     freeMallocLogList(&mallocs);
     freeUserDefinedType(&type);
     freeUserDefinedTypeList(&types);
+}
+
+TEST_CASE("members of the same name are read as one of them", "[receive-checks]")
+{
+    // As from a netCDF group, whose attributes and variables may have the same name
+    struct Members
+    {
+        double single;
+        int* several;
+        void* structure;
+        float number;
+    };
+    USERDEFINEDTYPE type =
+        make_type("GROUP", sizeof(Members),
+                  {place_field("a", "int", UDA_TYPE_INT, 1, sizeof(int*), offsetof(Members, several)),
+                   place_field("a", "double", UDA_TYPE_DOUBLE, 0, sizeof(double), offsetof(Members, single)),
+                   place_field("b", "OTHER", UDA_TYPE_UNKNOWN, 1, sizeof(void*), offsetof(Members, structure)),
+                   place_field("b", "float", UDA_TYPE_FLOAT, 0, sizeof(float), offsetof(Members, number))});
+    CHECK(definitions_received({make_type("OTHER", 4, {place_field("x", "int", UDA_TYPE_INT, 0, 4, 0)}),
+                                make_type("GROUP", sizeof(Members), {place_field("a", "int", UDA_TYPE_INT, 0, 4, 0),
+                                                                     place_field("a", "int", UDA_TYPE_INT, 0, 4, 4)})}));
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    auto several = static_cast<int*>(malloc(3 * sizeof(int)));
+    for (int i = 0; i < 3; ++i) several[i] = i + 1;
+    addMalloc(&mallocs, several, 3, sizeof(int), "int");
+    Members members = {0.5, several, nullptr, 2.5f};
+    NTREE node;
+    initNTree(&node);
+    node.userdefinedtype = &type;
+    node.data = &members;
+
+    REQUIRE(getNodeAtomicCount(&node) == 3);
+    char** names = getNodeAtomicNames(&mallocs, &node);
+    char** types = getNodeAtomicTypes(&mallocs, &node);
+    int* pointers = getNodeAtomicPointers(&mallocs, &node);
+    int** shapes = getNodeAtomicShape(&mallocs, &node);
+    const char* expected_names[] = {"a", "a", "b"};
+    for (int i = 0; i < 3; ++i) {
+        const std::string name = expected_names[i];
+        CAPTURE(i, name);
+        const bool first = name == "a";
+        CHECK(names[i] == name);
+        CHECK(std::string(types[i]) == (first ? "int" : "float"));
+        CHECK(pointers[i] == (first ? 1 : 0));
+        CHECK(shapes[i][0] == (first ? 3 : 1));
+        CHECK(getNodeStructureComponentData(&mallocs, &node, name.c_str()) ==
+              (first ? static_cast<void*>(several) : static_cast<void*>(&members.number)));
+        CHECK(getNodeStructureComponentDataCount(&mallocs, &node, name.c_str()) == (first ? 3 : 1));
+        CHECK(getNodeStructureComponentDataIsPointer(&mallocs, &node, name.c_str()) == (first ? 1 : 0));
+        CHECK(getNodeStructureComponentDataSize(&mallocs, &node, name.c_str()) == 4);
+        CHECK(std::string(getNodeStructureComponentDataDataType(&mallocs, &node, name.c_str())) == (first ? "int" : "float"));
+    }
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&type);
 }
 
 TEST_CASE("the shape of a member array has no more elements than its count", "[receive-checks]")

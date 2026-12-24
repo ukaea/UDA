@@ -43,6 +43,8 @@
 #include <climits>
 #include <cstdlib>
 #include <stddef.h>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1458,6 +1460,31 @@ void printTypeCount(NTREE* ntree, const char* target)
 //---------------------------------------------------------------------------------------------
 // Node Data Structure Component
 
+// Members of a structure may share a name: an attribute and a variable of a netCDF group do. By that name all functions
+// below give the same member, the first that is atomic or else the first. Returns its index, or -1 when there is none
+static int named_member(const USERDEFINEDTYPE* type, const char* name)
+{
+    int first = -1;
+    for (int i = 0; i < type->fieldcount; i++) {
+        if (strcmp(type->compoundfield[i].name, name) != 0) continue;
+        if (type->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) return i;
+        if (first < 0) first = i;
+    }
+    return first;
+}
+
+// For each atomic member, in order, the index of the member that its name gives
+static std::vector<int> named_atomic_members(const USERDEFINEDTYPE* type)
+{
+    std::vector<int> members;
+    std::unordered_map<std::string_view, int> named;
+    for (int i = 0; i < type->fieldcount; i++) {
+        if (type->compoundfield[i].atomictype == UDA_TYPE_UNKNOWN) continue;
+        members.push_back(named.emplace(type->compoundfield[i].name, i).first->second);
+    }
+    return members;
+}
+
 /** Return a pointer to a User Defined Structure Component Structure.
 *
 * @param ntree A pointer to a tree node. If nullptr the root node is assumed.
@@ -1467,7 +1494,6 @@ void printTypeCount(NTREE* ntree, const char* target)
 COMPOUNDFIELD* getNodeStructureComponent(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const char* target)
 {
     USERDEFINEDTYPE* userdefinedtype;
-    int fieldcount;
     const char* lastname;
     if (ntree == nullptr) {
         ntree = udaGetFullNTree();
@@ -1478,11 +1504,8 @@ COMPOUNDFIELD* getNodeStructureComponent(LOGMALLOCLIST* logmalloclist, NTREE* nt
 
     if (ntree != nullptr) {
         userdefinedtype = ntree->userdefinedtype;
-        fieldcount = ntree->userdefinedtype->fieldcount;
-        for (int i = 0; i < fieldcount; i++) {
-            if (!strcmp(userdefinedtype->compoundfield[i].name, target)) {
-                return &userdefinedtype->compoundfield[i];
-            }
+        if (const int i = named_member(userdefinedtype, target); i >= 0) {
+            return &userdefinedtype->compoundfield[i];
         }
     }
     return nullptr;
@@ -1973,10 +1996,8 @@ char** getNodeAtomicTypes(LOGMALLOCLIST* logmalloclist, NTREE* ntree)
     names = (char**)malloc(count * sizeof(char*));
     addMalloc(logmalloclist, (void*)names, count, sizeof(char*), "char *");
     count = 0;
-    for (int i = 0; i < ntree->userdefinedtype->fieldcount; i++) {
-        if (ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
-            names[count++] = ntree->userdefinedtype->compoundfield[i].type;
-        }
+    for (int i : named_atomic_members(ntree->userdefinedtype)) {
+        names[count++] = ntree->userdefinedtype->compoundfield[i].type;
     }
     return names;
 }
@@ -2028,12 +2049,10 @@ int* getNodeAtomicPointers(LOGMALLOCLIST* logmalloclist, NTREE* ntree)
     pointers = (int*)malloc(count * sizeof(int));
     addMalloc(logmalloclist, (void*)pointers, count, sizeof(int), "int");
     count = 0;
-    for (int i = 0; i < ntree->userdefinedtype->fieldcount; i++) {
-        if (ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
-            pointers[count] = ntree->userdefinedtype->compoundfield[i].pointer;
-            // if (!strcmp(ntree->userdefinedtype->compoundfield[i].type, "STRING *")) pointers[count] = 1;
-            count++;
-        }
+    for (int i : named_atomic_members(ntree->userdefinedtype)) {
+        pointers[count] = ntree->userdefinedtype->compoundfield[i].pointer;
+        // if (!strcmp(ntree->userdefinedtype->compoundfield[i].type, "STRING *")) pointers[count] = 1;
+        count++;
     }
     return pointers;
 }
@@ -2099,20 +2118,19 @@ int* getNodeAtomicRank(LOGMALLOCLIST* logmalloclist, NTREE* ntree)
     ranks = (int*)malloc(count * sizeof(int));
     addMalloc(logmalloclist, (void*)ranks, count, sizeof(int), "int");
     count = 0;
-    for (int i = 0; i < ntree->userdefinedtype->fieldcount; i++)
-        if (ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
-            if (!ntree->userdefinedtype->compoundfield[i].pointer) {
-                ranks[count] = ntree->userdefinedtype->compoundfield[i].rank;
-            } else {
-                if ((data = (char*)ntree->data) == nullptr) {
-                    return nullptr;
-                }
-                findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count0, &size,
-                            &type, &rank, &shape);
-                ranks[count] = rank;
+    for (int i : named_atomic_members(ntree->userdefinedtype)) {
+        if (!ntree->userdefinedtype->compoundfield[i].pointer) {
+            ranks[count] = ntree->userdefinedtype->compoundfield[i].rank;
+        } else {
+            if ((data = (char*)ntree->data) == nullptr) {
+                return nullptr;
             }
-            count++;
+            findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count0, &size,
+                        &type, &rank, &shape);
+            ranks[count] = rank;
         }
+        count++;
+    }
     return ranks;
 }
 
@@ -2173,31 +2191,30 @@ int** getNodeAtomicShape(LOGMALLOCLIST* logmalloclist, NTREE* ntree)
     int** shapes = (int**)malloc(count * sizeof(int*));
     addMalloc(logmalloclist, (void*)shapes, count, sizeof(int*), "int *");
     count = 0;
-    for (int i = 0; i < ntree->userdefinedtype->fieldcount; i++)
-        if (ntree->userdefinedtype->compoundfield[i].atomictype != UDA_TYPE_UNKNOWN) {
-            if (!ntree->userdefinedtype->compoundfield[i].pointer) {
-                shapes[count] = ntree->userdefinedtype->compoundfield[i].shape;
-                if (shapes[count] == nullptr &&
-                    ntree->userdefinedtype->compoundfield[i].rank < 2) {    // Not passed so create
-                    shapes[count] = (int*)malloc(sizeof(int));
-                    shapes[count][0] = ntree->userdefinedtype->compoundfield[i].count;
-                    ntree->userdefinedtype->compoundfield[i].shape = shapes[count];
-                }
-            } else {
-                if ((data = (char*)ntree->data) == nullptr) return nullptr;
-                int* shape;
-                void* ptr = &data[ntree->userdefinedtype->compoundfield[i].offset];
-                findMalloc2(logmalloclist, ptr, &count0, &size, &type, &rank, &shape);
-                shapes[count] = shape;
-                if (shape == 0 && (rank < 2)) {
-                    shape = (int*)malloc(sizeof(int));    // Assume rank 1
-                    addMalloc(logmalloclist, (void*)shape, 1, sizeof(int), "int");
-                    shape[0] = count0;
-                    shapes[count] = shape;    // Pass back the length of the scalar or rank 1 array from the malloc log query
-                }
+    for (int i : named_atomic_members(ntree->userdefinedtype)) {
+        if (!ntree->userdefinedtype->compoundfield[i].pointer) {
+            shapes[count] = ntree->userdefinedtype->compoundfield[i].shape;
+            if (shapes[count] == nullptr &&
+                ntree->userdefinedtype->compoundfield[i].rank < 2) {    // Not passed so create
+                shapes[count] = (int*)malloc(sizeof(int));
+                shapes[count][0] = ntree->userdefinedtype->compoundfield[i].count;
+                ntree->userdefinedtype->compoundfield[i].shape = shapes[count];
             }
-            count++;
+        } else {
+            if ((data = (char*)ntree->data) == nullptr) return nullptr;
+            int* shape;
+            void* ptr = &data[ntree->userdefinedtype->compoundfield[i].offset];
+            findMalloc2(logmalloclist, ptr, &count0, &size, &type, &rank, &shape);
+            shapes[count] = shape;
+            if (shape == 0 && (rank < 2)) {
+                shape = (int*)malloc(sizeof(int));    // Assume rank 1
+                addMalloc(logmalloclist, (void*)shape, 1, sizeof(int), "int");
+                shape[0] = count0;
+                shapes[count] = shape;    // Pass back the length of the scalar or rank 1 array from the malloc log query
+            }
         }
+        count++;
+    }
     return shapes;
 }
 
@@ -2354,7 +2371,7 @@ int getNodeStructureComponentDataCount(LOGMALLOCLIST* logmalloclist, NTREE* ntre
 {
     const char* lastname;
     USERDEFINEDTYPE* userdefinedtype;
-    int count = 0, size, fieldcount;
+    int count = 0, size;
     const char* type;
     char* data;
     if (ntree == nullptr) {
@@ -2369,17 +2386,13 @@ int getNodeStructureComponentDataCount(LOGMALLOCLIST* logmalloclist, NTREE* ntre
     if (!strcmp(ntree->name, lastname)) return ntree->parent->branches;
 
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            if (userdefinedtype->compoundfield[i].pointer) {
-                if ((data = (char*)ntree->data) == nullptr) break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        if (userdefinedtype->compoundfield[i].pointer) {
+            if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
-                break;
-            } else {
-                count = userdefinedtype->compoundfield[i].count;
-                break;
             }
+        } else {
+            count = userdefinedtype->compoundfield[i].count;
         }
     }
     return count;
@@ -2397,24 +2410,20 @@ int getNodeStructureComponentDataRank(LOGMALLOCLIST* logmalloclist, NTREE* ntree
     char* data;
     const char* type;
     USERDEFINEDTYPE* userdefinedtype;
-    int rank = 0, fieldcount, count, size;
+    int rank = 0, count, size;
     int* shape;
     if (ntree == nullptr) ntree = udaGetFullNTree();
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            if (userdefinedtype->compoundfield[i].pointer) {
-                if ((data = (char*)ntree->data) == nullptr) return 0;
-                findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
-                            &type, &rank, &shape);
-                if (count == 0) rank = 0;
-            } else {
-                rank = userdefinedtype->compoundfield[i].rank;
-            }
-            break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        if (userdefinedtype->compoundfield[i].pointer) {
+            if ((data = (char*)ntree->data) == nullptr) return 0;
+            findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
+                        &type, &rank, &shape);
+            if (count == 0) rank = 0;
+        } else {
+            rank = userdefinedtype->compoundfield[i].rank;
         }
     }
     return rank;
@@ -2432,24 +2441,20 @@ int* getNodeStructureComponentDataShape(LOGMALLOCLIST* logmalloclist, NTREE* ntr
     char* data;
     const char* type;
     USERDEFINEDTYPE* userdefinedtype;
-    int fieldcount, count, size, rank;
+    int count, size, rank;
     int* shape = nullptr;
     if (ntree == nullptr) ntree = udaGetFullNTree();
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return nullptr;
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            if (userdefinedtype->compoundfield[i].pointer) {
-                if ((data = (char*)ntree->data) == nullptr) return 0;
-                findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
-                            &type, &rank, &shape);
-                if (count == 0) shape = nullptr;
-            } else {
-                shape = userdefinedtype->compoundfield[i].shape;
-            }
-            break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        if (userdefinedtype->compoundfield[i].pointer) {
+            if ((data = (char*)ntree->data) == nullptr) return 0;
+            findMalloc2(logmalloclist, &data[ntree->userdefinedtype->compoundfield[i].offset], &count, &size,
+                        &type, &rank, &shape);
+            if (count == 0) shape = nullptr;
+        } else {
+            shape = userdefinedtype->compoundfield[i].shape;
         }
     }
     return shape;
@@ -2466,17 +2471,13 @@ int getNodeStructureComponentDataIsPointer(LOGMALLOCLIST* logmalloclist, NTREE* 
 {
     const char* lastname;
     USERDEFINEDTYPE* userdefinedtype;
-    int ispointer = 0, fieldcount;
+    int ispointer = 0;
     if (ntree == nullptr) ntree = udaGetFullNTree();
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            ispointer = userdefinedtype->compoundfield[i].pointer;
-            break;
-        }
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        ispointer = userdefinedtype->compoundfield[i].pointer;
     }
     return ispointer;
 }
@@ -2491,24 +2492,20 @@ int getNodeStructureComponentDataSize(LOGMALLOCLIST* logmalloclist, NTREE* ntree
 {
     const char* lastname;
     USERDEFINEDTYPE* userdefinedtype;
-    int count, size = 0, fieldcount;
+    int count, size = 0;
     const char* type;
     char* data;
     if (ntree == nullptr) ntree = udaGetFullNTree();
     ntree = findNTreeStructureComponent2(logmalloclist, ntree, target, &lastname); // Identify node and component name
     if (ntree == nullptr) return 0;
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            if (userdefinedtype->compoundfield[i].pointer) {
-                if ((data = (char*)ntree->data) == nullptr) break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        if (userdefinedtype->compoundfield[i].pointer) {
+            if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
-                break;
-            } else {
-                size = userdefinedtype->compoundfield[i].size;
-                break;
             }
+        } else {
+            size = userdefinedtype->compoundfield[i].size;
         }
     }
     return size;
@@ -2524,7 +2521,7 @@ const char* getNodeStructureComponentDataDataType(LOGMALLOCLIST* logmalloclist, 
 {
     const char* lastname;
     USERDEFINEDTYPE* userdefinedtype;
-    int count, size, fieldcount;
+    int count, size;
     const char* type = nullptr;
     char* data;
     if (ntree == nullptr) ntree = udaGetFullNTree();
@@ -2533,17 +2530,13 @@ const char* getNodeStructureComponentDataDataType(LOGMALLOCLIST* logmalloclist, 
         return "unknown";
     }
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            if (userdefinedtype->compoundfield[i].pointer) {
-                if ((data = (char*)ntree->data) == nullptr) break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        if (userdefinedtype->compoundfield[i].pointer) {
+            if ((data = (char*)ntree->data) != nullptr) {
                 findMalloc(logmalloclist, &data[userdefinedtype->compoundfield[i].offset], &count, &size, &type);
-                break;
-            } else {
-                type = userdefinedtype->compoundfield[i].type;
-                break;
             }
+        } else {
+            type = userdefinedtype->compoundfield[i].type;
         }
     }
     return type;
@@ -2559,7 +2552,7 @@ void* getNodeStructureComponentData(LOGMALLOCLIST* logmalloclist, NTREE* ntree, 
 {
     const char* lastname;
     USERDEFINEDTYPE* userdefinedtype;
-    int offset, fieldcount;
+    int offset;
     char* p;
     void* data = nullptr;
     if (ntree == nullptr) ntree = udaGetFullNTree();
@@ -2578,17 +2571,13 @@ void* getNodeStructureComponentData(LOGMALLOCLIST* logmalloclist, NTREE* ntree, 
     }
 
     userdefinedtype = ntree->userdefinedtype;
-    fieldcount = ntree->userdefinedtype->fieldcount;
-    for (int i = 0; i < fieldcount; i++) {
-        if (!strcmp(userdefinedtype->compoundfield[i].name, lastname)) {
-            p = (char*)ntree->data;
-            offset = userdefinedtype->compoundfield[i].offset;
-            if (userdefinedtype->compoundfield[i].pointer) {
-                data = (void*)*((VOIDTYPE*)&p[offset]);
-            } else {
-                data = (void*)&p[offset];
-            }
-            break;
+    if (const int i = named_member(userdefinedtype, lastname); i >= 0) {
+        p = (char*)ntree->data;
+        offset = userdefinedtype->compoundfield[i].offset;
+        if (userdefinedtype->compoundfield[i].pointer) {
+            data = (void*)*((VOIDTYPE*)&p[offset]);
+        } else {
+            data = (void*)&p[offset];
         }
     }
     return data;
