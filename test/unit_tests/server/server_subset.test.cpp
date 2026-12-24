@@ -1136,6 +1136,26 @@ TEST_CASE("an error in a subset function is returned to the caller", "[function_
     }
 }
 
+TEST_CASE("subset functions of floating point values refuse integers, but not data with no points", "[function_errors]")
+{
+    for (const char* function : {"abs()", "const(value=2)", "minimum()", "maximum()"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 3, false);
+        std::free(db.data);
+        db.data = (char*)make_array<int>(3, -1);
+        db.data_type = UDA_TYPE_INT;
+        CHECK(apply_function(db, function) != 0);
+        CHECK(db.data_n == 3);
+        if (function[0] != 'm') {       // no points have no minimum
+            db.data_n = 0;
+            db.dims[0].dim_n = 0;
+            CHECK(apply_function(db, function) == 0);
+        }
+    }
+}
+
 TEST_CASE("dim_id names the dimension that a subset function removes", "[function_dimension]")
 {
     for (const char* function : {"minimum(dim_id=0)", "minimum()", "minimum(dim_id=1)", "minimum( dim_id = 1 )"}) {

@@ -83,7 +83,13 @@ MEMBERS_REFUSED = [(member(signal, operation, name), NOT_NUMBERS)
 MEMBERS_REFUSED += [(member(signal, operation, name), f"no member with the name {name}")
                     for signal, operation in (("structs", "*"), ("structs", "1:3"), ("structs", "#"), ("struct1", "0"), ("struct0", "0"))
                     for name in ("x", "D", "d.d", "Members.d")]
+# integers, for which these functions have no code
+MEMBERS_REFUSED += [(f'SS::SUBSET("SIGNALS::structs()", [*], member="i", function="{function}")', "only on data of type float or double")
+                    for function in ("minimum()", "maximum(dim_id=0)", "abs()", "const(value=1)")]
+MEMBERS_REFUSED += [(f'SS::SUBSET("SIGNALS::structs()", [*], member="m", function="minimum(dim_id=2)")', "one or two dimensions")]
 MEMBERS_ACCEPTED = [
+    ('SS::SUBSET("SIGNALS::structs()", [*], member="i", function="count()")', [3], None),
+    ('SS::SUBSET("SIGNALS::structs()", [*], member="d", function="maximum()")', [200], None),
     (member("structs", "*", "d"), [0, 100, 200], [0, 1, 2]),
     (member("structs", "1:3", "d"), [100, 200], [1, 2]),
     (member("structs", "#", "i"), [1200], [2]),
@@ -124,6 +130,8 @@ FUNCTIONS_REFUSED = [
     *((subset("asymerr2dtest", "1:3", f"{name}(dim_id={dim_id})"), "Function count" if name == "count" else "must be the number")
       for name in ("minimum", "maximum", "count") for dim_id in ("x", "1x", "", "1.5")),
     (subset("asymerrtest", "1:4", "nonsense()"), "Unknown function"),
+    *((subset("asymerrtest", "1:4", f"const(value={value})"), "value must be a number") for value in ("x", "", "1x")),
+    *((subset("asymerrtest", "1:4", f"order(dim_id={dim_id})"), "dim_id must be the number") for dim_id in ("x", "", "1.5")),
 ]
 FUNCTIONS_ACCEPTED = [
     (subset("scalartest", "0", "count()"), [1], None),
@@ -140,6 +148,7 @@ FUNCTIONS_ACCEPTED = [
     (subset("asymerr2dtest", "1:3", "count(dim_id=1)"), [3, 3], None),
     (subset("asymerr2dtest", "1:3, 1:", "minimum(dim_id=1)"), [5, 6], None),
     (subset("asymerr2dtest", "*, 1", "maximum(dim_id=0)"), [7], None),
+    (subset("asymerrtest", "1:4", "const(value=1.5e3)"), [1500] * 3, [1, 2, 3]),
     (subset("asymerrtest", "1:4", "const(value=-2.5)"), [-2.5] * 3, [1, 2, 3]),
     (subset("asymerrtest", "1:4", "const()"), [0] * 3, [1, 2, 3]),
     *((subset("asymerrtest", "1:4", f"order{arguments}"), [1, 2, 3], [1, 2, 3]) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()")),
@@ -279,6 +288,13 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
         for selection in SELECTIONS_REFUSED:
             assert get(f"TESTPLUGIN::asymerr2dtest()[{selection}]") < 0, f"accepted: {selection}"
             normal_request()
+
+        # the errors of the data are not those of their minimum or maximum
+        for name in ("minimum", "maximum"):
+            handle = get(f'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [*], function="{name}(dim_id=0)")')
+            assert handle >= 0 and uda.getIdamDataNum(handle) == 3, errors()
+            assert uda.getIdamErrorType(handle) == 0 and uda.getIdamDataErrAsymmetry(handle) == 0
+        normal_request()
 
         # a function name longer than its field: the client sees the argument-too-long code (18000) and its text
         handle = get("TESTPLUGIN::" + "f" * 2000 + "()")
