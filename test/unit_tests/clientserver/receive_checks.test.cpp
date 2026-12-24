@@ -1171,6 +1171,23 @@ TEST_CASE("a file of any size is followed by the next message", "[receive-checks
     std::remove(to.c_str());
 }
 
+TEST_CASE("a file that cannot be read whole is not received as whole", "[receive-checks]")
+{
+    // A directory can be opened, and not read
+    Stream out;
+    CHECK(sendXDRFile(&out.xdrs, "/tmp") != 0);
+    std::vector<char> message = {static_cast<char>(0x80), 0, 0, 4, 0, 0, 0, 0};    // the record before the file
+    const auto record = out.message();
+    message.insert(message.end(), record.begin(), record.end());
+    Stream in(message);
+    char name[] = "/tmp/uda_file_XXXXXX";
+    const int fd = mkstemp(name);
+    REQUIRE(fd >= 0);
+    close(fd);
+    CHECK(receiveXDRFile(&in.xdrs, name) != 0);
+    std::remove(name);
+}
+
 TEST_CASE("a received XML document has room for its terminator", "[receive-checks]")
 {
     const size_t length = GENERATE(14u, 22u, 38u, 5000000u);

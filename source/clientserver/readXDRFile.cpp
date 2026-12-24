@@ -87,7 +87,8 @@ int sendXDRFile(XDR* xdrs, const char* xdrfile)
 
     } while (0);
 
-    nchar = 0;                    // No more bytes to send
+    // No more bytes to send. After a read error the file is not whole: every version refuses a block larger than the buffer
+    nchar = ferror(fh) ? bufsize + 1 : 0;
     rc = rc && xdr_int(xdrs, &nchar);
     rc = rc && xdrrec_endofrecord(xdrs, 1);
 
