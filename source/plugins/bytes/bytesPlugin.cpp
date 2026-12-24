@@ -338,7 +338,7 @@ int BytesPlugin::size(IDAM_PLUGIN_INTERFACE* plugin_interface)
     long long file_size = status.st_size;
 
     // A long travels as 32 bits. The size of a larger file needs the 64-bit type; every other keeps the type it has had.
-    if (file_size > UINT32_MAX) {
+    if (file_size > INT32_MAX) {
         return setReturnData(data_block, &file_size, sizeof(file_size), UDA_TYPE_LONG64, 0, nullptr, nullptr);
     }
     return setReturnDataLongScalar(data_block, (long)file_size, nullptr);

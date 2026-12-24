@@ -7,8 +7,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
 
 ### Fixes
 
-- `BYTES::size` now reports the size of a file of 4 GiB or more correctly, as a `LONG64` scalar. The size was cut to 32
-  bits and returned as a success. Smaller files still give a `LONG`.
+- `BYTES::size` now reports the size of a file of 2 GiB or more correctly, as a `LONG64` scalar. A `LONG` travels as 32 bits,
+  so the size was cut and returned as a success. Smaller files still give a `LONG`.
 - Plugins: `setReturnData` now counts the elements of every dimension, and one for a scalar. With a rank of 2 or more it
   counted only the first dimension, so the client received part of the data; with a rank of 0 the count was undefined.
   It returns an error for more elements than a data block can describe, for a negative rank or extent, and for a size in

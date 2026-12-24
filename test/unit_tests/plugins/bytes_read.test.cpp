@@ -135,11 +135,11 @@ TEST_CASE("readBytes distinguishes a read error from end of file", "[BYTES]")
     }
 }
 
-TEST_CASE("BYTES::size reports sizes that need more than 32 bits, and keeps the type of every other", "[BYTES]")
+TEST_CASE("BYTES::size reports sizes that a 32-bit long cannot hold, and keeps the type of every other", "[BYTES]")
 {
     struct Case { long long size; int type; };
-    for (const Case expected : {Case{0, UDA_TYPE_LONG}, Case{1000, UDA_TYPE_LONG}, Case{3LL << 30, UDA_TYPE_LONG},
-                                Case{UINT32_MAX, UDA_TYPE_LONG}, Case{1LL << 32, UDA_TYPE_LONG64},
+    for (const Case expected : {Case{0, UDA_TYPE_LONG}, Case{1000, UDA_TYPE_LONG}, Case{INT32_MAX, UDA_TYPE_LONG},
+                                Case{1LL << 31, UDA_TYPE_LONG64}, Case{1LL << 32, UDA_TYPE_LONG64},
                                 Case{(5LL << 30) + 7, UDA_TYPE_LONG64}}) {
         INFO("size " << expected.size);
         TempFile file(0);
