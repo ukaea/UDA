@@ -34,6 +34,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   - Use `long long` in the plugin, or read the data with a client on Linux from a server on Linux.
 - Converting a structure's pointer field that has no data to `float`, `double` or `short` returns null. The client had
   stopped with a memory error.
+- Releasing a structured result that was the last one selected with `setIdamDataTree()`, as the C++ and Python wrappers do
+  for each result, no longer affects later reads of other results.
 
 Known issues:
 

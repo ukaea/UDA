@@ -21,6 +21,8 @@ LIBRARY_API NTREE* udaGetFullNTree();
 LIBRARY_API void udaSetFullNTree(NTREE* ntree);
 
 LIBRARY_API void setLastMallocIndexValue(unsigned int* lastMallocIndexValue_in);
+// Stop using the position given to setLastMallocIndexValue, if it is this one: call it before freeing what holds it
+void releaseLastMallocIndexValue(const unsigned int* value);
 
 /** Initialise a SARRAY data structure. 
 *

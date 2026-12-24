@@ -34,6 +34,13 @@ void setLastMallocIndexValue(unsigned int* lastMallocIndexValue_in)
     last_malloc_index = *last_malloc_index_value;
 }
 
+void releaseLastMallocIndexValue(const unsigned int* value)
+{
+    if (last_malloc_index_value == value) {
+        last_malloc_index_value = &last_malloc_index;
+    }
+}
+
 /** Initialise a LOGMALLOCLIST data structure.
 *
 * @param str A pointer to a LOGMALLOCLIST data structure instance.

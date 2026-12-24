@@ -520,3 +520,30 @@ TEST_CASE("a pointer field with no data is null, whatever its type", "[structure
     freeUserDefinedTypeList(&types);
     closeUdaError();
 }
+
+TEST_CASE("a malloc log is searched without the position of a released handle", "[structured_fields]")
+{
+    LOGMALLOCLIST log;
+    initLogMallocList(&log);
+    void* first = calloc(1, 4);
+    void* second = calloc(1, 4);
+    addMalloc(&log, first, 1, 4, "int");
+    addMalloc(&log, second, 1, 4, "int");
+    int count = 0;
+    int size = 0;
+    const char* type = nullptr;
+
+    unsigned int position = 0;
+    unsigned int other = 0;
+    setLastMallocIndexValue(&position);
+    releaseLastMallocIndexValue(&other);    // not the one in use
+    findMalloc(&log, &second, &count, &size, &type);
+    CHECK(count == 1);
+    CHECK(position == 1);
+
+    releaseLastMallocIndexValue(&position);
+    findMalloc(&log, &first, &count, &size, &type);
+    CHECK(count == 1);
+    CHECK(position == 1);
+    freeMallocLogList(&log);
+}

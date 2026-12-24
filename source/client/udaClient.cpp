@@ -1809,6 +1809,7 @@ void udaFree(int handle)
                     free(general_block->userdefinedtype);
                 }
 
+                releaseLastMallocIndexValue(&general_block->lastMallocIndex);
                 free(general_block);
 #endif
             }
