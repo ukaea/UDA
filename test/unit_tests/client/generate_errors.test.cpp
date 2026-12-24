@@ -12,6 +12,7 @@
 
 #include <client/accAPI.h>
 #include <client/udaClient.h>
+#include <clientserver/allocData.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/udaTypes.h>
@@ -206,4 +207,52 @@ TEST_CASE("without a random number library, synthetic data are the original data
     CHECK(as_vector<double>(getIdamDimData(block.handle, 0), 2) == std::vector<double>{4, 8});
     CHECK(as_vector<int>(getIdamError(block.handle), 2) == std::vector<int>{6, 11});
     CHECK(as_vector<double>(getIdamDimError(block.handle, 0), 2) == std::vector<double>{3, 4});
+}
+
+// The errors generated for 64-bit axes, read as float. allocDim allocates the error arrays, as it does for a reply. The
+// axis with symmetric errors follows one with asymmetric errors.
+TEMPLATE_TEST_CASE("float accessors return the uncertainties generated for 64-bit axes", "[client][errors]", long long,
+                   unsigned long long)
+{
+    const Block block;
+    DATA_BLOCK* data_block = getIdamDataBlock(block.handle);
+    data_block->rank = 2;
+    data_block->dims = static_cast<DIMS*>(malloc(2 * sizeof(DIMS)));
+    for (int i = 0; i < 2; ++i) {
+        DIMS& dim = data_block->dims[i];
+        initDimBlock(&dim);
+        dim.data_type = type_code<TestType>;
+        dim.dim_n = 3;
+        dim.errasymmetry = i == 0;
+    }
+    REQUIRE(allocDim(data_block) == 0);
+    const std::vector<TestType> values = {10, 20, 30};
+    for (int i = 0; i < 2; ++i) {
+        memcpy(data_block->dims[i].dim, values.data(), values.size() * sizeof(TestType));
+    }
+    const float asymmetric[] = {1.0f, 2.0f, 3.0f, 4.0f};
+    const float symmetric[] = {1.0f, 2.0f};
+    putIdamDimErrorModel(block.handle, 0, ERROR_MODEL_DEFAULT_ASYMMETRIC, 4, asymmetric);
+    putIdamDimErrorModel(block.handle, 1, ERROR_MODEL_DEFAULT, 2, symmetric);
+
+    const auto errors = [&](int dim, int above) {
+        std::vector<float> result(3, -999.0f);
+        getIdamFloatDimAsymmetricError(block.handle, dim, above, result.data());
+        return result;
+    };
+    const std::vector<float> upper = {21, 41, 61};
+    const std::vector<float> lower = {43, 83, 123};
+
+    SECTION("asymmetric") {
+        CHECK(errors(0, 1) == upper);
+        CHECK(errors(0, 0) == lower);
+    }
+    SECTION("symmetric") {
+        CHECK(data_block->dims[1].errlo == nullptr);
+        CHECK(errors(1, 1) == upper);
+        CHECK(errors(1, 0) == upper);
+        std::vector<float> result(3, -999.0f);
+        getIdamFloatDimError(block.handle, 1, result.data());
+        CHECK(result == upper);
+    }
 }
