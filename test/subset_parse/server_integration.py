@@ -79,7 +79,17 @@ def member(signal, operation, name):
 NOT_NUMBERS = "only numbers and arrays of numbers"
 MEMBERS_REFUSED = [(member(signal, operation, name), NOT_NUMBERS)
                    for signal in ("structs", "struct1") for operation in ("*", "0:1") for name in ("c", "p")]
+# a member that the structure does not have: also in another case, or with a path
+MEMBERS_REFUSED += [(member(signal, operation, name), f"no member with the name {name}")
+                    for signal, operation in (("structs", "*"), ("structs", "1:3"), ("structs", "#"), ("struct1", "0"), ("struct0", "0"))
+                    for name in ("x", "D", "d.d", "Members.d")]
+# integers, for which these functions have no code
+MEMBERS_REFUSED += [(f'SS::SUBSET("SIGNALS::structs()", [*], member="i", function="{function}")', "only on data of type float or double")
+                    for function in ("minimum()", "maximum(dim_id=0)", "abs()", "const(value=1)")]
+MEMBERS_REFUSED += [(f'SS::SUBSET("SIGNALS::structs()", [*], member="m", function="minimum(dim_id=2)")', "one or two dimensions")]
 MEMBERS_ACCEPTED = [
+    ('SS::SUBSET("SIGNALS::structs()", [*], member="i", function="count()")', [3], None),
+    ('SS::SUBSET("SIGNALS::structs()", [*], member="d", function="maximum()")', [200], None),
     (member("structs", "*", "d"), [0, 100, 200], [0, 1, 2]),
     (member("structs", "1:3", "d"), [100, 200], [1, 2]),
     (member("structs", "#", "i"), [1200], [2]),
@@ -88,6 +98,10 @@ MEMBERS_ACCEPTED = [
     (member("structs", "1:3", "s"), [3000 + 100 * j + k for k in range(4) for j in (1, 2)], [1, 2]),
     (member("structs", "*", "m"), [4000 + 100 * j + k for k in range(6) for j in range(3)], [0, 1, 2]),
     (member("struct1", "*", "i"), [1000], [0]),
+    (member("struct0", "0", "i"), [1000], None),
+    (member("struct0", "0", "s"), [3000, 3001, 3002, 3003], [0, 1, 2, 3]),
+    # data that are not structures: there is nothing to choose
+    ('SS::SUBSET("TESTPLUGIN::asymerrtest()", [1:3], member="d")', [1, 2], [1, 2]),
     (member("struct1", "*", "s"), [3000, 3001, 3002, 3003], [0]),
 ]
 
@@ -109,19 +123,42 @@ FUNCTIONS_REFUSED = [
       for end in ("", ")", "=0")),
     *((subset(signal, "1:1", f"{name}{arguments}"), "An empty selection has no minimum or maximum")
       for signal in ("asymerrtest", "asymerr2dtest") for name in ("minimum", "maximum") for arguments in ("(dim_id=0)", "()")),
+    # a dimension that the data do not have, or that is not a number
+    *((subset(signal, "1:3", f"{name}(dim_id={dim_id})"), "Function count" if name == "count" else "outside the rank bounds")
+      for signal, rank in (("asymerrtest", 1), ("asymerr2dtest", 2)) for name in ("minimum", "maximum", "count")
+      for dim_id in (-1, rank, 99999999999999999999)),
+    *((subset("asymerr2dtest", "1:3", f"{name}(dim_id={dim_id})"), "Function count" if name == "count" else "must be the number")
+      for name in ("minimum", "maximum", "count") for dim_id in ("x", "1x", "", "1.5")),
+    (subset("asymerrtest", "1:4", "nonsense()"), "Unknown function"),
+    *((subset("asymerrtest", "1:4", f"const(value={value})"), "value must be a number") for value in ("x", "", "1x")),
+    *((subset("asymerrtest", "1:4", f"order(dim_id={dim_id})"), "dim_id must be the number") for dim_id in ("x", "", "1.5")),
 ]
 FUNCTIONS_ACCEPTED = [
     (subset("scalartest", "0", "count()"), [1], None),
-    *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
+    *((subset("asymerrtest", "1:4", f"count{arguments}"), [3], None) for arguments in ("(dim_id=0)", "()", "")),
     (subset("asymerrtest", "1:1", "count(dim_id=0)"), [0], None),
-    *((subset("array1dtest", "5:90", f"minimum{arguments}"), [5], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
-    *((subset("array1dtest", "5:90", f"maximum{arguments}"), [89], None) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()", "")),
+    *((subset("array1dtest", "5:90", f"minimum{arguments}"), [5], None) for arguments in ("(dim_id=0)", "()", "")),
+    *((subset("array1dtest", "5:90", f"maximum{arguments}"), [89], None) for arguments in ("(dim_id=0)", "()", "")),
     *((subset("asymerr2dtest", "1:3", f"minimum{arguments}"), [1, 5, 9], None) for arguments in ("(dim_id=0)", "()", "")),
     *((subset("asymerr2dtest", "1:3", f"maximum{arguments}"), [2, 6, 10], None) for arguments in ("(dim_id=0)", "()", "")),
+    # the dimension that dim_id names is the one that goes: 0 is the first, which varies fastest
+    *((subset("asymerr2dtest", "1:3", f"minimum(dim_id{equals}1)"), [1, 2], None) for equals in ("=", " = ", "= ")),
+    (subset("asymerr2dtest", "1:3", "maximum(dim_id=1)"), [9, 10], None),
+    (subset("asymerr2dtest", "1:3", "count(dim_id=0)"), [2, 2, 2], None),
+    (subset("asymerr2dtest", "1:3", "count(dim_id=1)"), [3, 3], None),
+    (subset("asymerr2dtest", "1:3, 1:", "minimum(dim_id=1)"), [5, 6], None),
+    (subset("asymerr2dtest", "*, 1", "maximum(dim_id=0)"), [7], None),
+    (subset("asymerrtest", "1:4", "const(value=1.5e3)"), [1500] * 3, [1, 2, 3]),
     (subset("asymerrtest", "1:4", "const(value=-2.5)"), [-2.5] * 3, [1, 2, 3]),
     (subset("asymerrtest", "1:4", "const()"), [0] * 3, [1, 2, 3]),
     *((subset("asymerrtest", "1:4", f"order{arguments}"), [1, 2, 3], [1, 2, 3]) for arguments in ("(dim_id=0)", "(dim_id=-1)", "()")),
 ]
+
+
+# Two-dimensional selections that SS::SUBSET must make as the direct form does: signal()[...]
+SELECTIONS = ["*,0", "*,1", "0,*", "2,1", "1:3,0:2", "1:3,1", "1:3,*", "0:4:2,1:", "-2:,-1:", "::2,::2", ":2,:2", ":,1", "1,:",
+              "1:,:-1", "1:3,0:3", "*,0:9", "0:4,0:3", " 1:3 , 2 ", "*", "1:3", "2"]
+SELECTIONS_REFUSED = ["*,7", "7,*", "2:1,0", "0,2:1", "*,1:x", "x,1", "1,x", "1:3:0,1", "1,0:3:0", "*,*,*", "0,0,0", "1:2,0:1,x", "0,1:2:3:4"]
 
 
 def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
@@ -236,6 +273,27 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
             starred = result("TESTPLUGIN::asymerr2dtest()" + star)
             assert starred == result("TESTPLUGIN::asymerr2dtest()" + colon), star
             assert starred != whole2, star      # the other component did select
+        normal_request()
+
+        # SS::SUBSET selects in every dimension, as the direct form does; what it cannot use is refused, not ignored
+        for selection in SELECTIONS:
+            expected = result(f"TESTPLUGIN::asymerr2dtest()[{selection}]")
+            assert result(f'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [{selection}])') == expected, selection
+        assert result('SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [1:3, 0:2])')[:4] == (4, 2, [2, 2], [1.0, 2.0, 5.0, 6.0])
+        assert result('SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [*, #])')[:4] == (4, 2, [4, 1], [8.0, 9.0, 10.0, 11.0])
+        assert result('SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [2, 1], reform)')[3] == [6.0]
+        for selection in SELECTIONS_REFUSED + [",1", "1,", ",", "0,,1"]:      # a component must not be left out
+            assert get(f'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [{selection}])') < 0, f"accepted: {selection}"
+            normal_request()
+        for selection in SELECTIONS_REFUSED:
+            assert get(f"TESTPLUGIN::asymerr2dtest()[{selection}]") < 0, f"accepted: {selection}"
+            normal_request()
+
+        # the errors of the data are not those of their minimum or maximum
+        for name in ("minimum", "maximum"):
+            handle = get(f'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", [*], function="{name}(dim_id=0)")')
+            assert handle >= 0 and uda.getIdamDataNum(handle) == 3, errors()
+            assert uda.getIdamErrorType(handle) == 0 and uda.getIdamDataErrAsymmetry(handle) == 0
         normal_request()
 
         # a function name longer than its field: the client sees the argument-too-long code (18000) and its text

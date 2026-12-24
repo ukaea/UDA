@@ -176,10 +176,33 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
     int n_bound = subset.nbound;                        // the Number of operations in the set
 
     // treat x[0] as a no-op when x is a scalar
-    if (n_bound == 1
+    const bool whole_scalar = n_bound == 1
         && (subset.lbindex[0].init && subset.lbindex[0].value == 0)
         && (subset.ubindex[0].init && subset.ubindex[0].value == 1)
-        && data_block->rank == 0) {
+        && data_block->rank == 0;
+
+    // Structures: the member replaces them before the operations are applied. The name is case sensitive. Data that are
+    // not structures are used as they are: the data source may have chosen the member itself.
+    if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES
+            && subset.member[0] != '\0'
+            && data_block->opaque_block != nullptr) {
+        auto udt = (USERDEFINEDTYPE*)data_block->opaque_block;
+        const COMPOUNDFIELD* member = nullptr;
+        for (int i = 0; i < udt->fieldcount && member == nullptr; i++) {
+            if (STR_EQUALS(udt->compoundfield[i].name, subset.member)) {
+                member = &udt->compoundfield[i];
+            }
+        }
+        if (member == nullptr) {
+            const std::string msg = std::string("The data structure has no member with the name ") + subset.member;
+            UDA_DIAG_THROW_ERROR(diag, 999, msg.c_str());
+        }
+        if (int member_err = extract_member(diag, udt, member, data_block)) {
+            return member_err;
+        }
+    }
+
+    if (whole_scalar) {
         return 0;
     }
 
@@ -197,34 +220,6 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             udaPrintDataBlock(diag, *data_block);
             UDA_DIAG_THROW_ERROR(diag, 9999, "Data Subsetting is Impossible as the subset Dimension is not Compatible with the Rank of the Signal");
             return 9999;
-        }
-
-        //----------------------------------------------------------------------------------------------------------------------------
-        // Operations on Simple Data Structures: target must be an Atomic Type, Scalar, Name is Case Sensitive
-        //
-        // (mapType=1) Array of Structures - member = single scalar value: rank and shape = rank and shape of structure array
-        // (mapType=2) Single Structure - member = array of values: rank and shape = increase rank and shape of structure member by 1
-        // Array of Structures - member = array of values: Not allowed.
-        //
-        // (mapType=3) structure[14].array[100] -> newarray[14][100]:
-
-        if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES
-                && subset.member[0] != '\0'
-                && data_block->opaque_block != nullptr) {
-
-
-            auto udt = (USERDEFINEDTYPE*)data_block->opaque_block;
-
-            // Extract an atomic type data element from the data structure
-
-            for (int i = 0; i < udt->fieldcount; i++) {
-                if (STR_EQUALS(udt->compoundfield[i].name, subset.member)) {        // Locate target member by name
-                    if (int member_err = extract_member(diag, udt, &udt->compoundfield[i], data_block)) {
-                        return member_err;
-                    }
-                    break;
-                }
-            }
         }
 
         //----------------------------------------------------------------------------------------------------------------------------
@@ -543,30 +538,56 @@ static bool has_value(const char* argument)
     return value != nullptr && strchr(value, ')') != nullptr;
 }
 
+// Read the number in "dim_id = number)". Returns false if there is anything else
+static bool dimension_number(const char* argument, int* dim_id)
+{
+    const char* text = strchr(argument, '=') + 1;
+    char* end = nullptr;
+    const long number = strtol(text, &end, 10);
+    if (end == text || end[strspn(end, " ")] != ')') {
+        return false;
+    }
+    *dim_id = saturate_to_int(number);
+    return true;
+}
+
 #define THROW_IF_NO_VALUE(DIAG, ARGUMENT) \
     if (!has_value(ARGUMENT)) { \
         UDA_DIAG_THROW_ERROR(DIAG, 999, "Function Syntax Error: an argument must have the form name=value and be followed by )"); \
     }
+
+// The functions that calculate with the values know these types only. Data with no points may have any type
+#define THROW_IF_NOT_FLOATING_POINT(DIAG, DATA_BLOCK) \
+    if ((DATA_BLOCK)->data_n > 0 && (DATA_BLOCK)->data_type != UDA_TYPE_FLOAT && (DATA_BLOCK)->data_type != UDA_TYPE_DOUBLE) { \
+        UDA_DIAG_THROW_ERROR(DIAG, 999, "This subset function works only on data of type float or double"); \
+    }
+
+// The error values belong to the data that a minimum or maximum was chosen from, not to the result. An error model stays:
+// it is applied to the values of the result.
+static void drop_error_values(DATA_BLOCK* data_block)
+{
+    if (data_block->errhi == nullptr && data_block->errlo == nullptr) {
+        return;
+    }
+    free(data_block->errhi);
+    free(data_block->errlo);
+    data_block->errhi = nullptr;
+    data_block->errlo = nullptr;
+    data_block->errasymmetry = 0;
+    data_block->error_type = UDA_TYPE_UNKNOWN;
+}
 
 int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     int dim_id = 0;
 
     if (data_block->rank >= 1) {
-        char* p1 = strstr(subset.function, "dim_id");
-        if (p1 != nullptr) {
-            THROW_IF_NO_VALUE(diag, p1)
-            char* p3, * p2 = strchr(p1, '=');
-            p2[0] = ' ';
-            p3 = strchr(p2, ')');
-            p3[0] = '\0';
-            if (IsNumber(p2)) {
-                dim_id = atoi(p2);
-            } else {
-                // ERROR
+        const char* argument = strstr(subset.function, "dim_id");
+        if (argument != nullptr) {
+            THROW_IF_NO_VALUE(diag, argument)
+            if (!dimension_number(argument, &dim_id)) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
             }
-        } else {
-            // ERROR
         }
     }
 
@@ -579,6 +600,12 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->data_n < 1 || data_block->data == nullptr) {
         UDA_DIAG_THROW_ERROR(diag, 999, "An empty selection has no minimum or maximum");
     }
+
+    THROW_IF_NOT_FLOATING_POINT(diag, data_block)
+    if (data_block->rank > 2) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
+    }
+    drop_error_values(data_block);
 
     switch (data_block->data_type) {
         case UDA_TYPE_FLOAT: {
@@ -746,20 +773,12 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     int dim_id = 0;
 
     if (data_block->rank >= 1) {
-        char* p1 = strstr(subset.function, "dim_id");
-        if (p1 != nullptr) {
-            THROW_IF_NO_VALUE(diag, p1)
-            char* p3, * p2 = strchr(p1, '=');
-            p2[0] = ' ';
-            p3 = strchr(p2, ')');
-            p3[0] = '\0';
-            if (IsNumber(p2)) {
-                dim_id = atoi(p2);
-            } else {
-                // ERROR
+        const char* argument = strstr(subset.function, "dim_id");
+        if (argument != nullptr) {
+            THROW_IF_NO_VALUE(diag, argument)
+            if (!dimension_number(argument, &dim_id)) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
             }
-        } else {
-            // ERROR
         }
     }
 
@@ -772,6 +791,12 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->data_n < 1 || data_block->data == nullptr) {
         UDA_DIAG_THROW_ERROR(diag, 999, "An empty selection has no minimum or maximum");
     }
+
+    THROW_IF_NOT_FLOATING_POINT(diag, data_block)
+    if (data_block->rank > 2) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
+    }
+    drop_error_values(data_block);
 
     switch (data_block->data_type) {
         case UDA_TYPE_FLOAT: {
@@ -938,24 +963,11 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
 // Returns non-zero, with the data as they were, if the function names a dimension that cannot be counted
 int apply_count(SUBSET subset, DATA_BLOCK* data_block)
 {
-    char* p1 = strstr(subset.function, "dim_id");
+    const char* p1 = strstr(subset.function, "dim_id");
     int dim_id = 0;
-    if (p1 != nullptr) {
-        if (data_block->rank < 1 || !has_value(p1)) {
-            return 999;
-        }
-        char* p3, * p2 = strchr(p1, '=');
-        p2[0] = ' ';
-        p3 = strchr(p2, ')');
-        p3[0] = '\0';
-        if (IsNumber(p2)) {
-            dim_id = atoi(p2);
-        } else {
-            // ERROR
-        }
-        if (dim_id < 0 || dim_id >= (int)data_block->rank) {
-            return 999;
-        }
+    if (p1 != nullptr && (!has_value(p1) || !dimension_number(p1, &dim_id) || dim_id < 0 ||
+                          dim_id >= (int)data_block->rank)) {
+        return 999;
     }
     auto count = (unsigned int*)malloc(sizeof(unsigned int));
     if (p1 == nullptr) {
@@ -1037,29 +1049,20 @@ int apply_abs(SUBSET subset, DATA_BLOCK* data_block)
 int apply_const(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     double value = 0.0;                    // Zero data default
-    char* p1 = strstr(subset.function, "value");
+    const char* p1 = strstr(subset.function, "value");
     if (p1 != nullptr) {
         THROW_IF_NO_VALUE(diag, p1)
+        const char* text = strchr(p1, '=') + 1;
+        char* end = nullptr;
+        value = strtod(text, &end);
+        if (end == text || end[strspn(end, " ")] != ')') {
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: value must be a number");
+        }
     }
+    THROW_IF_NOT_FLOATING_POINT(diag, data_block)
     strcpy(data_block->data_label, subset.function);
 
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
-
-    if (p1 != nullptr) {
-        char* p3, * p2 = strchr(&p1[5], '=');
-        p2[0] = ' ';
-        p3 = strchr(p2, ')');
-        p3[0] = '\0';
-        TrimString(p2);
-        LeftTrimString(p2);
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
-        if (IsFloat(p2)) {
-            value = atof(p2);
-        } else {
-            UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "IsFloat FALSE!\n");
-            // ERROR
-        }
-    }
 
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "value = %f\n", value);
 
@@ -1095,21 +1098,12 @@ int apply_const(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_blo
 
 int apply_order(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
-    char* p1 = strstr(subset.function, "dim_id");
+    const char* p1 = strstr(subset.function, "dim_id");
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
     if (p1 != nullptr) {
         THROW_IF_NO_VALUE(diag, p1)
-        char* p3, * p2 = strchr(&p1[5], '=');
-        p2[0] = ' ';
-        p3 = strchr(p2, ')');
-        p3[0] = '\0';
-        TrimString(p2);
-        LeftTrimString(p2);
-        UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "p2 = [%s]\n", p2);
-        if (IsNumber(p2)) {
-            data_block->order = (int)atof(p2);
-        } else {
-            // ERROR
+        if (!dimension_number(p1, &data_block->order)) {
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
         }
     }
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "order = %d\n", data_block->order);
@@ -1212,13 +1206,23 @@ int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
 
     if (STR_ISTARTSWITH(subset.function, "count")) {        // Single scalar result
         if (apply_count(subset, data_block) != 0) {
-            UDA_DIAG_THROW_ERROR(diag, 999, "Function count: the data have no such dimension, or the argument is incomplete");
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function count: the data have no such dimension, or the argument is incomplete or not a number");
         }
         return 0;
     }
 
     if (STR_ISTARTSWITH(subset.function, "abs")) {            // Absolute value
-        return apply_abs(subset, data_block);
+        switch (data_block->data_type) {
+            case UDA_TYPE_UNSIGNED_CHAR:
+            case UDA_TYPE_UNSIGNED_SHORT:
+            case UDA_TYPE_UNSIGNED_INT:
+            case UDA_TYPE_UNSIGNED_LONG:
+            case UDA_TYPE_UNSIGNED_LONG64:
+                return 0;       // never negative
+            default:
+                THROW_IF_NOT_FLOATING_POINT(diag, data_block)
+                return apply_abs(subset, data_block);
+        }
     }
 
     if (STR_ISTARTSWITH(subset.function, "const")) {        // Constant value substitution
@@ -1285,7 +1289,9 @@ int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, con
         //-------------------------------------------------------------------------------------------------------------
         // Apply simple functions to the subset data: XML syntax function="name(dim_id=9)"
         if (subset.function[0] != '\0') {
-            apply_functions(diag, subset, data_block);
+            if (int function_err = apply_functions(diag, subset, data_block)) {
+                return function_err;
+            }
         }
 
         //-------------------------------------------------------------------------------------------------------------

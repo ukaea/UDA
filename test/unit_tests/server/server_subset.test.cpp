@@ -1041,7 +1041,7 @@ TEST_CASE("an argument of a subset function without its = or ) is refused", "[fu
 
 TEST_CASE("subset functions with a complete argument, a negative one or none", "[function_arguments]")
 {
-    for (const char* function : {"count(dim_id=0)", "count()", "count", "count(dim_id = -1)"}) {
+    for (const char* function : {"count(dim_id=0)", "count()", "count", "count( dim_id = 0 )"}) {
         CAPTURE(function);
         OwnedBlock owned;
         make_rank1(owned.db, 5, false);
@@ -1118,6 +1118,62 @@ TEST_CASE("the minimum and the maximum of data with one dimension", "[extreme_ra
             const double value = single ? *(float*)db.data : *(double*)db.data;
             CHECK(value == (least ? 50.0 : 899990.0));
         }
+    }
+}
+
+TEST_CASE("an error in a subset function is returned to the caller", "[function_errors]")
+{
+    for (const char* function : {"nonsense()", "minimum(dim_id=2)", "maximum(dim_id=-1)", "count(dim_id=2)", "count(dim_id = -1)",
+                                 "minimum(dim_id=x)",
+                                 "count(dim_id)", "rotateRZ()"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        SUBSET subset = make_subset(0, 0, 3, 1);
+        std::strcpy(subset.function, function);
+        CHECK(serverSubsetData(&db, make_action(subset), nullptr) != 0);
+    }
+}
+
+TEST_CASE("subset functions of floating point values refuse integers, but not data with no points", "[function_errors]")
+{
+    for (const char* function : {"abs()", "const(value=2)", "minimum()", "maximum()"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank1(db, 3, false);
+        std::free(db.data);
+        db.data = (char*)make_array<int>(3, -1);
+        db.data_type = UDA_TYPE_INT;
+        CHECK(apply_function(db, function) != 0);
+        CHECK(db.data_n == 3);
+        if (function[0] != 'm') {       // no points have no minimum
+            db.data_n = 0;
+            db.dims[0].dim_n = 0;
+            CHECK(apply_function(db, function) == 0);
+        }
+    }
+}
+
+TEST_CASE("dim_id names the dimension that a subset function removes", "[function_dimension]")
+{
+    for (const char* function : {"minimum(dim_id=0)", "minimum()", "minimum(dim_id=1)", "minimum( dim_id = 1 )"}) {
+        CAPTURE(function);
+        OwnedBlock owned;
+        DATA_BLOCK& db = owned.db;
+        make_rank2(db, 5, 4);
+        const auto* data = (const double*)db.data;
+        const V columns = {data[1], data[6], data[11], data[16]};
+        const V rows = {data[1], data[2]};
+        SUBSET subset = make_subset(0, 1, 3, 1);
+        std::strcpy(subset.function, function);
+        REQUIRE(serverSubsetData(&db, make_action(subset), nullptr) == 0);
+        const V& expected = std::strchr(function, '1') != nullptr ? rows : columns;
+        REQUIRE(db.rank == 1);
+        REQUIRE(db.data_n == (int)expected.size());
+        CHECK(db.dims[0].dim_n == db.data_n);
+        CHECK(V((const double*)db.data, (const double*)db.data + db.data_n) == expected);
     }
 }
 
