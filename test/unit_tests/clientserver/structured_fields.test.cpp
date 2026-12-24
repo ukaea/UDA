@@ -547,3 +547,31 @@ TEST_CASE("a malloc log is searched without the position of a released handle", 
     CHECK(position == 1);
     freeMallocLogList(&log);
 }
+
+TEST_CASE("the member that is read decides whether its type is transferred", "[structured-fields]")
+{
+    int values[3] = {1, 2, 3};
+    USERDEFINEDTYPE t;
+    initUserDefinedType(&t);
+    std::strcpy(t.name, "REPEATED");
+    t.size = sizeof(values);
+    addCompoundField(&t, field("twice", "UNDECLARED", UDA_TYPE_UNKNOWN, 0, 1, sizeof(int), 0));
+    addCompoundField(&t, field("twice", "int", UDA_TYPE_INT, 0, 1, sizeof(int), sizeof(int)));
+    addCompoundField(&t, field("node", "long", UDA_TYPE_LONG, 0, 1, sizeof(int), 2 * sizeof(int)));    // named as its structure
+    NTREE node;
+    initNTree(&node);
+    std::strcpy(node.name, "node");
+    node.userdefinedtype = &t;
+    node.data = values;
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    closeUdaError();
+
+    CHECK(getNodeStructureComponentData(&mallocs, &node, "twice") == &values[1]);
+    CHECK(udaNumErrors() == 0);
+    CHECK(getNodeStructureComponentData(&mallocs, &node, "node") == nullptr);
+    CHECK(only_error().find("Field node ") != std::string::npos);
+
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&t);
+}

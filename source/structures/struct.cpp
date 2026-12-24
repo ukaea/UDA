@@ -2564,18 +2564,15 @@ const char* getNodeStructureComponentDataDataType(LOGMALLOCLIST* logmalloclist, 
 // type held by value has no child node. (One held as a pointer looks the same as a null pointer to a structure.)
 static const COMPOUNDFIELD* untransferred_field(const NTREE* node, const char* target)
 {
-    const USERDEFINEDTYPE* type = node->userdefinedtype;
-    for (int i = 0; i < type->fieldcount; i++) {
-        const COMPOUNDFIELD& field = type->compoundfield[i];
-        if (strcmp(field.name, target) != 0) continue;
-        if (untransferred_atomic_type(field) != nullptr) return &field;
-        if (transferred_atomic_type(field) || field.pointer || !strcmp(field.type, "void")) return nullptr;
-        for (int j = 0; j < node->branches; j++) {
-            if (!strcmp(node->children[j]->name, target)) return nullptr;
-        }
-        return &field;
+    const int i = located_member(node, target);    // the one that is read: names can be repeated
+    if (i < 0) return nullptr;
+    const COMPOUNDFIELD& field = node->userdefinedtype->compoundfield[i];
+    if (untransferred_atomic_type(field) != nullptr) return &field;
+    if (transferred_atomic_type(field) || field.pointer || !strcmp(field.type, "void")) return nullptr;
+    for (int j = 0; j < node->branches; j++) {
+        if (!strcmp(node->children[j]->name, target)) return nullptr;
     }
-    return nullptr;
+    return &field;
 }
 
 // The untransferred field named by target, where findNTreeStructureComponent2 found node and lastname for it in ntree. It
@@ -2583,9 +2580,7 @@ static const COMPOUNDFIELD* untransferred_field(const NTREE* node, const char* t
 static const COMPOUNDFIELD* find_untransferred_field(LOGMALLOCLIST* logmalloclist, NTREE* ntree, const char* target,
                                                      const NTREE* node, const char* lastname)
 {
-    if (node != nullptr) {
-        return strcmp(node->name, lastname) != 0 ? untransferred_field(node, lastname) : nullptr;
-    }
+    if (node != nullptr) return untransferred_field(node, lastname);
 
     const char* separator = strpbrk(target, "./") != nullptr ? target + std::string(target).find_last_of("./") : nullptr;
     if (separator != nullptr) {
