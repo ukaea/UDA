@@ -13,6 +13,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -26,6 +27,7 @@
 #include <clientserver/udaTypes.h>
 #include <server/serverSubsetData.h>
 #include <plugins/udaPlugin.h>
+#include <structures/struct.h>
 
 #include <vector>
 
@@ -1117,6 +1119,61 @@ TEST_CASE("the minimum and the maximum of data with one dimension", "[extreme_ra
             CHECK(value == (least ? 50.0 : 899990.0));
         }
     }
+}
+
+TEST_CASE("the caller keeps its list of allocations when a structure member is extracted", "[member]")
+{
+    struct Pair {
+        int i;
+        float f[2];
+    };
+    auto* data = (Pair*)std::malloc(3 * sizeof(Pair));
+    for (int j = 0; j < 3; ++j) {
+        data[j] = {j, {10.0f + j, 20.0f + j}};
+    }
+    LOGMALLOCLIST list;
+    initLogMallocList(&list);
+    addMalloc(&list, data, 3, sizeof(Pair), "Pair");
+
+    int shape[] = {2};
+    COMPOUNDFIELD field;
+    initCompoundField(&field);
+    std::strcpy(field.name, "f");
+    field.atomictype = UDA_TYPE_FLOAT;
+    field.rank = 1;
+    field.count = 2;
+    field.shape = shape;
+    field.size = sizeof(data->f);
+    field.offset = offsetof(Pair, f);
+    USERDEFINEDTYPE type;
+    initUserDefinedType(&type);
+    type.size = sizeof(Pair);
+    type.fieldcount = 1;
+    type.compoundfield = &field;
+
+    OwnedBlock owned;
+    DATA_BLOCK& db = owned.db;
+    make_rank1(db, 3, false);
+    std::free(db.data);
+    db.data = (char*)data;
+    db.data_type = UDA_TYPE_COMPOUND;
+    db.opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    db.opaque_block = &type;
+
+    SUBSET subset = make_subset(0, 1, 3, 1);
+    std::strcpy(subset.member, "f");
+    REQUIRE(serverSubsetData(&db, make_action(subset), &list) == 0);
+    CHECK(db.data_type == UDA_TYPE_FLOAT);
+    REQUIRE(db.rank == 2);
+    CHECK(db.dims[1].dim_n == 2);
+    REQUIRE(db.data_n == 4);
+    const auto* values = (const float*)db.data;
+    CHECK(V(values, values + 4) == V{11, 12, 21, 22});
+
+    REQUIRE(list.listcount == 1);
+    CHECK(list.logmalloc[0].heap == data);
+    CHECK(data[2].i == 2);
+    freeMallocLogList(&list);
 }
 
 // The text of SS::SUBSET(...) is copied into fixed fields of the request and of the subset: text that does not fit is

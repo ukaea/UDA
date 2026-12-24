@@ -85,11 +85,18 @@ values that need more than 32 bits were cut without an error, and on macOS any v
   The defect is in the code for every platform, so upgrade all servers, and check results obtained from a server on
   macOS, or on a system with another C library. Data with two or more dimensions were not affected.
 
+**Members of structures: `SS::SUBSET(..., member="...")`.**
+- Extracting a member often ended the server process, and only members of type `double` arrived with values. Members of
+  every numeric type, and fixed-size arrays of them, are now extracted.
+- For an array of structures whose member is an array, the values now follow the dimensions of the result: that of the
+  structures comes first and varies fastest. They were in another order than the dimensions said.
+- Any other member (a pointer, a string, a nested structure) is refused with an error.
+
 **Composite signals and subsets: arguments that do not fit the signal.**
 - A time offset is refused with an error if the signal has no dimension with the number given for its time dimension, and
   so is a replaced dimension whose `to_dim` or `from_dim` does not exist.
 - A subset is refused with an error if it asks for the last element (`#`) of an empty dimension, or for the count of a
-  dimension of a scalar. So is the minimum or maximum of an empty selection, which has no value.
+  dimension that the signal does not have. So is the minimum or maximum of an empty selection, which has no value.
 - A subset function whose argument has no `=` or no closing `)` is refused with an error.
 - Asymmetric errors (`aserror`) of a composite signal, or of one of its dimensions, are refused with an error unless
   there are upper errors (`error`) of the same data type. Without them the request ended the server process, and with
