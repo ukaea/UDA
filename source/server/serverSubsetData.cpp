@@ -542,6 +542,19 @@ static bool has_value(const char* argument)
     return value != nullptr && strchr(value, ')') != nullptr;
 }
 
+// Read the number in "dim_id = number)". Returns false if there is anything else
+static bool dimension_number(const char* argument, int* dim_id)
+{
+    const char* text = strchr(argument, '=') + 1;
+    char* end = nullptr;
+    const long number = strtol(text, &end, 10);
+    if (end == text || end[strspn(end, " ")] != ')') {
+        return false;
+    }
+    *dim_id = saturate_to_int(number);
+    return true;
+}
+
 #define THROW_IF_NO_VALUE(DIAG, ARGUMENT) \
     if (!has_value(ARGUMENT)) { \
         UDA_DIAG_THROW_ERROR(DIAG, 999, "Function Syntax Error: an argument must have the form name=value and be followed by )"); \
@@ -552,20 +565,12 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     int dim_id = 0;
 
     if (data_block->rank >= 1) {
-        char* p1 = strstr(subset.function, "dim_id");
-        if (p1 != nullptr) {
-            THROW_IF_NO_VALUE(diag, p1)
-            char* p3, * p2 = strchr(p1, '=');
-            p2[0] = ' ';
-            p3 = strchr(p2, ')');
-            p3[0] = '\0';
-            if (IsNumber(p2)) {
-                dim_id = atoi(p2);
-            } else {
-                // ERROR
+        const char* argument = strstr(subset.function, "dim_id");
+        if (argument != nullptr) {
+            THROW_IF_NO_VALUE(diag, argument)
+            if (!dimension_number(argument, &dim_id)) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
             }
-        } else {
-            // ERROR
         }
     }
 
@@ -745,20 +750,12 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     int dim_id = 0;
 
     if (data_block->rank >= 1) {
-        char* p1 = strstr(subset.function, "dim_id");
-        if (p1 != nullptr) {
-            THROW_IF_NO_VALUE(diag, p1)
-            char* p3, * p2 = strchr(p1, '=');
-            p2[0] = ' ';
-            p3 = strchr(p2, ')');
-            p3[0] = '\0';
-            if (IsNumber(p2)) {
-                dim_id = atoi(p2);
-            } else {
-                // ERROR
+        const char* argument = strstr(subset.function, "dim_id");
+        if (argument != nullptr) {
+            THROW_IF_NO_VALUE(diag, argument)
+            if (!dimension_number(argument, &dim_id)) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Function Syntax Error: dim_id must be the number of a dimension");
             }
-        } else {
-            // ERROR
         }
     }
 
@@ -937,24 +934,11 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
 // Returns non-zero, with the data as they were, if the function names a dimension that cannot be counted
 int apply_count(SUBSET subset, DATA_BLOCK* data_block)
 {
-    char* p1 = strstr(subset.function, "dim_id");
+    const char* p1 = strstr(subset.function, "dim_id");
     int dim_id = 0;
-    if (p1 != nullptr) {
-        if (data_block->rank < 1 || !has_value(p1)) {
-            return 999;
-        }
-        char* p3, * p2 = strchr(p1, '=');
-        p2[0] = ' ';
-        p3 = strchr(p2, ')');
-        p3[0] = '\0';
-        if (IsNumber(p2)) {
-            dim_id = atoi(p2);
-        } else {
-            // ERROR
-        }
-        if (dim_id < 0 || dim_id >= (int)data_block->rank) {
-            return 999;
-        }
+    if (p1 != nullptr && (!has_value(p1) || !dimension_number(p1, &dim_id) || dim_id < 0 ||
+                          dim_id >= (int)data_block->rank)) {
+        return 999;
     }
     auto count = (unsigned int*)malloc(sizeof(unsigned int));
     if (p1 == nullptr) {
@@ -1211,7 +1195,7 @@ int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
 
     if (STR_ISTARTSWITH(subset.function, "count")) {        // Single scalar result
         if (apply_count(subset, data_block) != 0) {
-            UDA_DIAG_THROW_ERROR(diag, 999, "Function count: the data have no such dimension, or the argument is incomplete");
+            UDA_DIAG_THROW_ERROR(diag, 999, "Function count: the data have no such dimension, or the argument is incomplete or not a number");
         }
         return 0;
     }
@@ -1284,7 +1268,9 @@ int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, con
         //-------------------------------------------------------------------------------------------------------------
         // Apply simple functions to the subset data: XML syntax function="name(dim_id=9)"
         if (subset.function[0] != '\0') {
-            apply_functions(diag, subset, data_block);
+            if (int function_err = apply_functions(diag, subset, data_block)) {
+                return function_err;
+            }
         }
 
         //-------------------------------------------------------------------------------------------------------------
