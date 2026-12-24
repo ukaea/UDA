@@ -274,27 +274,41 @@ static int offsetInteger64(char* array, int ndata, double offset)
     return 0;
 }
 
-// Replace the compression model of a 64-bit integer dimension by its values, unless it is the linear model that the
-// corrections adjust directly (methods 0 and 4)
-static int expandInteger64Model(DIMS* dim)
+static bool isInteger(int type)
 {
-    if (!dim->compressed || dim->method == UDA_DIM_METHOD_LINEAR || dim->method == UDA_DIM_METHOD_LINEAR_FMA ||
-        (dim->data_type != UDA_TYPE_LONG64 && dim->data_type != UDA_TYPE_UNSIGNED_LONG64)) {
-        return 0;
+    switch (type) {
+        case UDA_TYPE_CHAR:
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_INT:
+        case UDA_TYPE_LONG:
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_CHAR:
+        case UDA_TYPE_UNSIGNED_SHORT:
+        case UDA_TYPE_UNSIGNED_INT:
+        case UDA_TYPE_UNSIGNED_LONG:
+        case UDA_TYPE_UNSIGNED_LONG64:
+            return true;
+        default:
+            return false;
     }
+}
+
+// Replace the model of a compressed dimension by its values
+static int expandModel(DIMS* dim)
+{
     if (int err = expandDim(dim)) {
         UDA_THROW_ERROR(err, "Invalid compressed dimension model supplied by the data source");
     }
     return 0;
 }
 
-// Calibrate a compressed dimension by changing the origins and steps of its model, if that gives exactly the values
-// that calibrating the array gives. For floating point types it may not: each value would be rounded differently.
-// Returns false, with the dimension unchanged, if its values have to be calibrated instead.
-static bool calibrateModel(DIMS* dim, const DIMCALIBRATION& cal)
+// Correct a compressed dimension (factor * x + offset) by changing the origins and steps of its model, if that gives
+// exactly the values that correcting the array gives. For floating point types it may not: each value would be rounded
+// differently. Returns false, with the dimension unchanged, if its values have to be corrected instead.
+static bool correctModel(DIMS* dim, double factor, double offset)
 {
     const bool domains = dim->method == 1 || dim->method == 3;
-    if (cal.invert || dim->dim_n <= 0 || dim->method == 2 || validateDim(dim) != 0) {
+    if (dim->dim_n <= 0 || dim->method == 2 || validateDim(dim) != 0) {
         return false;
     }
 
@@ -306,24 +320,24 @@ static bool calibrateModel(DIMS* dim, const DIMCALIBRATION& cal)
         const size_t bytes = elements * getSizeOf((UDA_TYPE)dim->data_type);
         origins.assign(dim->offs, dim->offs + bytes);
         steps.assign(dim->ints, dim->ints + bytes);
-        applyCalibration(dim->data_type, (int)elements, cal.factor, cal.offset, 0, origins.data());
-        applyCalibration(dim->data_type, (int)elements, cal.factor, 0.0, 0, steps.data());
+        applyCalibration(dim->data_type, (int)elements, factor, offset, 0, origins.data());
+        applyCalibration(dim->data_type, (int)elements, factor, 0.0, 0, steps.data());
         corrected.offs = origins.data();
         corrected.ints = steps.data();
     } else if (dim->data_type == UDA_TYPE_FLOAT) {
         float origin = (float)dim->dim0;
         float step = (float)dim->diff;
-        applyCalibration(UDA_TYPE_FLOAT, 1, cal.factor, cal.offset, 0, (char*)&origin);
-        applyCalibration(UDA_TYPE_FLOAT, 1, cal.factor, 0.0, 0, (char*)&step);
+        applyCalibration(UDA_TYPE_FLOAT, 1, factor, offset, 0, (char*)&origin);
+        applyCalibration(UDA_TYPE_FLOAT, 1, factor, 0.0, 0, (char*)&step);
         corrected.dim0 = origin;
         corrected.diff = step;
     } else {
-        applyCalibration(UDA_TYPE_DOUBLE, 1, cal.factor, cal.offset, 0, (char*)&corrected.dim0);
-        applyCalibration(UDA_TYPE_DOUBLE, 1, cal.factor, 0.0, 0, (char*)&corrected.diff);
+        applyCalibration(UDA_TYPE_DOUBLE, 1, factor, offset, 0, (char*)&corrected.dim0);
+        applyCalibration(UDA_TYPE_DOUBLE, 1, factor, 0.0, 0, (char*)&corrected.diff);
     }
 
     const bool exact = correctedModelIsExact(dim, &corrected, [&](char* values, int n) {
-        applyCalibration(dim->data_type, n, cal.factor, cal.offset, 0, values);
+        applyCalibration(dim->data_type, n, factor, offset, 0, values);
         return true;
     });
     if (exact) {
@@ -339,15 +353,38 @@ static bool calibrateModel(DIMS* dim, const DIMCALIBRATION& cal)
 static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
 {
     if (dim->compressed) {
-        if (calibrateModel(dim, cal)) {
+        if (!cal.invert && correctModel(dim, cal.factor, cal.offset)) {
             return 0;
         }
-        if (int err = expandDim(dim)) {
-            UDA_THROW_ERROR(err, "Invalid compressed dimension model supplied by the data source");
+        if (int err = expandModel(dim)) {
+            return err;
         }
     }
     applyCalibration(dim->data_type, dim->dim_n, cal.factor, cal.offset, cal.invert, dim->dim);
     return 0;
+}
+
+// Add a time offset to an integer dimension. The fraction of the offset is dropped, whatever the form of the dimension.
+static int offsetIntegerDim(DIMS* dim, double offset)
+{
+    const double whole = std::trunc(offset);
+    if (dim->compressed) {
+        if (correctModel(dim, 1.0, whole)) {
+            return 0;
+        }
+        if (int err = expandModel(dim)) {
+            return err;
+        }
+    }
+    switch (dim->data_type) {
+        case UDA_TYPE_LONG64:
+            return offsetInteger64<int64_t>(dim->dim, dim->dim_n, whole);
+        case UDA_TYPE_UNSIGNED_LONG64:
+            return offsetInteger64<uint64_t>(dim->dim, dim->dim_n, whole);
+        default:
+            applyCalibration(dim->data_type, dim->dim_n, 1.0, whole, 0, dim->dim);
+            return 0;
+    }
 }
 
 int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
@@ -359,14 +396,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
 
     float* fp;
     double* dp;
-    char* cp;
-    short* sp;
-    int* ip;
-    long* lp;
-    unsigned char* uc;
-    unsigned short* us;
-    unsigned int* up;
-    unsigned long* ul;
 
     UDA_LOG(UDA_LOG_DEBUG, "Applying XML\n");
 
@@ -523,8 +552,12 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
 
                 if (actions.action[i].timeoffset.method == 0 && actions.action[i].timeoffset.offset != (double)0.0E0) {
 
-                    if (int model_err = expandInteger64Model(&data_block->dims[data_block->order])) {
-                        return model_err;
+                    if (isInteger(data_block->dims[data_block->order].data_type)) {
+                        if (int offset_err = offsetIntegerDim(&data_block->dims[data_block->order],
+                                                              actions.action[i].timeoffset.offset)) {
+                            return offset_err;
+                        }
+                        break;
                     }
 
                     if (data_block->dims[data_block->order].compressed) {
@@ -558,54 +591,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                             dp[ii] = dp[ii] + actions.action[i].timeoffset.offset;
                                         }
                                         break;
-                                    case UDA_TYPE_CHAR:
-                                        cp = data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            cp[ii] = cp[ii] + (char)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_SHORT:
-                                        sp = (short*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            sp[ii] = sp[ii] + (short)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_INT:
-                                        ip = (int*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            ip[ii] = ip[ii] + (int)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_LONG:
-                                        lp = (long*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            lp[ii] = lp[ii] + (long)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_CHAR:
-                                        uc = (unsigned char*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            uc[ii] = uc[ii] + (unsigned char)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_SHORT:
-                                        us = (unsigned short*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            us[ii] = us[ii] + (unsigned short)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_INT:
-                                        up = (unsigned int*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            up[ii] = up[ii] + (unsigned int)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_LONG:
-                                        ul = (unsigned long*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            ul[ii] = ul[ii] + (unsigned long)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
                                     default:
                                         break;
                                 }
@@ -626,54 +611,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                             dp[ii] = dp[ii] + actions.action[i].timeoffset.offset;
                                         }
                                         break;
-                                    case UDA_TYPE_CHAR:
-                                        cp = (char*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            cp[ii] = cp[ii] + (char)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_SHORT:
-                                        sp = (short*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            sp[ii] = sp[ii] + (short)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_INT:
-                                        ip = (int*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            ip[ii] = ip[ii] + (int)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_LONG:
-                                        lp = (long*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            lp[ii] = lp[ii] + (long)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_CHAR:
-                                        uc = (unsigned char*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            uc[ii] = uc[ii] + (unsigned char)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_SHORT:
-                                        us = (unsigned short*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            us[ii] = us[ii] + (unsigned short)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_INT:
-                                        up = (unsigned int*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            up[ii] = up[ii] + (unsigned int)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_LONG:
-                                        ul = (unsigned long*)data_block->dims[data_block->order].offs;
-                                        for (ii = 0; ii < data_block->dims[data_block->order].udoms; ii++) {
-                                            ul[ii] = ul[ii] + (unsigned long)actions.action[i].timeoffset.offset;
-                                        }
-                                        break;
                                     default:
                                         break;
                                 }
@@ -688,38 +625,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                     case UDA_TYPE_DOUBLE:
                                         dp = (double*)data_block->dims[data_block->order].offs;
                                         dp[0] = dp[0] + actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_CHAR:
-                                        cp = (char*)data_block->dims[data_block->order].offs;
-                                        cp[0] = cp[0] + (char)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_SHORT:
-                                        sp = (short*)data_block->dims[data_block->order].offs;
-                                        sp[0] = sp[0] + (short)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_INT:
-                                        ip = (int*)data_block->dims[data_block->order].offs;
-                                        ip[0] = ip[0] + (int)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_LONG:
-                                        lp = (long*)data_block->dims[data_block->order].offs;
-                                        lp[0] = lp[0] + (long)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_CHAR:
-                                        uc = (unsigned char*)data_block->dims[data_block->order].offs;
-                                        uc[0] = uc[0] + (unsigned char)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_SHORT:
-                                        us = (unsigned short*)data_block->dims[data_block->order].offs;
-                                        us[0] = us[0] + (unsigned short)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_INT:
-                                        up = (unsigned int*)data_block->dims[data_block->order].offs;
-                                        up[0] = up[0] + (unsigned int)actions.action[i].timeoffset.offset;
-                                        break;
-                                    case UDA_TYPE_UNSIGNED_LONG:
-                                        ul = (unsigned long*)data_block->dims[data_block->order].offs;
-                                        ul[0] = ul[0] + (unsigned long)actions.action[i].timeoffset.offset;
                                         break;
                                     default:
                                         break;
@@ -755,67 +660,6 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                     dp[ii] = actions.action[i].timeoffset.offset + dp[ii];
                                 }
                                 break;
-                            case UDA_TYPE_CHAR:
-                                cp = (char*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    cp[ii] = (char)actions.action[i].timeoffset.offset + cp[ii];
-                                }
-                                break;
-                            case UDA_TYPE_SHORT:
-                                sp = (short*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    sp[ii] = (short)actions.action[i].timeoffset.offset + sp[ii];
-                                }
-                                break;
-                            case UDA_TYPE_INT:
-                                ip = (int*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    ip[ii] = (int)actions.action[i].timeoffset.offset + ip[ii];
-                                }
-                                break;
-                            case UDA_TYPE_LONG:
-                                lp = (long*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    lp[ii] = (long)actions.action[i].timeoffset.offset + lp[ii];
-                                }
-                                break;
-                            case UDA_TYPE_UNSIGNED_CHAR:
-                                uc = (unsigned char*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    uc[ii] = (unsigned char)actions.action[i].timeoffset.offset + uc[ii];
-                                }
-                                break;
-                            case UDA_TYPE_UNSIGNED_SHORT:
-                                us = (unsigned short*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    us[ii] = (unsigned short)actions.action[i].timeoffset.offset + us[ii];
-                                }
-                                break;
-                            case UDA_TYPE_UNSIGNED_INT:
-                                up = (unsigned int*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    up[ii] = (unsigned int)actions.action[i].timeoffset.offset + up[ii];
-                                }
-                                break;
-                            case UDA_TYPE_UNSIGNED_LONG:
-                                ul = (unsigned long*)data_block->dims[data_block->order].dim;
-                                for (ii = 0; ii < ndata; ii++) {
-                                    ul[ii] = (unsigned long)actions.action[i].timeoffset.offset + ul[ii];
-                                }
-                                break;
-                            case UDA_TYPE_LONG64:
-                                if (int offset_err = offsetInteger64<int64_t>(data_block->dims[data_block->order].dim, ndata,
-                                                                              actions.action[i].timeoffset.offset)) {
-                                    return offset_err;
-                                }
-                                break;
-                            case UDA_TYPE_UNSIGNED_LONG64:
-                                if (int offset_err = offsetInteger64<uint64_t>(data_block->dims[data_block->order].dim, ndata,
-                                                                               actions.action[i].timeoffset.offset)) {
-                                    return offset_err;
-                                }
-                                break;
-
                             default:
                                 break;
                         }

@@ -477,3 +477,71 @@ TEST_CASE("the calibration of an invalid dimension model is an error", "[applyXM
     free(db.dims[0].ints);
     release(db);
 }
+
+namespace {
+
+template <typename T>
+void check_offset_axis(int type)
+{
+    for (int method = -1; method <= 4; method++) {
+        for (double offset : {5.0, 5.75}) {
+            CAPTURE(type, method, offset);
+            DATA_BLOCK db = make_dimension<T>(type, method, 10, 2, 4);
+            ACTION action = time_offset(offset);
+            CHECK(apply(db, action) == 0);
+            CHECK(take_dimension<T>(db) == std::vector<T>{15, 17, 19, 21});
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("a time offset loses its fraction for an integer dimension of any form", "[applyXML]")
+{
+    closeUdaError();
+    check_offset_axis<signed char>(UDA_TYPE_CHAR);
+    check_offset_axis<short>(UDA_TYPE_SHORT);
+    check_offset_axis<int>(UDA_TYPE_INT);
+    check_offset_axis<long>(UDA_TYPE_LONG);
+    check_offset_axis<int64_t>(UDA_TYPE_LONG64);
+    check_offset_axis<unsigned char>(UDA_TYPE_UNSIGNED_CHAR);
+    check_offset_axis<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
+    check_offset_axis<unsigned int>(UDA_TYPE_UNSIGNED_INT);
+    check_offset_axis<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+    check_offset_axis<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
+
+    // The spacing stays even across zero
+    for (int method = -1; method <= 4; method++) {
+        CAPTURE(method);
+        ACTION action = time_offset(0.5);
+        DATA_BLOCK db = make_dimension<int>(UDA_TYPE_INT, method, -3, 2, 4);
+        CHECK(apply(db, action) == 0);
+        CHECK(take_dimension<int>(db) == std::vector<int>{-3, -1, 1, 3});
+        db = make_dimension<int64_t>(UDA_TYPE_LONG64, method, -3, 2, 4);
+        CHECK(apply(db, action) == 0);
+        CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{-3, -1, 1, 3});
+    }
+    CHECK(errors_reported() == 0);
+}
+
+TEST_CASE("a time offset is not lost on a linear model of large 64-bit integers", "[applyXML]")
+{
+    constexpr int64_t large = INT64_C(1) << 53;        // the next integer is not a double
+    for (int method : {0, 4}) {
+        CAPTURE(method);
+        ACTION action = time_offset(1.0);
+        DATA_BLOCK db = make_dimension<int64_t>(UDA_TYPE_LONG64, method, static_cast<double>(large), 2, 3);
+        CHECK(apply(db, action) == 0);
+        CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{large + 1, large + 3, large + 5});
+    }
+}
+
+TEST_CASE("a linear integer model stays compressed after a time offset", "[applyXML]")
+{
+    DATA_BLOCK db = make_dimension<int>(UDA_TYPE_INT, 0, 10, 2, 100000);
+    ACTION action = time_offset(-20.5);
+    CHECK(apply(db, action) == 0);
+    CHECK(db.dims[0].compressed == 1);
+    CHECK(db.dims[0].dim0 == -10.0);
+    release(db);
+}
