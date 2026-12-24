@@ -1,6 +1,7 @@
 #ifndef UDA_STRUCTURES_SIZEUSERDEFINEDDATA_H
 #define UDA_STRUCTURES_SIZEUSERDEFINEDDATA_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include <structures/genStructs.h>
@@ -27,6 +28,18 @@ extern "C" {
  */
 LIBRARY_API size_t udaSizeOfUserDefinedData(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
                                             USERDEFINEDTYPE* userdefinedtype, void* data, int data_n);
+
+/**
+ * Look for a structure that is refused on this platform (untransferredFields.h) among the data that would be sent. The
+ * arguments are those of udaSizeOfUserDefinedData. Definitions that the data do not use are not looked at.
+ *
+ * @param type Set to the definition of the structure that is refused.
+ * @param field Set to the field it is refused for.
+ * @return Whether there is one. Always false on Linux.
+ */
+bool udaFindRefusedField(LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST* userdefinedtypelist,
+                         USERDEFINEDTYPE* userdefinedtype, void* data, int data_n, const USERDEFINEDTYPE** type,
+                         const COMPOUNDFIELD** field);
 
 #ifdef __cplusplus
 }

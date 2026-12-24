@@ -4,6 +4,7 @@
 #endif
 
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <clientserver/udaErrors.h>
 #include <clientserver/udaDefines.h>
 #include <clientserver/errorLog.h>
+#include <clientserver/errorLogInternal.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/userid.h>
 #include <clientserver/printStructs.h>
@@ -510,6 +512,17 @@ int readBatchFailureIndex(XDR* input, int num_requests, bool collect, bool* desy
     return index;
 }
 
+// Whether the first error recorded since the stack held `mark` of them is that a structure was refused on macOS
+// (structures/untransferredFields.h)
+static bool isStructureRefused(int mark)
+{
+    auto errors = std::make_unique<UDA_ERROR_STACK>();
+    errors->nerrors = 0;
+    concatUdaError(errors.get());
+    return mark >= 0 && static_cast<unsigned int>(mark) < errors->nerrors &&
+           errors->idamerror[mark].code == UDA_STRUCTURE_ERR_REFUSED;
+}
+
 // Reads the reply to a request sent with CLIENTFLAG_BATCH_REPLY (docs/protocol/protocol-11.md): the data block
 // list, one block per request in request order, then, if metadata was requested, one slot per block, then the
 // hierarchical data of the blocks that succeeded. A block with errcode != 0 is a failed request and carries no data;
@@ -557,7 +570,20 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
         copyClientBlock(&data_block->client_block, client_flags);
         data_block->client_block.get_meta = data_block->data_source != nullptr;
         if (data_block->errcode == 0) { // A failed request has no hierarchical data
+            const int errors_before = udaNumErrors();
             err = fetchHierarchicalData(input, data_block, log_struct_list, private_flags, malloc_source, version);
+            if (err != 0 && collect && isStructureRefused(errors_before)) {
+                // The fault is in the data of this request and the stream is in step: each of the others is received
+                // from the start of a record. Its block becomes that of a failed request
+                char message[STRING_LENGTH];
+                udaDiscardErrorsSince(errors_before, message, sizeof(message));
+                udaFree(handle);
+                data_block->handle = handle;
+                copyClientBlock(&data_block->client_block, client_flags);
+                data_block->errcode = UDA_STRUCTURE_ERR_REFUSED;
+                snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s", message);
+                err = 0;
+            }
         }
     }
 

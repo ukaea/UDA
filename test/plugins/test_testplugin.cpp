@@ -2679,3 +2679,22 @@ TEST_CASE( "Test capnp complex number serialisation", "[plugins][TESTPLUGIN]" )
     REQUIRE( array[3].real == Approx(6.0) );
 }
 #endif // CAPNP_ENABLED
+
+#ifdef __APPLE__
+TEST_CASE( "Structures with an unsigned long long field are refused on macOS", "[plugins][TESTPLUGIN]" )
+{
+#include "setup.inc"
+
+    for (const char* request : {"TESTPLUGIN::test61()", "TESTPLUGIN::test62()"}) {
+        CAPTURE( request );
+        const int handle = idamGetAPI(request, "");
+        REQUIRE( getIdamErrorCode(handle) == UDA_STRUCTURE_ERR_REFUSED );
+        REQUIRE( std::string(getIdamErrorMsg(handle)).find("is refused: its field ") != std::string::npos );
+
+        // The connection serves the next request
+        const int next = idamGetAPI("TESTPLUGIN::test1()", "");
+        REQUIRE( getIdamErrorCode(next) == 0 );
+        udaFree(next);
+    }
+}
+#endif

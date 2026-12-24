@@ -168,4 +168,7 @@
 #define UDA_TLS_ERR_HANDSHAKE_FAILED            711
 #define UDA_TLS_ERR_HOSTNAME_MISMATCH           712
 
+// A structure with an unsigned long long field, which UDA does not transfer to or from macOS
+#define UDA_STRUCTURE_ERR_REFUSED               720
+
 #endif // UDA_CLIENTSERVER_UDAERRORS_H

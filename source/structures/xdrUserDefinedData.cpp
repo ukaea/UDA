@@ -70,6 +70,13 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
     if (!passdata) return rc;
 
+    // Refused before any of its fields. A server has looked already, before it began to reply (udaFindRefusedField)
+    if (const COMPOUNDFIELD* refused = refused_field(*userdefinedtype)) {
+        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", UDA_STRUCTURE_ERR_REFUSED,
+                     refused_reason(*userdefinedtype, *refused).c_str());
+        return 0;
+    }
+
     // If the recursive depth is too large then perhaps an infinite loop is in play!
 
     if (recursiveDepth++ > MAXRECURSIVEDEPTH) {
@@ -1507,6 +1514,12 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                     // Must be a voided atomic type
 
+                    if (REFUSES_UNSIGNED_LONG64 && named_unsigned_long64(type)) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", UDA_STRUCTURE_ERR_REFUSED,
+                                     refused_reason(*userdefinedtype, userdefinedtype->compoundfield[j]).c_str());
+                        rc = 0;
+                        break;
+                    }
                     if (gettypeof(type) != UDA_TYPE_UNKNOWN) {
                         char* z = (char*)*p;
                         rc = rc && xdrAtomicData(logmalloclist, xdrs, type, count, size, &z);        // Must be an Atomic Type

@@ -7,6 +7,9 @@
 #include <clientserver/udaTypes.h>
 
 #include <cstring>
+#ifndef _WIN32
+#  include <strings.h>
+#endif
 #include <string>
 
 #include "genStructs.h"
@@ -54,16 +57,56 @@ inline std::string untransferred_reason(const COMPOUNDFIELD& field)
     const char* atomic = untransferred_atomic_type(field);
     const std::string type = atomic != nullptr ? atomic : field.type;
     std::string reason = "UDA does not transfer this type in structures: the server plugin should ";
-    if (field.atomictype == UDA_TYPE_LONG) {
+    if (field.atomictype == UDA_TYPE_LONG || field.atomictype == UDA_TYPE_UNSIGNED_LONG) {
         reason += "use long long";
-    } else if (field.atomictype == UDA_TYPE_UNSIGNED_LONG) {
-        reason += "use unsigned long long";
     } else if (atomic != nullptr) {
         reason += "use an array of float or double";
     } else {
         reason += "declare it, or use a type such as long long";
     }
     return "Field " + std::string(field.name) + " has type " + type + ". " + reason;
+}
+
+// unsigned long long on macOS
+//
+// A macOS sender leaves these fields out, and nothing it sends says so. A reader on macOS therefore cannot know where the
+// fields that follow are, and a sender cannot know whether its reader does. A structure that has one is refused on macOS by
+// both, rather than read with values that may be wrong. On Linux the fields are sent and received.
+
+#ifdef __APPLE__
+constexpr bool REFUSES_UNSIGNED_LONG64 = true;
+#else
+constexpr bool REFUSES_UNSIGNED_LONG64 = false;
+#endif
+
+// The names by which gettypeof() knows the type on Linux
+inline bool named_unsigned_long64(const char* type)
+{
+    return !strcasecmp(type, "unsigned long long") || !strcasecmp(type, "unsigned long long *") ||
+           !strcasecmp(type, "ULONG64") || !strcasecmp(type, "ULONG64 *") || !strcasecmp(type, "unsigned long64") ||
+           !strcasecmp(type, "unsigned long64 *");
+}
+
+// The first field for which the structure is refused, or null. (On macOS gettypeof() does not know the type, so a plugin
+// that uses it gives the field no atomic type.)
+inline const COMPOUNDFIELD* refused_field(const USERDEFINEDTYPE& type)
+{
+    if (!REFUSES_UNSIGNED_LONG64) return nullptr;
+    for (int i = 0; i < type.fieldcount; i++) {
+        const COMPOUNDFIELD& field = type.compoundfield[i];
+        if (field.atomictype == UDA_TYPE_UNSIGNED_LONG64 ||
+            (!transferred_atomic_type(field) && named_unsigned_long64(field.type))) {
+            return &field;
+        }
+    }
+    return nullptr;
+}
+
+inline std::string refused_reason(const USERDEFINEDTYPE& type, const COMPOUNDFIELD& field)
+{
+    return "Structure " + std::string(type.name) + " is refused: its field " + field.name +
+           " is unsigned long long, which UDA does not transfer in structures to or from macOS. Use long long in the server"
+           " plugin, or read it with a client on Linux from a server on Linux";
 }
 
 #endif // UDA_STRUCTURES_UNTRANSFERREDFIELDS_H

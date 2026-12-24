@@ -6,9 +6,11 @@
 
 #include <clientserver/errorLog.h>
 #include <clientserver/udaDefines.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
 #include <structures/genStructs.h>
+#include <structures/sizeUserDefinedData.h>
 #include <structures/struct.h>
 #include <structures/xdrUserDefinedData.h>
 
@@ -94,7 +96,7 @@ struct Case
 const Case CASES[] = {
     {"long", UDA_TYPE_LONG, "type long.", "use long long"},
     {"int", UDA_TYPE_LONG, "type long.", "use long long"},    // the name udaNameType() gives
-    {"unsigned long", UDA_TYPE_UNSIGNED_LONG, "type unsigned long.", "use unsigned long long"},
+    {"unsigned long", UDA_TYPE_UNSIGNED_LONG, "type unsigned long.", "use long long"},
     {"COMPLEX", UDA_TYPE_COMPLEX, "type COMPLEX.", "float or double"},
     {"DCOMPLEX", UDA_TYPE_DCOMPLEX, "type DCOMPLEX.", "float or double"},
     {"UNDECLARED", UDA_TYPE_UNKNOWN, "type UNDECLARED.", "long long"},
@@ -246,4 +248,275 @@ TEST_CASE("a field of a type that is not transferred is an error to read, and th
         printNodeStructure(&r.mallocs, r.tree);
         CHECK(udaNumErrors() == 0);
     }
+}
+
+// unsigned long long. On macOS a structure with such a field is refused, by who sends it and by who reads it: a sender on
+// macOS leaves the field out and the reader is not told. On Linux it is sent and received.
+
+namespace {
+
+#ifdef __APPLE__
+constexpr bool REFUSED = true;
+#else
+constexpr bool REFUSED = false;
+#endif
+
+constexpr unsigned long long LARGE = 0xFEDCBA9876543210ULL;
+
+struct Held
+{
+    int number;
+    unsigned long long value;
+};
+
+struct Holder
+{
+    int before;
+    Held held;          // by value
+    Held* pointer;      // to an array of two
+    void* opaque;       // to unsigned long long
+    unsigned long long own;
+    unsigned long long* own_pointer;
+    int after;
+};
+
+enum class Form { None, Scalar, Pointer, NullPointer, HeldByValue, PointerToHeld, NullPointerToHeld, Opaque, NoAtomicType };
+
+struct Refusal
+{
+    LOGMALLOCLIST mallocs;
+    USERDEFINEDTYPELIST types;
+    Holder in = {};
+
+    // `atomic` is the atomic type of the fields: with that of long long every platform sends what Linux sends
+    explicit Refusal(Form form, int atomic = UDA_TYPE_UNSIGNED_LONG64)
+    {
+        initLogMallocList(&mallocs);
+        initUserDefinedTypeList(&types);
+        const std::string type = atomic == UDA_TYPE_LONG64 ? "long long" : "unsigned long long";
+
+        USERDEFINEDTYPE held;
+        initUserDefinedType(&held);
+        std::strcpy(held.name, "HELD");
+        held.size = sizeof(Held);
+        addCompoundField(&held, field("number", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(Held, number)));
+        addCompoundField(&held, field("value", type.c_str(), atomic, 0, 1, 8, offsetof(Held, value)));
+        addUserDefinedType(&types, held);    // defined always, and used by some
+
+        USERDEFINEDTYPE t;
+        initUserDefinedType(&t);
+        std::strcpy(t.name, "UNSIGNED64");
+        t.size = sizeof(Holder);
+        addCompoundField(&t, field("before", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(Holder, before)));
+        in = {11, {1, LARGE}, nullptr, nullptr, LARGE, nullptr, 22};
+        switch (form) {
+            case Form::None:
+                break;
+            case Form::Scalar:
+                addCompoundField(&t, field("own", type.c_str(), atomic, 0, 1, 8, offsetof(Holder, own)));
+                break;
+            case Form::NoAtomicType:
+                addCompoundField(&t, field("own", type.c_str(), UDA_TYPE_UNKNOWN, 0, 1, 8, offsetof(Holder, own)));
+                break;
+            case Form::Pointer:
+                in.own_pointer = static_cast<unsigned long long*>(calloc(2, 8));
+                in.own_pointer[1] = LARGE;
+                addMalloc(&mallocs, in.own_pointer, 2, 8, type.c_str());
+                [[fallthrough]];
+            case Form::NullPointer:
+                addCompoundField(&t, field("own_pointer", (type + " *").c_str(), atomic, 1, 1, sizeof(void*),
+                                           offsetof(Holder, own_pointer)));
+                break;
+            case Form::HeldByValue:
+                addCompoundField(&t, field("held", "HELD", UDA_TYPE_UNKNOWN, 0, 1, sizeof(Held), offsetof(Holder, held)));
+                break;
+            case Form::PointerToHeld:
+                in.pointer = static_cast<Held*>(calloc(2, sizeof(Held)));
+                in.pointer[1].value = LARGE;
+                addMalloc(&mallocs, in.pointer, 2, sizeof(Held), "HELD");
+                [[fallthrough]];
+            case Form::NullPointerToHeld:
+                addCompoundField(&t, field("pointer", "HELD", UDA_TYPE_UNKNOWN, 1, 1, sizeof(void*), offsetof(Holder, pointer)));
+                break;
+            case Form::Opaque:
+                in.opaque = calloc(2, 8);
+                addMalloc(&mallocs, in.opaque, 2, 8, "unsigned long long");
+                addCompoundField(&t, field("opaque", "void", UDA_TYPE_UNKNOWN, 1, 1, sizeof(void*), offsetof(Holder, opaque)));
+                break;
+        }
+        addCompoundField(&t, field("after", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(Holder, after)));
+        addUserDefinedType(&types, t);
+    }
+    Refusal(const Refusal&) = delete;
+    Refusal& operator=(const Refusal&) = delete;
+    ~Refusal()
+    {
+        freeMallocLogList(&mallocs);
+        freeUserDefinedTypeList(&types);
+        closeUdaError();
+    }
+};
+
+// The fields of long long in a definition become unsigned long long
+void make_unsigned(USERDEFINEDTYPELIST* types)
+{
+    for (int i = 0; i < types->listCount; ++i) {
+        for (int j = 0; j < types->userdefinedtype[i].fieldcount; ++j) {
+            COMPOUNDFIELD& f = types->userdefinedtype[i].compoundfield[j];
+            if (f.atomictype == UDA_TYPE_LONG64) {
+                f.atomictype = UDA_TYPE_UNSIGNED_LONG64;
+                std::strcpy(f.type, f.pointer ? "unsigned long long *" : "unsigned long long");
+            }
+        }
+    }
+}
+
+void check_refusal(const char* structure, const char* name)
+{
+    REQUIRE(udaNumErrors() >= 1);
+    auto errors = std::make_unique<UDA_ERROR_STACK>();
+    concatUdaError(errors.get());
+    closeUdaError();
+    CHECK(errors->idamerror[0].code == UDA_STRUCTURE_ERR_REFUSED);
+    const std::string message = errors->idamerror[0].msg;
+    INFO(message);
+    CHECK(message.find(std::string("Structure ") + structure + " ") != std::string::npos);
+    CHECK(message.find(std::string("field ") + name + " ") != std::string::npos);
+    CHECK(message.find("Use long long") != std::string::npos);
+    CHECK(message.find("client on Linux from a server on Linux") != std::string::npos);
+}
+
+struct Expected
+{
+    Form form;
+    bool refused;    // on macOS
+    const char* structure;
+    const char* name;
+};
+
+const Expected FORMS[] = {
+    {Form::None, false, "", ""},    // the definition of HELD is sent, and no data of it
+    {Form::Scalar, true, "UNSIGNED64", "own"},
+    {Form::NoAtomicType, true, "UNSIGNED64", "own"},
+    {Form::Pointer, true, "UNSIGNED64", "own_pointer"},
+    {Form::NullPointer, true, "UNSIGNED64", "own_pointer"},
+    {Form::HeldByValue, true, "HELD", "value"},
+    {Form::PointerToHeld, true, "HELD", "value"},
+    {Form::NullPointerToHeld, false, "", ""},
+    {Form::Opaque, true, "UNSIGNED64", "opaque"},
+};
+
+} // namespace
+
+TEST_CASE("a sender on macOS refuses a structure with an unsigned long long field, before it sends any", "[structured-fields]")
+{
+    const Expected c = GENERATE(from_range(std::begin(FORMS), std::end(FORMS)));
+    CAPTURE(static_cast<int>(c.form));
+    Refusal r(c.form);
+    const bool refused = REFUSED && c.refused;
+
+    const USERDEFINEDTYPE* type = nullptr;
+    const COMPOUNDFIELD* found = nullptr;
+    CHECK(udaFindRefusedField(&r.mallocs, &r.types, findUserDefinedType(&r.types, "UNSIGNED64", 0), &r.in, 1, &type,
+                              &found) == refused);
+    if (refused) {
+        REQUIRE(found != nullptr);
+        CHECK(std::string(type->name) == c.structure);
+        CHECK(std::string(found->name) == c.name);
+    }
+
+    // The codec refuses as well, for those who send without asking first
+    Wire wire;
+    CHECK((run(&wire.xdrs, &r.mallocs, &r.types, &r.in, UDA_PROTOCOL_2_10, nullptr) != 0) == !refused);
+    if (refused) check_refusal(c.structure, c.name);
+}
+
+TEST_CASE("a reader on macOS refuses a structure with an unsigned long long field", "[structured-fields]")
+{
+    const Expected c = GENERATE(from_range(std::begin(FORMS), std::end(FORMS)));
+    if (c.form == Form::NoAtomicType || (REFUSED && c.form == Form::Opaque)) return;    // cannot be sent here
+    CAPTURE(static_cast<int>(c.form));
+    Refusal r(c.form, UDA_TYPE_LONG64);
+    Wire wire;
+    REQUIRE(run(&wire.xdrs, &r.mallocs, &r.types, &r.in, UDA_PROTOCOL_2_10, nullptr));
+    wire.rewind_for_decode();
+    make_unsigned(&r.types);
+
+    LOGMALLOCLIST received;
+    initLogMallocList(&received);
+    Holder out = {};
+    NTREE* tree = nullptr;
+    const bool refused = REFUSED && c.refused;
+    CHECK((run(&wire.xdrs, &received, &r.types, &out, UDA_PROTOCOL_2_10, &tree) != 0) == !refused);
+    if (refused) {
+        check_refusal(c.structure, c.name);
+    } else {
+        CHECK(out.before == 11);
+        CHECK(out.after == 22);
+        if (c.form == Form::Scalar) CHECK(out.own == LARGE);
+        if (c.form == Form::Pointer) CHECK(out.own_pointer[1] == LARGE);
+        if (c.form == Form::HeldByValue) CHECK(out.held.value == LARGE);
+        if (c.form == Form::PointerToHeld) CHECK(out.pointer[1].value == LARGE);
+        CHECK(udaNumErrors() == 0);
+    }
+    freeMallocLogList(&received);
+
+    // The next structure is read as before: the nesting level was restored
+    Refusal next(Form::None);
+    Wire again;
+    REQUIRE(run(&again.xdrs, &next.mallocs, &next.types, &next.in, UDA_PROTOCOL_2_10, nullptr));
+}
+
+TEST_CASE("a pointer field with no data is null, whatever its type", "[structured-fields]")
+{
+    struct WithPointer
+    {
+        int before;
+        void* pointer;
+        int after;
+    };
+    const auto [type, atomic, logged] = GENERATE(table<const char*, int, bool>({{"int *", UDA_TYPE_INT, false},
+                                                                                {"float *", UDA_TYPE_FLOAT, false},
+                                                                                {"void", UDA_TYPE_UNKNOWN, false},
+                                                                                {"UNDECLARED *", UDA_TYPE_UNKNOWN, true},
+                                                                                {"UNDECLARED *", UDA_TYPE_ENUM, true}}));
+    CAPTURE(type, atomic);
+    LOGMALLOCLIST sent, received;
+    initLogMallocList(&sent);
+    initLogMallocList(&received);
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    USERDEFINEDTYPE t;
+    initUserDefinedType(&t);
+    std::strcpy(t.name, "UNSIGNED64");
+    t.size = sizeof(WithPointer);
+    addCompoundField(&t, field("before", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(WithPointer, before)));
+    addCompoundField(&t, field("pointer", type, atomic, 1, 1, sizeof(void*), offsetof(WithPointer, pointer)));
+    addCompoundField(&t, field("after", "int", UDA_TYPE_INT, 0, 1, sizeof(int), offsetof(WithPointer, after)));
+    addUserDefinedType(&types, t);
+    WithPointer in = {11, nullptr, 22};
+    if (logged) {
+        in.pointer = calloc(2, 4);
+        addMalloc(&sent, in.pointer, 2, 4, "UNDECLARED");
+    }
+    Wire wire;
+    REQUIRE(run(&wire.xdrs, &sent, &types, &in, UDA_PROTOCOL_2_10, nullptr));
+    wire.rewind_for_decode();
+    WithPointer out = {};
+    NTREE* tree = nullptr;
+    REQUIRE(run(&wire.xdrs, &received, &types, &out, UDA_PROTOCOL_2_10, &tree));
+    std::strcpy(tree->name, "data");
+
+    CHECK(out.after == 22);
+    CHECK(getNodeStructureComponentData(&received, tree, "pointer") == nullptr);
+    CHECK(castNodeStructureComponentDatatoFloat(&received, tree, "pointer") == nullptr);
+    CHECK(castNodeStructureComponentDatatoDouble(&received, tree, "pointer") == nullptr);
+    CHECK(castNodeStructureComponentDatatoShort(&received, tree, "pointer") == nullptr);
+    float filled = 7;
+    getNodeStructureComponentFloatData_f(&received, tree, "pointer", &filled);
+    CHECK(filled == 7);
+    freeMallocLogList(&sent);
+    freeMallocLogList(&received);
+    freeUserDefinedTypeList(&types);
+    closeUdaError();
 }

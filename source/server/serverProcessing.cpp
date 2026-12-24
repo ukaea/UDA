@@ -7,6 +7,8 @@
 #include <clientserver/udaErrors.h>
 #include <clientserver/compressDimInternal.h>
 #include <clientserver/udaTypes.h>
+#include <structures/sizeUserDefinedData.h>
+#include <structures/untransferredFields.h>
 
 template <typename T>
 bool reduce_dim(DIMS* ddim)
@@ -256,4 +258,19 @@ int checkDimsBeforeProcessing(DATA_BLOCK* data_block)
                                   : "Invalid compressed dimension model supplied by the data source");
     }
     return err;
+}
+
+int checkStructuresBeforeSending(const DATA_BLOCK* data_block, LOGMALLOCLIST* log_malloc_list,
+                                 USERDEFINEDTYPELIST* user_defined_type_list)
+{
+    const USERDEFINEDTYPE* type = nullptr;
+    const COMPOUNDFIELD* field = nullptr;
+    if (data_block->opaque_type != UDA_OPAQUE_TYPE_STRUCTURES || data_block->opaque_block == nullptr ||
+        !udaFindRefusedField(log_malloc_list, user_defined_type_list,
+                             static_cast<USERDEFINEDTYPE*>(data_block->opaque_block), data_block->data,
+                             data_block->data_n, &type, &field)) {
+        return 0;
+    }
+    addIdamError(UDA_CODE_ERROR_TYPE, __func__, UDA_STRUCTURE_ERR_REFUSED, refused_reason(*type, *field).c_str());
+    return UDA_STRUCTURE_ERR_REFUSED;
 }
