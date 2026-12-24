@@ -34,6 +34,7 @@
 #include "printStructs.h"
 #include "xdrlib.h"
 #include "initStructs.h"
+#include "nativeLong.h"
 #include "protocolXML2.h"
 
 #ifdef HIERARCHICAL_DATA
@@ -614,6 +615,7 @@ static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMA
                                      LOGSTRUCTLIST* log_struct_list, unsigned int private_flags, int malloc_source)
 {
     int err = 0;
+    bool ambiguous = false;
     auto putDataBlockList = (PUTDATA_BLOCK_LIST*)str;
 
     switch (direction) {
@@ -686,8 +688,12 @@ static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMA
                     putData.opaque_block = general_block->userdefinedtype;
                 }
 
+                ambiguous = ambiguous || uda::hasAmbiguousLong(putData);
                 addIdamPutDataBlockList(&putData, putDataBlockList);        // Add to the growing list
 
+            }
+            if (err == 0 && ambiguous) {
+                err = UDA_AMBIGUOUS_LONG; // after the last block, so that the stream is left in step
             }
             break;
         }
@@ -702,6 +708,9 @@ static int handle_putdata_block_list(XDR* xdrs, int direction, int* token, LOGMA
             }
 
             for (unsigned int i = 0; i < putDataBlockList->blockCount; i++) {        // Send multiple put blocks
+
+                PUTDATA_BLOCK& put_block = putDataBlockList->putDataBlock[i];
+                uda::NativeLongSendScope long_scope(put_block.data_type, put_block.data, nullptr, put_block.count);
 
                 if (!xdr_putdata_block1(xdrs, &(putDataBlockList->putDataBlock[i]))) {
                     err = UDA_PROTOCOL_ERROR_61;
@@ -863,10 +872,16 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
                 }
 
             }
+
+            if (uda::hasAmbiguousLong(*data_block)) {
+                err = UDA_AMBIGUOUS_LONG; // the whole block has been read: the stream is in step
+            }
             break;
         }
 
         case XDR_SEND: {
+
+            uda::DataBlockLongSendScope long_scope(*data_block);
 
             // Check client/server understands new data types
 
@@ -968,7 +983,9 @@ static int handle_data_block(XDR* xdrs, int direction, const void* str, int prot
 }
 
 // Receive a data block list whose length the client already knows (the batch reply layout): unlike the generic
-// receive it rejects a count other than the one expected, and releases what it allocated on failure.
+// receive it rejects a count other than the one expected, and releases what it allocated on failure. A block that was
+// read but is refused does not fail the list: its errcode is UDA_AMBIGUOUS_LONG and it still has its data, which the
+// caller must discard.
 int receiveDataBlockList(XDR* xdrs, DATA_BLOCK_LIST* blocks, int protocol_version, int expected_count)
 {
     initDataBlockList(blocks);
@@ -989,7 +1006,10 @@ int receiveDataBlockList(XDR* xdrs, DATA_BLOCK_LIST* blocks, int protocol_versio
         DATA_BLOCK* block = &blocks->data[i];
         initDataBlock(block);
         ++blocks->count;
-        if (int err = handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version)) {
+        const int err = handle_data_block(xdrs, XDR_RECEIVE, block, protocol_version);
+        if (err == UDA_AMBIGUOUS_LONG && block->errcode == 0) {
+            block->errcode = err;
+        } else if (err != 0) {
             freeDataBlockList(blocks);
             return err == UDA_INVALID_ERROR_MODEL ? err : UDA_PROTOCOL_ERROR_2;
         }
@@ -1023,7 +1043,9 @@ static int handle_data_block_list(XDR* xdrs, int direction, const void* str, int
                 DATA_BLOCK* data_block = &data_block_list->data[i];
                 err = handle_data_block(xdrs, XDR_RECEIVE, data_block, protocolVersion);
                 if (err != 0) {
-                    err = err == UDA_INVALID_ERROR_MODEL ? err : UDA_PROTOCOL_ERROR_2;
+                    if (err != UDA_AMBIGUOUS_LONG && err != UDA_INVALID_ERROR_MODEL) {
+                        err = UDA_PROTOCOL_ERROR_2;
+                    }
                     break;
                 }
             }

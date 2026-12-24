@@ -31,6 +31,7 @@
 #include "compressDimInternal.h"
 #include "xdrlib.h"
 #include "initStructs.h"
+#include "nativeLong.h"
 #include "protocolXML.h"
 #include "udaErrors.h"
 #include "errorLog.h"
@@ -292,9 +293,14 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
 
                     }
 
+                    if (uda::hasAmbiguousLong(*data_block)) {
+                        err = UDA_AMBIGUOUS_LONG;
+                    }
                     break;
 
-                case XDR_SEND:
+                case XDR_SEND: {
+
+                    uda::DataBlockLongSendScope long_scope(*data_block);
 
                     // Check client/server understands new data types
 
@@ -381,6 +387,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                     }
 
                     break;
+                }
 
                 case XDR_FREE_HEAP:
                     break;
@@ -409,6 +416,7 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                         break;
                     }
 
+                    bool ambiguous = false;
                     unsigned int blockCount = 0;
                     int rc = xdr_u_int(xdrs, &blockCount);
 
@@ -443,9 +451,13 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                                 break;
                             }
 
+                            ambiguous = ambiguous || uda::hasAmbiguousLong(putData);
                             addIdamPutDataBlockList(&putData, putDataBlockList);    // Add to the growing list
 
                         }
+                    }
+                    if (err == 0 && ambiguous) {
+                        err = UDA_AMBIGUOUS_LONG;
                     }
 
                     break;
@@ -463,6 +475,10 @@ int protocol(XDR* xdrs, int protocol_id, int direction, int* token, LOGMALLOCLIS
                     }
 
                     for (unsigned int i = 0; i < putDataBlockList->blockCount; i++) {        // Send multiple put blocks
+
+                        PUTDATA_BLOCK& put_block = putDataBlockList->putDataBlock[i];
+                        uda::NativeLongSendScope long_scope(put_block.data_type, put_block.data, nullptr,
+                                                            put_block.count);
 
                         if (!xdr_putdata_block1(xdrs, &(putDataBlockList->putDataBlock[i]))) {
                             err = UDA_PROTOCOL_ERROR_61;

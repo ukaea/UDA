@@ -504,6 +504,27 @@ bool_t xdr_putdata_block1(XDR* xdrs, PUTDATA_BLOCK* str)
     return rc;
 }
 
+// A native long is 32 bits on the wire. Decoding it into a wider long is not the same in every XDR library: libtirpc zero
+// extends it, macOS writes only the low 32 bits and leaves the rest as it was. Clear the upper bits of data, error and
+// put arrays, so that every platform gives the value libtirpc gives.
+// A LONG with its top wire bit set is not given a meaning here: it can be negative or 2^31 and above. The protocol
+// functions refuse an array that has one (nativeLong.h).
+static bool_t xdr_native_long_vector(XDR* xdrs, char* data, u_int count, xdrproc_t proc)
+{
+    if (!xdr_vector(xdrs, data, count, sizeof(unsigned long), proc)) {
+        return 0;
+    }
+    if constexpr (sizeof(unsigned long) > 4) {
+        if (xdrs->x_op == XDR_DECODE) {
+            auto* values = reinterpret_cast<unsigned long*>(data);
+            for (u_int i = 0; i < count; ++i) {
+                values[i] = static_cast<uint32_t>(values[i]);
+            }
+        }
+    }
+    return 1;
+}
+
 bool_t xdr_putdata_block2(XDR* xdrs, PUTDATA_BLOCK* str)
 {
     int rc = 1;
@@ -526,7 +547,7 @@ bool_t xdr_putdata_block2(XDR* xdrs, PUTDATA_BLOCK* str)
         case UDA_TYPE_INT:
             return rc && xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(int), (xdrproc_t)xdr_int);
         case UDA_TYPE_LONG:
-            return rc && xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(long), (xdrproc_t)xdr_long);
+            return rc && xdr_native_long_vector(xdrs, (char*)str->data, (int)str->count, (xdrproc_t)xdr_long);
         case UDA_TYPE_LONG64:
             return rc &&
                    xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(long long int), (xdrproc_t)xdr_int64_t);
@@ -540,8 +561,7 @@ bool_t xdr_putdata_block2(XDR* xdrs, PUTDATA_BLOCK* str)
             return rc &&
                    xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(unsigned int), (xdrproc_t)xdr_u_int);
         case UDA_TYPE_UNSIGNED_LONG:
-            return rc &&
-                   xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(unsigned long), (xdrproc_t)xdr_u_long);
+            return rc && xdr_native_long_vector(xdrs, (char*)str->data, (int)str->count, (xdrproc_t)xdr_u_long);
         case UDA_TYPE_UNSIGNED_LONG64:
             return rc && xdr_vector(xdrs, (char*)str->data, (int)str->count, sizeof(unsigned long long int),
                                     (xdrproc_t)xdr_uint64_t);
@@ -759,7 +779,7 @@ bool_t xdr_data_block2(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)
         case UDA_TYPE_INT:
             return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(int), (xdrproc_t)xdr_int);
         case UDA_TYPE_LONG:
-            return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(long), (xdrproc_t)xdr_long);
+            return xdr_native_long_vector(xdrs, str->data, (u_int)str->data_n, (xdrproc_t)xdr_long);
         case UDA_TYPE_LONG64:
             return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(long long int), (xdrproc_t)xdr_int64_t);
         case UDA_TYPE_UNSIGNED_CHAR:
@@ -769,7 +789,7 @@ bool_t xdr_data_block2(XDR* xdrs, DATA_BLOCK* str, int protocolVersion)
         case UDA_TYPE_UNSIGNED_INT:
             return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(unsigned int), (xdrproc_t)xdr_u_int);
         case UDA_TYPE_UNSIGNED_LONG:
-            return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(unsigned long), (xdrproc_t)xdr_u_long);
+            return xdr_native_long_vector(xdrs, str->data, (u_int)str->data_n, (xdrproc_t)xdr_u_long);
         case UDA_TYPE_UNSIGNED_LONG64:
             return xdr_vector(xdrs, str->data, (u_int)str->data_n, sizeof(unsigned long long int),
                               (xdrproc_t)xdr_uint64_t);
@@ -825,7 +845,7 @@ bool_t xdr_data_block3(XDR* xdrs, DATA_BLOCK* str)
         case UDA_TYPE_INT:
             return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(int), (xdrproc_t)xdr_int);
         case UDA_TYPE_LONG:
-            return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(long), (xdrproc_t)xdr_long);
+            return xdr_native_long_vector(xdrs, str->errhi, (u_int)str->data_n, (xdrproc_t)xdr_long);
         case UDA_TYPE_LONG64:
             return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(long long int), (xdrproc_t)xdr_int64_t);
         case UDA_TYPE_UNSIGNED_CHAR:
@@ -835,7 +855,7 @@ bool_t xdr_data_block3(XDR* xdrs, DATA_BLOCK* str)
         case UDA_TYPE_UNSIGNED_INT:
             return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(unsigned int), (xdrproc_t)xdr_u_int);
         case UDA_TYPE_UNSIGNED_LONG:
-            return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(unsigned long), (xdrproc_t)xdr_u_long);
+            return xdr_native_long_vector(xdrs, str->errhi, (u_int)str->data_n, (xdrproc_t)xdr_u_long);
         case UDA_TYPE_UNSIGNED_LONG64:
             return xdr_vector(xdrs, str->errhi, (u_int)str->data_n, sizeof(unsigned long long int),
                               (xdrproc_t)xdr_uint64_t);
@@ -870,7 +890,7 @@ bool_t xdr_data_block4(XDR* xdrs, DATA_BLOCK* str)
         case UDA_TYPE_INT:
             return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(int), (xdrproc_t)xdr_int);
         case UDA_TYPE_LONG:
-            return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(long), (xdrproc_t)xdr_long);
+            return xdr_native_long_vector(xdrs, str->errlo, (u_int)str->data_n, (xdrproc_t)xdr_long);
         case UDA_TYPE_LONG64:
             return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(long long int), (xdrproc_t)xdr_int64_t);
         case UDA_TYPE_UNSIGNED_CHAR:
@@ -880,7 +900,7 @@ bool_t xdr_data_block4(XDR* xdrs, DATA_BLOCK* str)
         case UDA_TYPE_UNSIGNED_INT:
             return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(unsigned int), (xdrproc_t)xdr_u_int);
         case UDA_TYPE_UNSIGNED_LONG:
-            return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(unsigned long), (xdrproc_t)xdr_u_long);
+            return xdr_native_long_vector(xdrs, str->errlo, (u_int)str->data_n, (xdrproc_t)xdr_u_long);
         case UDA_TYPE_UNSIGNED_LONG64:
             return xdr_vector(xdrs, str->errlo, (u_int)str->data_n, sizeof(unsigned long long int),
                               (xdrproc_t)xdr_uint64_t);

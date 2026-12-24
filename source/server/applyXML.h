@@ -10,7 +10,8 @@
 int serverParseSignalXML(DATA_SOURCE data_source, SIGNAL signal, SIGNAL_DESC signal_desc,
                                      ACTIONS *actions_desc, ACTIONS *actions_sig);
 
-void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE *data_source, SIGNAL *signal,
+// Returns 0, or an error code that is also on the error stack: the data are then not to be used
+int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE *data_source, SIGNAL *signal,
                                       SIGNAL_DESC *signal_desc, DATA_BLOCK *data_block, ACTIONS actions);
 
 void serverDeselectSignalXML(ACTIONS *actions_desc, ACTIONS *actions_sig);

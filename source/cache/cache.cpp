@@ -21,6 +21,7 @@ void writeCacheData(FILE* fp, LOGMALLOCLIST* logmalloclist, USERDEFINEDTYPELIST*
     // dimensions are restored when the send ends.
     DATA_BLOCK uncompressed = *data_block;
     uncompressed.client_block.compressDim = 0;
+    CacheDimScope cache_scope;
 
     int token;
     DATA_BLOCK_LIST data_block_list;

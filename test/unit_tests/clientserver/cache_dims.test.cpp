@@ -176,3 +176,30 @@ TEST_CASE("A block with an invalid compression model is not cached as a model", 
         std::fclose(fp);
     }
 }
+
+// The entry is read by this release, or a newer one, whatever version it is written at: a negative native long keeps its
+// type, as it does when the reply is not cached
+TEST_CASE("A cache entry keeps the type of a negative native long dimension", "[cache]")
+{
+    for (int protocol : {8, 10, 11}) {
+        INFO("protocol " << protocol);
+        Block block;
+        std::vector<long> axis(block.data.size(), 7);
+        axis[1] = -5;
+        block.block.dims[0].data_type = UDA_TYPE_LONG;
+        block.block.dims[0].dim = reinterpret_cast<char*>(axis.data());
+        const auto entry = cached(&block.block, protocol);
+        FILE* fp = std::tmpfile();
+        REQUIRE(fp != nullptr);
+        std::fwrite(entry.data(), 1, entry.size(), fp);
+        std::rewind(fp);
+        DATA_BLOCK* read = readCacheData(fp, nullptr, nullptr, protocol, nullptr, 0, 0);
+        std::fclose(fp);
+        REQUIRE(read != nullptr);
+        REQUIRE(read->rank == 1);
+        CHECK(read->dims[0].data_type == UDA_TYPE_LONG);
+        CHECK(reinterpret_cast<const long*>(read->dims[0].dim)[1] == -5);
+        freeDataBlock(read);
+        std::free(read);
+    }
+}

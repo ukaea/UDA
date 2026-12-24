@@ -9,6 +9,7 @@
 
 #include <client/accAPI.h>
 #include <client/udaClient.h>
+#include <clientserver/udaDefines.h>
 #include <clientserver/udaTypes.h>
 
 #include "string.hpp"
@@ -146,6 +147,12 @@ uda::Dim uda::Result::dim(uda::dim_type num, DataType data_type) const
         type = getIdamDimType(handle_, num);
     } else {
         type = getIdamDimErrorType(handle_, num);
+        const DATA_BLOCK* block = getIdamDataBlock(handle_);
+        if (type == UDA_TYPE_UNKNOWN && block != nullptr && num < block->rank &&
+            block->dims[num].error_model != ERROR_MODEL_UNKNOWN) {
+            getIdamDimError(handle_, num); // generates the errors of the model, and with them their type
+            type = getIdamDimErrorType(handle_, num);
+        }
     }
 
     switch (type) {
@@ -281,6 +288,14 @@ uda::Data* uda::Result::data() const
 
 bool uda::Result::hasErrors() const
 {
+    if (getIdamErrorType(handle_) != UDA_TYPE_UNKNOWN) {
+        return true;
+    }
+    const DATA_BLOCK* block = getIdamDataBlock(handle_);
+    if (block == nullptr || block->error_model == ERROR_MODEL_UNKNOWN) {
+        return false;
+    }
+    getIdamError(handle_); // generates the errors of the model, and with them their type
     return getIdamErrorType(handle_) != UDA_TYPE_UNKNOWN;
 }
 

@@ -48,6 +48,19 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 - **A plugin's result with an invalid error model is refused.** See "Validation of error models" below.
+- **Native `long` values that 32 bits cannot carry are sent under another type, and an uncertain `long` in a put from an
+  older client is refused.** See "Native `long` data" below, also for a server that reads from an older one.
+
+**Time offsets and calibrations of 64-bit integer dimensions.**
+- The server ignored the time offset of a signal when its time dimension was `UDA_TYPE_LONG64` or
+  `UDA_TYPE_UNSIGNED_LONG64`, without an error. It now applies the offset, without its fraction, as for the other integer
+  types. If a coordinate would leave the range of the type, the request fails with an error.
+- A dimension calibration was ignored in the same way if the dimension came from a plugin in a compressed form. It is now
+  applied.
+
+**Composite signals: errors of a replaced dimension.**
+- When a composite signal takes one of its dimensions from a dimension of another signal, the errors of that dimension
+  now arrive with it. They were lost before. The fix is in the server.
 
 ### Client users
 
@@ -62,6 +75,7 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - A model that cannot be applied (for example, with the wrong number of parameters) gives zeros instead of unset values.
 - With the `get_synthetic` property set, data with an error model are returned as they are when no synthetic data can be
   generated. Before, the call could crash the program.
+- Memory handling in this code is more robust.
 
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an
@@ -73,6 +87,39 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none. The same applies to
   `idamClientAPI` and `idamClientFileAPI`, which the Fortran and IDL wrappers use.
+- `idamPutAPI` and `idamPutListAPI` do the same for a put that fails before it is sent.
+
+**Native `long` data: a changed type code, and a new error in place of wrong values.**
+
+These rules apply to data, their errors, and put data of type `UDA_TYPE_LONG` and `UDA_TYPE_UNSIGNED_LONG`; dimensions
+have a rule of their own, below. Only 32 bits of each value are sent under these types. A negative `UDA_TYPE_LONG` could
+arrive as a positive number (-5 as 4294967291), values that need more than 32 bits were cut without an error, and on
+macOS any value could arrive wrong.
+- *Sending.* An array that these types cannot carry is now sent under a type that can, so it arrives as it was sent, at
+  older clients and servers too: `UDA_TYPE_LONG64` if a `UDA_TYPE_LONG` value is negative or 2147483648 or above, and
+  `UDA_TYPE_UNSIGNED_LONG64` if a `UDA_TYPE_UNSIGNED_LONG` value is 4294967296 or above. (Where `long` has 4 bytes, an
+  array with negative values is sent as `UDA_TYPE_INT`.) All other arrays keep their type. **Check code that compares the
+  type of received data, or of put data in a plugin, with `UDA_TYPE_LONG`,** or that reads it as `long` in the C++ wrapper.
+- *Receiving.* A `UDA_TYPE_LONG` array from an older release with a value that could be either negative or 2147483648 or
+  above is refused with the error `UDA_AMBIGUOUS_LONG` (18008), which names the side to upgrade: the server for a get, the
+  client for a put. Before, a value was returned that could be wrong. In a batch the item fails like any other.
+- *Dimensions sent to clients older than 2.10.0.* Such a client reads a negative `UDA_TYPE_LONG` coordinate, or error of
+  one, as a positive number (-5 as 4294967291). The server now sends it the array as `UDA_TYPE_LONG64`. Clients from
+  2.10.0 on receive the same type as before.
+- *Dimensions from servers older than 2.10.0.* The same refusal applies to a dimension, or its errors, received as
+  `UDA_TYPE_LONG` from such a server. **A negative coordinate, which used to arrive right, is refused too,** because it
+  cannot be told from one of 2147483648 or above, which arrived negative. To read such data, upgrade the server.
+  Regularly spaced dimensions that the server sends compressed are not affected, nor are servers from 2.10.0 on.
+- *What the client cannot detect.* A value of more than 32 bits that an older release has already cut cannot always be
+  recognised. Nor can an uncertain dimension that a 2.10.0 server received from an older server and passed on, because
+  the client sees only the version of the server it is connected to. Upgrade both sides, and every server in the chain,
+  if such values are possible.
+
+**C++ wrapper: errors of data with an error model.**
+- The first `Result::dim(n, ERRORS)` returned a null dimension when the server sent an error model instead of error
+  values. It now returns the errors computed from the model.
+- In the same case `Result::hasErrors()` returned false and `Result::errors()` a null pointer. They now report and return
+  the errors of the signal computed from the model.
 
 **64-bit integer and `char` dimensions.**
 - `GET_DIM_DOUBLE` and `GET_TIME_DOUBLE` now return `double` for `LONG64` and `UNSIGNED_LONG64` dimensions that a plugin
@@ -115,6 +162,9 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 ### Known issues in 2.10.1
 
 - On Windows clients, some axes of native `long` type give error 44. This is fixed in 2.11.
+- When a composite signal takes one of its dimensions from another signal and the errors of that dimension are
+  asymmetric, they are dropped without an error or a warning, as in earlier releases: the dimension arrives with no
+  errors. Request the other signal itself to get them.
 
 ## 2.10.0 (2026-12-23)
 

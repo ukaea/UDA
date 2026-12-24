@@ -1,6 +1,7 @@
 // Dimensions of the native long types travel as 32 bits (xdr_long, xdr_u_long). Where long is 64 bits an array with a
 // value outside that range is sent as the 64-bit type, so every coordinate arrives as it was sent, whatever the
-// protocol version and whether the dimension is compressed. Values that fit keep their type. The data block is sent and
+// protocol version and whether the dimension is compressed. Values that fit keep their type, except that a peer older
+// than 2.10 gets a negative one as the 64-bit type, as it does not extend the sign. The data block is sent and
 // received through protocol2 over an in-memory record stream: no server.
 
 #include <catch2/catch_test_macros.hpp>
@@ -187,6 +188,9 @@ std::vector<T> regular(T first, T step, int n)
 
 const int VERSIONS[] = {10, 11};
 
+// How a LONG array with a negative value is sent to a peer older than 2.10, which reads a LONG without its sign
+constexpr int NEGATIVE_FOR_OLD_PEER = LP64 ? UDA_TYPE_LONG64 : UDA_TYPE_INT;
+
 } // namespace
 
 TEST_CASE("signed native long dimensions with values beyond 32 bits arrive intact", "[dim_wide]")
@@ -267,8 +271,10 @@ TEST_CASE("native long dimensions that fit 32 bits keep their type", "[dim_wide]
                 Sent sent(UDA_TYPE_LONG, *values);
                 Received r = through_protocol(sent, version, compress);
                 REQUIRE(r.rc == 0);
-                CHECK(r.type == UDA_TYPE_LONG);
-                CHECK(as_values<long>(r.dim) == *values);
+                const bool old_peer_negative = version < 11 && values == &small;     // the others go as a model or fit
+                CHECK(r.type == (old_peer_negative || (version < 11 && !compress && values == &negative_regular)
+                                     ? NEGATIVE_FOR_OLD_PEER : UDA_TYPE_LONG));
+                if (LP64) CHECK(as_values<long>(r.dim) == *values);
             }
             Sent sent(UDA_TYPE_UNSIGNED_LONG, usmall);
             Received r = through_protocol(sent, version, compress);
@@ -581,4 +587,84 @@ TEST_CASE("a char model above 127 from a server older than 2.10 names the server
     // and what can be read is
     CHECK(error_receiving_model(UDA_TYPE_CHAR, 0, 124.0, 1.0, 10).empty());
     CHECK(error_receiving_model(UDA_TYPE_UNSIGNED_CHAR, 0, 200.0, 1.0, 10).empty());
+}
+
+TEST_CASE("negative native long dimension errors are sent to an older peer as a type that keeps the sign", "[dim_wide]")
+{
+    const std::vector<long> axis = {1, 2, 4, 8, 16};
+    const std::vector<long> positive = {1, 2, 3, 4, 5};
+    const std::vector<long> negative = {1, 2, -3, 4, 5};
+    for (int version : VERSIONS) {
+        for (const auto* errlo : {&positive, &negative}) {
+            for (const auto* errhi : {&positive, &negative}) {
+                INFO("version " << version);
+                Sent sent(UDA_TYPE_LONG, axis, errhi, errlo);
+                Received r = through_protocol(sent, version, true);
+                REQUIRE(r.rc == 0);
+                const bool any_negative = errhi == &negative || errlo == &negative;
+                CHECK(r.type == UDA_TYPE_LONG);
+                CHECK(r.error_type == (version < 11 && any_negative ? NEGATIVE_FOR_OLD_PEER : UDA_TYPE_LONG));
+                if (LP64) CHECK(as_values<long>(r.errhi) == *errhi);
+                if (LP64) CHECK(as_values<long>(r.errlo) == *errlo);
+                CHECK(sent.dims[0].error_type == UDA_TYPE_LONG);
+            }
+        }
+    }
+}
+
+TEST_CASE("a model with negative native long arrays is expanded for an older peer", "[dim_wide]")
+{
+    for (int method : {1, 2, 3}) {
+        for (long first : {-5L, 5L}) {
+            const std::vector<long> values = {first, first + 2, first + 4, first + 6};
+            std::vector<long> offs = {first, first + 4};
+            std::vector<long> ints = {2, 2};
+            std::vector<int> sams = {2, 2};
+            unsigned int domains = 2;
+            if (method == 2) {
+                offs = values;
+                domains = 4;
+            } else if (method == 3) {
+                domains = 4;
+            }
+            for (int version : VERSIONS) {
+                INFO("method " << method << " first " << first << " version " << version);
+                Sent sent(UDA_TYPE_LONG, values);
+                DIMS& dim = sent.dims[0];
+                dim.compressed = 1;
+                dim.method = method;
+                dim.udoms = domains;
+                dim.sams = sams.data();
+                dim.offs = reinterpret_cast<char*>(offs.data());
+                dim.ints = method == 2 ? nullptr : reinterpret_cast<char*>(ints.data());
+                Received r = through_protocol(sent, version, true);
+                REQUIRE(r.rc == 0);
+                const bool expanded = version < 11 && first < 0;
+                CHECK(r.compressed_on_wire == !expanded);
+                CHECK(r.type == (expanded ? NEGATIVE_FOR_OLD_PEER : UDA_TYPE_LONG));
+                if (LP64) CHECK(as_values<long>(r.dim) == values);
+                CHECK(dim.data_type == UDA_TYPE_LONG);
+                CHECK(dim.offs == reinterpret_cast<char*>(offs.data()));
+            }
+        }
+    }
+}
+
+// The arrays of a native long dimension on the wire are decoded with their sign by this release whatever the version, so
+// only a look at the bytes shows what an older peer would read: without the sign, -5 is 4294967291.
+TEST_CASE("a negative native long dimension reaches an older peer as 64-bit values", "[dim_wide]")
+{
+    if (!LP64) SKIP("long is 32 bits here: sent as INT");
+    const std::string minus_five_64("\xff\xff\xff\xff\xff\xff\xff\xfb", 8);
+    const std::string minus_five_32("\x00\x00\x00\x03\xff\xff\xff\xfb", 8);       // after a 3
+    for (bool compress : {true, false}) {
+        Sent sent(UDA_TYPE_LONG, std::vector<long>{3, -5, 100});
+        const Received to_old = through_protocol(sent, 10, compress);
+        const Received to_new = through_protocol(sent, 11, compress);
+        const std::string old_wire(to_old.wire.begin(), to_old.wire.end());
+        const std::string new_wire(to_new.wire.begin(), to_new.wire.end());
+        CHECK(old_wire.find(minus_five_64) != std::string::npos);
+        CHECK(new_wire.find(minus_five_64) == std::string::npos);
+        CHECK(new_wire.find(minus_five_32) != std::string::npos);
+    }
 }

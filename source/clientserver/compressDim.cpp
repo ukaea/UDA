@@ -12,6 +12,7 @@
 #include <clientserver/udaTypes.h>
 #include <clientserver/udaDefines.h>
 
+#include "nativeLong.h"
 #include "udaErrors.h"
 
 // The models are defined in IEEE-754 arithmetic in the dimension's own type. An extended precision evaluation method
@@ -646,6 +647,11 @@ namespace {
 // long: a value outside that range is written cut short and the transfer still succeeds. Where long is 64 bits, an
 // array holding such a value is sent as the 64-bit type instead, which the receiver allocates and decodes by its type
 // code. Values that fit keep the type, and so the wire bytes, they always had.
+//
+// A peer older than 2.10 reads a LONG without extending its sign, so for such a peer an array with a negative LONG does
+// not fit either (nativeLongSendType).
+thread_local bool sending_to_cache = false;
+
 template <typename T>
 bool any_beyond_32_bits(const char* data, size_t n)
 {
@@ -685,19 +691,31 @@ int wide_type_of(int type)
 }
 
 // A model that is kept compressed carries long arrays too (methods 1 to 3), written 32 bits wide
-bool model_beyond_32_bits(const DIMS* ddim)
+bool model_needs_wide_type(const DIMS* ddim, bool old_peer)
 {
     if (ddim->method < 1 || ddim->method > 3) {
         return false;
     }
     const size_t n = ddim->method == 3 ? 1 : ddim->udoms;
+    if (old_peer && uda::nativeLongSendType(ddim->data_type, ddim->offs, ddim->method != 2 ? ddim->ints : nullptr, n)
+                    != ddim->data_type) {
+        return true;
+    }
     return any_beyond_32_bits(ddim->data_type, ddim->offs, n) ||
            (ddim->method != 2 && any_beyond_32_bits(ddim->data_type, ddim->ints, n));
 }
 
-void widen_for_wire(DIMS* ddim)
+void widen_for_wire(DIMS* ddim, bool old_peer)
 {
     const size_t n = ddim->dim_n > 0 ? static_cast<size_t>(ddim->dim_n) : 0;
+    if (old_peer) {
+        if (!ddim->compressed) {
+            ddim->data_type = uda::nativeLongSendType(ddim->data_type, ddim->dim, nullptr, n);
+        }
+        ddim->error_type = uda::nativeLongSendType(ddim->error_type, ddim->errhi,
+                                                   ddim->errasymmetry ? ddim->errlo : nullptr, n);
+        return;
+    }
     if (!ddim->compressed && any_beyond_32_bits(ddim->data_type, ddim->dim, n)) {
         ddim->data_type = wide_type_of(ddim->data_type);
     }
@@ -708,6 +726,16 @@ void widen_for_wire(DIMS* ddim)
 }
 
 } // anon namespace
+
+CacheDimScope::CacheDimScope() : saved_(sending_to_cache)
+{
+    sending_to_cache = true;
+}
+
+CacheDimScope::~CacheDimScope()
+{
+    sending_to_cache = saved_;
+}
 
 struct DimSendState {
     std::vector<DIMS> saved;            // the dimensions as they were before preparation
@@ -723,6 +751,7 @@ DimSendState* beginDimSend(DATA_BLOCK* data_block, int protocolVersion, int* err
     state->temporaries.assign(rank, nullptr);
 
     const bool compress_requested = data_block->client_block.compressDim != 0;
+    const bool old_peer = protocolVersion < UDA_PROTOCOL_2_10 && !sending_to_cache;
 
     for (unsigned int i = 0; i < rank; i++) {
         DIMS* ddim = &data_block->dims[i];
@@ -736,7 +765,7 @@ DimSendState* beginDimSend(DATA_BLOCK* data_block, int protocolVersion, int* err
 
         // Already compressed (by a plugin, or received compressed and forwarded): send the model as it is only if
         // the client asked for compression and the receiving decoder reproduces it exactly.
-        bool expand = !compress_requested || model_beyond_32_bits(ddim);
+        bool expand = !compress_requested || model_needs_wide_type(ddim, old_peer);
         if (!expand && protocolVersion < UDA_PROTOCOL_2_10 && ddim->dim_n > 0) {
             expand = validateDim(ddim) != 0 || !legacy_peer_reproduces(ddim);
         }
@@ -762,9 +791,9 @@ DimSendState* beginDimSend(DATA_BLOCK* data_block, int protocolVersion, int* err
         *ddim = expanded;
     }
 
-    // Sent as 32 bits unless the type says otherwise: say so for the arrays that would be cut
+    // Sent as 32 bits unless the type says otherwise: say so for the arrays that would be cut, or lose their signs
     for (unsigned int i = 0; i < rank; i++) {
-        widen_for_wire(&data_block->dims[i]);
+        widen_for_wire(&data_block->dims[i], old_peer);
     }
 
     return state;

@@ -15,9 +15,14 @@
 #include "applyXML.h"
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <memory.h>
 
 #include <logging/logging.h>
+#include <clientserver/compressDimInternal.h>
+#include <clientserver/errorLog.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/stringUtils.h>
 
@@ -239,7 +244,49 @@ void applyCalibration(int type, int ndata, double factor, double offset, int inv
 }
 
 
-void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
+// Add a time offset to an array of 64-bit integers, exactly or not at all: a double cannot hold every such value. The
+// fraction of the offset is dropped, as it is for the other integer types.
+template <typename T>
+static int offsetInteger64(char* array, int ndata, double offset)
+{
+    if (array == nullptr) return 0;
+
+    T* values = (T*)array;
+    const double magnitude = std::trunc(std::fabs(offset));
+    bool fits = magnitude < 18446744073709551616.0;                // 2^64 (false for NaN)
+    const uint64_t shift = fits ? (uint64_t)magnitude : 0;
+    for (int i = 0; fits && i < ndata; i++) {
+        // The distance to the limit of the type, and the sum, are exact in unsigned arithmetic
+        const uint64_t value = (uint64_t)values[i];
+        if (offset < 0.0) {
+            fits = shift <= value - (uint64_t)std::numeric_limits<T>::min();
+            if (fits) values[i] = (T)(value - shift);
+        } else {
+            fits = shift <= (uint64_t)std::numeric_limits<T>::max() - value;
+            if (fits) values[i] = (T)(value + shift);
+        }
+    }
+    if (!fits) {
+        UDA_THROW_ERROR(999, "The time offset takes a 64-bit integer time dimension beyond the range of its type");
+    }
+    return 0;
+}
+
+// Replace the compression model of a 64-bit integer dimension by its values, unless it is the linear model that the
+// corrections adjust directly (methods 0 and 4)
+static int expandInteger64Model(DIMS* dim)
+{
+    if (!dim->compressed || dim->method == UDA_DIM_METHOD_LINEAR || dim->method == UDA_DIM_METHOD_LINEAR_FMA ||
+        (dim->data_type != UDA_TYPE_LONG64 && dim->data_type != UDA_TYPE_UNSIGNED_LONG64)) {
+        return 0;
+    }
+    if (int err = expandDim(dim)) {
+        UDA_THROW_ERROR(err, "Invalid compressed dimension model supplied by the data source");
+    }
+    return 0;
+}
+
+int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SIGNAL* signal,
                           SIGNAL_DESC* signal_desc,
                           DATA_BLOCK* data_block, ACTIONS actions)
 {
@@ -260,7 +307,7 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
 
     UDA_LOG(UDA_LOG_DEBUG, "Applying XML\n");
 
-    if (client_block.get_asis) return;            // User specifies No Actions to be Applied
+    if (client_block.get_asis) return 0;            // User specifies No Actions to be Applied
 
     //----------------------------------------------------------------------------------------------
     // Loop over all actions
@@ -412,6 +459,10 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
                 // Standard Offset Correction Only
 
                 if (actions.action[i].timeoffset.method == 0 && actions.action[i].timeoffset.offset != (double)0.0E0) {
+
+                    if (int model_err = expandInteger64Model(&data_block->dims[data_block->order])) {
+                        return model_err;
+                    }
 
                     if (data_block->dims[data_block->order].compressed) {
 
@@ -689,6 +740,18 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
                                     ul[ii] = (unsigned long)actions.action[i].timeoffset.offset + ul[ii];
                                 }
                                 break;
+                            case UDA_TYPE_LONG64:
+                                if (int offset_err = offsetInteger64<int64_t>(data_block->dims[data_block->order].dim, ndata,
+                                                                              actions.action[i].timeoffset.offset)) {
+                                    return offset_err;
+                                }
+                                break;
+                            case UDA_TYPE_UNSIGNED_LONG64:
+                                if (int offset_err = offsetInteger64<uint64_t>(data_block->dims[data_block->order].dim, ndata,
+                                                                               actions.action[i].timeoffset.offset)) {
+                                    return offset_err;
+                                }
+                                break;
 
                             default:
                                 break;
@@ -752,6 +815,9 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
 
                                 if (STR_EQUALS("data", actions.action[i].calibration.target) ||
                                     STR_EQUALS("all", actions.action[i].calibration.target)) {
+                                    if (int model_err = expandInteger64Model(&data_block->dims[dimid])) {
+                                        return model_err;
+                                    }
                                     if (data_block->dims[dimid].compressed) {
                                         UDA_LOG(UDA_LOG_DEBUG, "Dimension %d Compressed\n", i);
                                         UDA_LOG(UDA_LOG_DEBUG, "Method = %d\n", data_block->dims[dimid].method);
@@ -1342,6 +1408,8 @@ void serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, S
         }
 
     }
+
+    return 0;
 }
 
 

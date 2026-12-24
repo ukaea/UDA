@@ -35,6 +35,7 @@ set( SRC_FILES
   initStructs.cpp
   makeRequestBlock.cpp
   manageSockets.cpp
+  nativeLong.cpp
   socketIO.cpp
   parseOperation.cpp
   parseXML.cpp
@@ -64,6 +65,7 @@ set( COMMON_SRC_FILES
   actionStructs.cpp
   allocData.cpp
   compressDim.cpp
+  nativeLong.cpp
   initStructs.cpp
   makeRequestBlock.cpp
   printStructs.cpp
@@ -167,7 +169,7 @@ endif()
 
 # The installed (public) headers, listed explicitly so that an internal header is never
 # installed by accident. Not installed: actionStructs.h, sessionCancel.h, socketIO.h, compressDimInternal.h,
-# errorParams.h.
+# errorParams.h, nativeLong.h.
 set( INSTALL_HEADER_FILES
   allocData.h
   allocXMLData.h

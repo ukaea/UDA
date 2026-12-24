@@ -77,7 +77,9 @@ LIBRARY_API int prepareDimsForClient(DATA_BLOCK* data_block);
 *     data_block->client_block.compressDim is zero;
 *   - dimensions that are already compressed are expanded if compression is not wanted, or if the receiver is older
 *     than protocol 11 and its decoder would not reproduce the values exactly (method 4, 64-bit types, and any
-*     model its cumulative or unfused arithmetic evaluates differently).
+*     model its cumulative or unfused arithmetic evaluates differently);
+*   - native long arrays whose values a 32-bit LONG cannot carry to the receiver are sent as the 64-bit type. For a
+*     receiver older than protocol 11 that includes negative values, whose sign it does not extend.
 *
 * These are internal to the protocol layer (C++ only, not exported: they allocate and may throw).
 * beginDimSend sets *err to an error code if a dimension could not be expanded (the dimension is then sent as it
@@ -105,6 +107,20 @@ class DimSendScope
     DATA_BLOCK* data_block_;
     int error_ = 0;
     DimSendState* state_;
+};
+
+// While in scope, dimensions sent on this thread are for a cache. Its entries are written at an older protocol version
+// but read by this release, so a negative native long keeps its type instead of being widened for an older client.
+class CacheDimScope
+{
+  public:
+    CacheDimScope();
+    ~CacheDimScope();
+    CacheDimScope(const CacheDimScope&) = delete;
+    CacheDimScope& operator=(const CacheDimScope&) = delete;
+
+  private:
+    bool saved_;
 };
 #endif
 

@@ -15,6 +15,7 @@
 #include <clientserver/printStructs.h>
 #include <clientserver/allocData.h>
 
+#include "localErrors.h"
 #include "makeClientRequestBlock.h"
 #include "udaClient.h"
 
@@ -77,13 +78,15 @@ int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBloc
     //------------------------------------------------------------------------------
     // Build the Request Data Block (Version and API dependent)
 
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
+
     const char* source = "";
     if ((err = makeClientRequestBlock(&putInstruction, &source, 1, &request_block)) != 0) {
-        closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error processing the put instruction [%s]\n", putInstruction);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error processing the put instruction");
         }
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         return -err;
     }
@@ -163,13 +166,15 @@ int idamPutAPI(const char* putInstruction, PUTDATA_BLOCK* inPutData)
     //------------------------------------------------------------------------------
     // Build the Request Data Block (Version and API dependent)
 
+    initUdaErrorStack(); // what this call records must not follow an earlier call's records
+
     const char* source = "";
     if ((err = makeClientRequestBlock(&putInstruction, &source, 1, &request_block)) != 0) {
-        closeUdaError();
         if (udaNumErrors() == 0) {
             UDA_LOG(UDA_LOG_ERROR, "Error processing the put instruction [%s]\n", putInstruction);
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, 999, "Error processing the put instruction");
         }
+        publishLocalErrors();
         freeRequestBlock(&request_block);
         return -err;
     }

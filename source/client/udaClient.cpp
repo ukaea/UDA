@@ -14,6 +14,7 @@
 #include <clientserver/udaDefines.h>
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
+#include <clientserver/nativeLong.h>
 #include <clientserver/userid.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
@@ -457,12 +458,19 @@ fetchMeta(XDR* client_input, DATA_SYSTEM* data_system, SYSTEM_CONFIG* system_con
 }
 
 #ifndef FATCLIENT
+// A result the server sent as a success and receiveDataBlockList refused: unlike a request that failed at the server it
+// has data, and everything that follows a successful result in the reply.
+static bool refusedOnReceipt(const DATA_BLOCK& block)
+{
+    return block.errcode == UDA_AMBIGUOUS_LONG && block.data_n > 0;
+}
+
 // The metadata slot of one result of a batch reply: whether there is any (a failed request has none), then the records
 static int fetchBatchMetadata(XDR* input, DATA_BLOCK& block, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
                               int malloc_source, int version)
 {
     bool_t present = FALSE;
-    if (!xdr_bool(input, &present) || (present != (block.errcode == 0))) {
+    if (!xdr_bool(input, &present) || (present != (block.errcode == 0 || refusedOnReceipt(block)))) {
         UDA_THROW_ERROR(UDA_PROTOCOL_ERROR_8, "Invalid batch metadata slot");
     }
     if (!present) {
@@ -520,7 +528,7 @@ static const char* receiveErrorMessage(int err)
 // one handle per request. On failure every handle issued here has been released.
 int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool collect, bool get_meta,
                                CLIENT_FLAGS* client_flags, LOGSTRUCTLIST* log_struct_list, unsigned int private_flags,
-                               int malloc_source, int version, std::vector<int>& handles)
+                               int malloc_source, int version, std::vector<int>& handles, int* failed_index)
 {
     DATA_BLOCK_LIST received{};
     int err = receiveDataBlockList(input, &received, version, request_block->num_requests);
@@ -531,7 +539,13 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
 
     for (int i = 0; i < received.count && err == 0; ++i) {
         DATA_BLOCK& block = received.data[i];
-        if (block.errcode != 0 && (!collect || block.data_n != 0 || block.opaque_type != UDA_OPAQUE_TYPE_UNKNOWN)) {
+        if (refusedOnReceipt(block) && !collect) {
+            err = block.errcode;
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, uda::AMBIGUOUS_LONG_FROM_SERVER);
+            if (failed_index != nullptr) {
+                *failed_index = i;
+            }
+        } else if (block.errcode != 0 && !refusedOnReceipt(block) && (!collect || block.data_n != 0 || block.opaque_type != UDA_OPAQUE_TYPE_UNKNOWN)) {
             err = UDA_PROTOCOL_ERROR_2;
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Invalid batch error block");
         } else if (get_meta) {
@@ -559,8 +573,20 @@ int receiveBatchResults(XDR* input, const REQUEST_BLOCK* request_block, bool col
         initDataBlock(&block); // Ownership, including that of the metadata, now belongs to the handle
         copyClientBlock(&data_block->client_block, client_flags);
         data_block->client_block.get_meta = data_block->data_source != nullptr;
-        if (data_block->errcode == 0) { // A failed request has no hierarchical data
+        const bool refused = refusedOnReceipt(*data_block);
+        if (data_block->errcode == 0 || refused) { // A request that failed at the server has no hierarchical data
             err = fetchHierarchicalData(input, data_block, log_struct_list, private_flags, malloc_source, version);
+        }
+        if (refused) {
+            // Now that all of it has been read, keep the error only
+            freeMeta(*data_block);
+            freeDataBlock(data_block);
+            initDataBlock(data_block);
+            data_block->handle = handle;
+            data_block->errcode = UDA_AMBIGUOUS_LONG;
+            snprintf(data_block->error_msg, sizeof(data_block->error_msg), "%s", uda::AMBIGUOUS_LONG_FROM_SERVER);
+            copyClientBlock(&data_block->client_block, client_flags);
+            data_block->client_block.get_meta = false;
         }
     }
 
@@ -1315,7 +1341,8 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
         if (extended_batch) {
             if ((err = receiveBatchResults(client_input, request_block, batch->collect, client_block.get_meta,
                                            client_flags, &log_struct_list, *private_flags, malloc_source,
-                                           environment->protocol_version, data_block_indices)) != 0) {
+                                           environment->protocol_version, data_block_indices,
+                                           &batch->failed_index)) != 0) {
                 break;
             }
 
@@ -1356,7 +1383,24 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                              &log_struct_list, *private_flags, malloc_source)) != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Protocol 2 Error (Failure Receiving Data Block)\n");
 
+            if (err == UDA_AMBIGUOUS_LONG) {
+                freeDataBlockList(&recv_data_block_list);
+                addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, uda::AMBIGUOUS_LONG_FROM_SERVER);
+                break;
+            }
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, receiveErrorMessage(err));
+            break;
+        }
+
+        // Not needed for a batch reply (above), which only a server from 2.10 on sends
+        for (int i = 0; i < recv_data_block_list.count && err == 0; ++i) {
+            if (uda::hasAmbiguousLongDimension(recv_data_block_list.data[i], environment->protocol_version)) {
+                err = UDA_AMBIGUOUS_LONG;
+            }
+        }
+        if (err != 0) {
+            freeDataBlockList(&recv_data_block_list);
+            addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, uda::AMBIGUOUS_LONG_FROM_SERVER);
             break;
         }
 

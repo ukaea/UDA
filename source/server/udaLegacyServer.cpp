@@ -22,9 +22,11 @@
 #include <clientserver/errorLog.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/makeRequestBlock.h>
+#include <clientserver/nativeLong.h>
 #include <clientserver/printStructs.h>
 #include <clientserver/protocol.h>
 #include <clientserver/stringUtils.h>
+#include <clientserver/udaErrors.h>
 #include <clientserver/udaTypes.h>
 #include <clientserver/xdrlib.h>
 #include <logging/accessLog.h>
@@ -361,7 +363,8 @@ int legacyServer(CLIENT_BLOCK client_block, const PLUGINLIST* pluginlist, LOGMAL
                     0) {
                     UDA_LOG(UDA_LOG_DEBUG, "Problem Receiving putData Block List\n");
                     addIdamError(UDA_CODE_ERROR_TYPE, __func__, err,
-                                 "Protocol 1 Error (Receiving Client putDataBlockList)");
+                                 err == UDA_AMBIGUOUS_LONG ? uda::AMBIGUOUS_LONG_FROM_CLIENT
+                                                           : "Protocol 1 Error (Receiving Client putDataBlockList)");
                     break;
                 }
 
