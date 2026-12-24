@@ -21,6 +21,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   type is now null and its rank 0, as for any structure found by its own name.
 - A structure member with a dot or slash in its name, which netCDF allows, is read by that name from the structure that has
   it. The name was taken as a path, and could give the type and shape of the member with the data of another.
+- C++ wrapper: `TreeNode::atomicArray()` gives a text member as an array of `char`, to be read with `as<char>()`. It gave
+  an array of `char*` that took the characters for pointers and read beyond the text.
 - A request whose structured data or XML document cannot be received now fails with an error. The client had returned a
   handle without the data, with the error only on the handle. This includes data passed between servers as a file: a file
   that arrived incomplete was taken as whole.

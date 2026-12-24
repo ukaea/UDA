@@ -629,6 +629,12 @@ TEST_CASE( "Run test4 - pass struct containing char array", "[plugins][TESTPLUGI
 
     std::string str(value.as<char*>());
     REQUIRE( str == "012345678901234567890" );
+
+    uda::Array characters = child.atomicArray("value");    // the text by character
+    REQUIRE( characters.type() == typeid(char) );
+    REQUIRE( characters.size() == child.atomicShape()[0][0] );
+    REQUIRE( characters.byte_length() == characters.size() );
+    REQUIRE( std::string(characters.as<char>().data()) == "012345678901234567890" );
 }
 
 TEST_CASE( "Run test5 - pass struct containing array of strings", "[plugins][TESTPLUGIN]" )
@@ -672,6 +678,11 @@ TEST_CASE( "Run test5 - pass struct containing array of strings", "[plugins][TES
     REQUIRE( std::string(vec.at(0)) == "012345678901234567890" );
     REQUIRE( std::string(vec.at(1)) == "QWERTY KEYBOARD" );
     REQUIRE( std::string(vec.at(2)) == "MAST TOKAMAK" );
+
+    uda::Array characters = child.atomicArray("value");
+    REQUIRE( characters.type() == typeid(char) );
+    REQUIRE( characters.size() == 56 * 3 );
+    REQUIRE( std::string(&characters.as<char>()[2 * 56]) == "MAST TOKAMAK" );
 }
 
 TEST_CASE( "Run test6 - pass struct containing string", "[plugins][TESTPLUGIN]" )
