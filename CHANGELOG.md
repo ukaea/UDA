@@ -53,6 +53,11 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the
   client property `get_asis`, so a long session with many of them kept growing. It now releases it.
 
+**Composite signals from a metadata plugin: memory.**
+- For each request for a composite signal that a metadata plugin defines, successful or not, the server did not release the data
+  of the signal's own first read, so a long session kept growing by the size of that data. It now releases it. The values
+  returned do not change.
+
 **`SS::SUBSET`: known issues.**
 - Options that are misspelled, in upper case, or followed by a space before the `=`, such as `Reform`, `member = "..."` or
   `function = "..."`, are ignored without an error. Write `reform`, `member="..."` and `function="..."`.

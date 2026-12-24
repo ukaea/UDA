@@ -326,6 +326,10 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
         check_requests(MEMBERS_REFUSED, MEMBERS_ACCEPTED)
         check_requests(METADATA_REFUSED, [("BOTH", list(range(10)), list(range(10))),
                                           ("BOTH_DIM", list(range(10)), list(range(10))),
+                                          # their own signal, read first, holds structures or a dimension given by a model
+                                          ("OF_STRUCTURES", list(range(10)), list(range(10))),
+                                          ("OF_MODEL", list(range(10)), list(range(10))),
+                                          ("NESTED", list(range(10)), list(range(10))),
                                           ("EMPTY", [], None), ("EMPTY_BOTH", [], None), ("EMPTY_BOTH_DIM", [], None)],
                        source="12345")
         handle = get("BOTH", "12345")
