@@ -144,7 +144,7 @@ bool withNumericType(int type, Function&& function)
     switch (type) {
         case UDA_TYPE_FLOAT: function(float{}); return true;
         case UDA_TYPE_DOUBLE: function(double{}); return true;
-        case UDA_TYPE_CHAR: function(char{}); return true;
+        case UDA_TYPE_CHAR: function((signed char)0); return true;    // plain char is unsigned on some platforms
         case UDA_TYPE_SHORT: function(short{}); return true;
         case UDA_TYPE_INT: function(int{}); return true;
         case UDA_TYPE_LONG: function(long{}); return true;

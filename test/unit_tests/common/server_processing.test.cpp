@@ -111,7 +111,7 @@ char* heap_copy(const std::vector<T>& v)
     return p;
 }
 
-// A rank 1 block whose dimension holds a model of the 64-bit type T, as a plugin supplies it, and the values it stands for
+// A rank 1 block whose dimension holds a model of the integer type T, as a plugin supplies it, and the values it stands for
 template <typename T>
 struct Wide {
     DATA_BLOCK db{};
@@ -119,6 +119,7 @@ struct Wide {
 
     Wide(int type, int method, T origin)
     {
+        const auto plus = [origin](int n) { return static_cast<T>(origin + n); };
         auto* d = static_cast<DIMS*>(calloc(1, sizeof(DIMS)));
         db.rank = 1;
         db.order = 0;
@@ -133,12 +134,12 @@ struct Wide {
                 d->sams = reinterpret_cast<int*>(heap_copy<int>({3, 2}));
                 d->offs = heap_copy<T>({origin, 7});
                 d->ints = heap_copy<T>({10, 3});
-                expected = {origin, origin + 10, origin + 20, 7, 10};
+                expected = {origin, plus(10), plus(20), 7, 10};
                 break;
             case 2:
                 d->dim_n = 4;
                 d->udoms = 4;
-                expected = {origin, 5, origin + 3, 0};
+                expected = {origin, 5, plus(3), 0};
                 d->offs = heap_copy(expected);
                 break;
             case 3:
@@ -146,13 +147,13 @@ struct Wide {
                 d->udoms = 4;
                 d->offs = heap_copy<T>({origin});
                 d->ints = heap_copy<T>({10});
-                expected = {origin, origin + 10, origin + 20, origin + 30};
+                expected = {origin, plus(10), plus(20), plus(30)};
                 break;
             default:    // 0 and 4
                 d->dim_n = 4;
                 d->dim0 = static_cast<double>(origin);
                 d->diff = 10.0;
-                expected = {origin, origin + 10, origin + 20, origin + 30};
+                expected = {origin, plus(10), plus(20), plus(30)};
                 break;
         }
     }
@@ -210,6 +211,15 @@ TEST_CASE("get_dimdble and get_timedble cast 64-bit integer dimensions to double
     require_cast_to_double<int64_t>(UDA_TYPE_LONG64, {0, -25, INT64_C(1) << 40, -(INT64_C(1) << 40), INT64_C(1764633600123456789)},
                                     client_block);
     require_cast_to_double<uint64_t>(UDA_TYPE_UNSIGNED_LONG64, {0, 25, UINT64_C(1) << 40, UINT64_C(1) << 63}, client_block);
+}
+
+TEST_CASE("get_dimdble and get_timedble cast char dimensions to double as signed values", "[serverProcessing]")
+{
+    CLIENT_BLOCK client_block = {0};
+    SECTION("get_dimdble") { client_block.get_dimdble = 1; }
+    SECTION("get_timedble") { client_block.get_timedble = 1; }
+
+    require_cast_to_double<signed char>(UDA_TYPE_CHAR, {0, -25, -128, 90}, client_block);
 }
 
 TEST_CASE("get_timedble leaves a 64-bit dimension that is not the time dimension alone", "[serverProcessing]")

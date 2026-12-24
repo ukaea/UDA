@@ -10,8 +10,9 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 
 ### Returned values that change: check earlier results
 
-Earlier releases returned these values wrongly without an error. All of these fixes except the one for uncertainties are
-in the server, so they take effect when it is upgraded. See also "Native `long` data" under "Client users".
+Earlier releases returned these values wrongly without an error. These fixes are in the server, so they take effect when
+it is upgraded, except those for uncertainties, which are in the client, and those for `char` data, which are in both. See
+also "Native `long` data" under "Client users".
 
 **`SS::SUBSET` of data with two dimensions: returned values change.**
 - A selection in more than one dimension was ignored without an error, and the whole array was returned, unless each
@@ -99,6 +100,20 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 - With the `get_synthetic` property set, data with an error model are returned as they are when no synthetic data can be
   generated. Before, the call could crash the program.
 - Memory handling in this code is more robust.
+
+**`char` values read as `float` or `double` on Linux arm64: returned values change.**
+- *Client.* A negative value of type `UDA_TYPE_CHAR` was returned 256 too high (-1 as 255) by the functions that convert data,
+  coordinates or their uncertainties to `float` or `double`, such as `getIdamFloatData`, `getIdamDoubleDimData` and
+  `getIdamFloatError`. Uncertainties that the client computes from an error model were computed from the wrong value too. No
+  error was reported. **Check results obtained this way on Linux arm64,** and on any other platform where the C type `char`
+  is unsigned. Clients on x86-64 and macOS were not affected.
+- *Server.* A server on such a platform made the same error, for any client, when the client property `get_dimdble` or
+  `get_timedble` was set and a plugin supplied a coordinate of type `UDA_TYPE_CHAR` in a compressed form other than a
+  start and a spacing.
+
+**Errors of data and dimensions that have none: returned values change.**
+- Data and dimensions without errors give errors of 0 from the client library for these types too: string data, for which
+  `getIdamError()` returned an array that was never set, and dimensions of type `char`, for which the errors were 32.
 
 ### Server administrators
 
@@ -395,9 +410,6 @@ macOS any value could arrive wrong.
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
-- Errors of data and dimensions that have none, in 2.10.0 too:
-  - For string data, `getIdamError()` returns an array that was never set. Do not read it. `getIdamFloatError()` gives zeros.
-  - For a dimension of type `char`, the errors are 32 instead of 0.
 - `getIdamSystemConfig()` always returns null, also when the property `get_meta` is set. This is so in earlier releases too.
 - A plugin that reports success with a rank above 0 but no dimensions ends the server process of that connection, and the
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the

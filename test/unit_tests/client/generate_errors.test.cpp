@@ -21,6 +21,7 @@ namespace {
 
 template <typename T> constexpr int type_code = UDA_TYPE_UNKNOWN;
 template <> constexpr int type_code<char> = UDA_TYPE_CHAR;
+template <> constexpr int type_code<signed char> = UDA_TYPE_CHAR;
 template <> constexpr int type_code<short> = UDA_TYPE_SHORT;
 template <> constexpr int type_code<int> = UDA_TYPE_INT;
 template <> constexpr int type_code<long> = UDA_TYPE_LONG;
@@ -167,6 +168,15 @@ TEST_CASE("the uncertainty of negative data is that of its magnitude", "[client]
     block.signal(std::vector<int>{-10, 0, 10});
     block.signal_model(ERROR_MODEL_DEFAULT, {1.0f, 0.5f});
     CHECK(as_vector<int>(getIdamError(block.handle), 3) == std::vector<int>{6, 1, 6});
+
+    // UDA_TYPE_CHAR is signed, also where plain char is not
+    Block bytes;
+    bytes.signal(std::vector<signed char>{-10, 0, 10});
+    bytes.signal_model(ERROR_MODEL_DEFAULT, {1.0f, 0.5f});
+    bytes.dimension(std::vector<signed char>{-20, 20});
+    bytes.dimension_model(ERROR_MODEL_DEFAULT, {1.0f, 0.5f});
+    CHECK(as_vector<signed char>(getIdamError(bytes.handle), 3) == std::vector<signed char>{6, 1, 6});
+    CHECK(as_vector<signed char>(getIdamDimError(bytes.handle, 0), 2) == std::vector<signed char>{11, 11});
 }
 
 TEST_CASE("an uncertainty outside the range of its type is limited to that range", "[client][errors]")
