@@ -36,6 +36,8 @@ This file lists what to check when upgrading. The client API and ABI changes are
   stopped with a memory error.
 - Releasing a structured result that was the last one selected with `setIdamDataTree()`, as the C++ and Python wrappers do
   for each result, no longer affects later reads of other results.
+- pyuda reads a string in a structure that is a null pointer as `None`, and so a null element of an array of strings. It
+  crashed, for example on a netCDF group with a scalar variable.
 
 Known issues:
 

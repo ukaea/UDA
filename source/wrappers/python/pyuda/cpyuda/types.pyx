@@ -51,6 +51,11 @@ cdef int uda_field_type_to_numpy_type(str type):
     return __field_types.get(base_type, -1)
 
 
+cdef object to_python_string(const char* data):
+    """The string, or None for a null pointer"""
+    return data.decode() if data is not NULL else None
+
+
 cdef object to_python_c(const char* type, int rank, int* shape, int point, void* data, PyObject* base):
     cdef np.npy_intp np_shape[1024]
     cdef int i
@@ -61,12 +66,12 @@ cdef object to_python_c(const char* type, int rank, int* shape, int point, void*
     strings = []
     if string.strstr(type, "STRING"):
         if string.strcmp(type, "STRING") == 0:
-            return (<char*>data).decode()
+            return to_python_string(<char*>data)
         elif rank == 0 and shape[0] == 1 and point == 0:
-            return (<char**>data)[0].decode()
+            return to_python_string((<char**>data)[0])
         else:
             for i in range(shape[0]):
-                strings.append((<char**>data)[i].decode())
+                strings.append(to_python_string((<char**>data)[i]))
             return strings
     else:
         np_type = uda_field_type_to_numpy_type(type.decode())
