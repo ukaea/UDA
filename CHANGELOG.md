@@ -403,6 +403,8 @@ macOS any value could arrive wrong.
   client gets an error that no data arrived. This is so in 2.10.0 too. In the plugin, allocate the dimensions, or set the
   rank to 0.
 - The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
+- The fat client loses about 40 kB of memory on each get, and about twice that on a get that fails, so a long session keeps
+  growing. This is so in 2.10.0 too. Restart it from time to time, or read through a server.
 - The fat client does not return the metadata that the property `get_meta` asks for. On Linux, with the property set, each
   get also loses about 100 kB more memory, so a long session keeps growing. This is so in 2.10.0 too. Leave the property
   off, as it is by default, or request the metadata through a server.
