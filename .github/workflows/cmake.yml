@@ -289,13 +289,13 @@ jobs:
           fi
 
       # The other tests that start a real server (inetd style). run-ctest.sh fails if one is not registered or skips
-      # (TlsSwitch does without the openssl tool, and HandshakeDeadline in a build with TLS). TlsSwitch is registered only
-      # in a build with TLS.
+      # (TlsSwitch does without the openssl tool, and HandshakeDeadline and IdleLimit in a build with TLS). TlsSwitch is
+      # registered only in a build with TLS.
       - name: Run server integration tests
         if: matrix.os != 'windows-latest' && matrix.client-only == 'OFF'
         run: |
           tests=(Plugin_load_failure LegacyProtocol_unsupported_warning
-            {SubsetParse,CompressDims,NullDims,WideDims,SilentBatchFailure,ErrorModel,HandshakeDeadline}_server_integration)
+            {SubsetParse,CompressDims,NullDims,WideDims,SilentBatchFailure,ErrorModel,HandshakeDeadline,IdleLimit}_server_integration)
           if [ "${{ matrix.ssl }}" = ON ]; then tests+=(TlsSwitch_server_integration); fi
           scripts/ci/run-ctest.sh build/test "${tests[@]}"
 
