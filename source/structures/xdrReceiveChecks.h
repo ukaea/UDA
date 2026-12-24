@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
 
 #include <clientserver/xdrlib.h>
 #include <structures/struct.h>
@@ -90,6 +91,15 @@ static inline bool received_before_holder(const USERDEFINEDTYPELIST& types, cons
     const std::less<const USERDEFINEDTYPE*> before;
     const bool in_list = !before(holder, types.userdefinedtype) && before(holder, types.userdefinedtype + types.listCount);
     return !in_list || before(held, holder);
+}
+
+// The size of an element of the atomic type that a field's type names, with or without a " *", or 0 when it names another
+static inline size_t received_named_size(const char* type)
+{
+    std::string name = type;
+    name.erase(name.find_last_not_of(" *") + 1);
+    USERDEFINEDTYPELIST none = {};
+    return getsizeof(&none, name.c_str());
 }
 
 // Structured data arrives in an SARRAY, whose members the receiver reads directly. Returns why the structure received is

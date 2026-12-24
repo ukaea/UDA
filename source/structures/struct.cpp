@@ -754,6 +754,45 @@ static long long received_field_extent(USERDEFINEDTYPELIST* types, const USERDEF
     return std::max({size * field.count, received_atomic_extent(field), received_string_extent(type, field)});
 }
 
+// An atomic field is received by its atomic type, but those who read it go by the name of its type. The two agree in what
+// senders produce, or name types of the same size ("char" for a string, "long" for long long). Refused is a name by which
+// more would be read than is received, pointers that were not received, or text that is not terminated
+static bool received_type_name_valid(const COMPOUNDFIELD& field)
+{
+    if (field.atomictype == UDA_TYPE_UNKNOWN) return true;    // a structure, which is read by its definition
+
+    const bool text = field.atomictype == UDA_TYPE_STRING || field.atomictype == UDA_TYPE_STRING2;
+    if (strstr(field.type, "STRING") != nullptr) {
+        if (strcmp(field.type, "STRING *") == 0) {
+            return field.atomictype == UDA_TYPE_STRING && (field.pointer || field.rank <= 1);
+        }
+        return strcmp(field.type, "STRING") == 0 && (text || (field.atomictype == UDA_TYPE_CHAR && field.pointer));
+    }
+
+    size_t received = 0;
+    switch (field.atomictype) {
+        case UDA_TYPE_CHAR:
+        case UDA_TYPE_UNSIGNED_CHAR:
+        case UDA_TYPE_SHORT:
+        case UDA_TYPE_UNSIGNED_SHORT:
+        case UDA_TYPE_INT:
+        case UDA_TYPE_UNSIGNED_INT:
+        case UDA_TYPE_LONG64:
+        case UDA_TYPE_UNSIGNED_LONG64:
+        case UDA_TYPE_FLOAT:
+        case UDA_TYPE_DOUBLE:
+            received = getSizeOf(static_cast<UDA_TYPE>(field.atomictype));
+            break;
+        case UDA_TYPE_STRING:
+        case UDA_TYPE_STRING2:
+            received = sizeof(char);
+            break;
+        default:
+            return true;    // checked with the data: only a structure is received for these
+    }
+    return received_named_size(field.type) <= received;
+}
+
 // The data of a received structure is laid out by its definition: every field has to lie within the structure, and none
 // may share its place with another. Senders lay the fields out one after the other, with or without padding between them
 static bool received_layout_valid(USERDEFINEDTYPELIST* types, const USERDEFINEDTYPE& type)
@@ -763,6 +802,7 @@ static bool received_layout_valid(USERDEFINEDTYPELIST* types, const USERDEFINEDT
     for (int i = 0; i < type.fieldcount; i++) {
         const COMPOUNDFIELD& field = type.compoundfield[i];
         if (field.offset < 0 || field.size < 0 || field.count < 0) return false;
+        if (!received_type_name_valid(field)) return false;
         // The shape of what a pointer leads to is received with the data: the one given here is not used
         if (!field.pointer && field.rank > 1 && !received_shape_fits(field.rank, field.shape, field.count)) return false;
         const long long extent = received_field_extent(types, type, field);

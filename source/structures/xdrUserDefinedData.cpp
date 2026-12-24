@@ -1402,6 +1402,14 @@ int xdrUserDefinedData(XDR* xdrs, LOGMALLOCLIST* logmalloclist, LOGSTRUCTLIST* l
 
                 if (utype != nullptr) {
 
+                    // Those who read this element as an atomic type, by the name of its type, would not find a structure
+                    if (xdrs->x_op == XDR_DECODE && userdefinedtype->compoundfield[j].atomictype != UDA_TYPE_UNKNOWN &&
+                        received_named_size(userdefinedtype->compoundfield[j].type) > 0) {
+                        addIdamError(UDA_CODE_ERROR_TYPE, "xdrUserDefinedData", 999, "Received structured data is not valid!");
+                        rc = 0;
+                        break;
+                    }
+
                     // A structure held within this one lies within it, whatever size it was given while the list was received
                     if (xdrs->x_op == XDR_DECODE && !userdefinedtype->compoundfield[j].pointer &&
                         (!received_before_holder(*userdefinedtypelist, utype, userdefinedtype) ||

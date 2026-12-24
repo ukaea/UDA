@@ -429,6 +429,110 @@ const std::vector<Shape>& shapes_of_six()
 
 } // namespace
 
+TEST_CASE("the name of a member's type agrees with its atomic type", "[receive-checks]")
+{
+    struct Named
+    {
+        int atomictype;
+        const char* type;
+        bool by_value;    // whether it is received as a member held by value, and as a pointer
+        bool by_pointer;
+    };
+    const Named names[] = {
+        // As sent: by defineField() and addStructureField(), by plugins that name a type with udaNameType(), and by
+        // parseIncludeFile(), which gives an enumeration as an unsigned int
+        {UDA_TYPE_CHAR, "char", true, true},
+        {UDA_TYPE_CHAR, "char *", true, true},
+        {UDA_TYPE_UNSIGNED_CHAR, "unsigned char", true, true},
+        {UDA_TYPE_SHORT, "short", true, true},
+        {UDA_TYPE_UNSIGNED_SHORT, "unsigned short *", true, true},
+        {UDA_TYPE_INT, "int", true, true},
+        {UDA_TYPE_UNSIGNED_INT, "unsigned int", true, true},
+        {UDA_TYPE_LONG, "int", true, true},
+        {UDA_TYPE_LONG, "long", true, true},
+        {UDA_TYPE_UNSIGNED_LONG, "unsigned int *", true, true},
+        {UDA_TYPE_LONG64, "long long", true, true},
+        {UDA_TYPE_LONG64, "long long *", true, true},
+        {UDA_TYPE_UNSIGNED_LONG64, "unsigned long long", true, true},
+        {UDA_TYPE_FLOAT, "float *", true, true},
+        {UDA_TYPE_DOUBLE, "double", true, true},
+        {UDA_TYPE_COMPLEX, "unknown", true, true},
+        {UDA_TYPE_VOID, "void", true, true},
+        {UDA_TYPE_VOID, "void *", true, true},
+        {UDA_TYPE_STRING, "STRING", true, true},
+        {UDA_TYPE_STRING, "STRING *", true, true},
+        {UDA_TYPE_STRING, "char", true, true},
+        {UDA_TYPE_STRING, "char *", true, true},
+        {UDA_TYPE_UNKNOWN, "OTHER", true, true},
+        // Not sent, and read as no more than is received
+        {UDA_TYPE_CHAR, "STRING", false, true},
+        {UDA_TYPE_DOUBLE, "float", true, true},
+        {UDA_TYPE_INT, "OTHER", true, true},
+        // More would be read than is received, or pointers that were not
+        {UDA_TYPE_FLOAT, "double", false, false},
+        {UDA_TYPE_CHAR, "int *", false, false},
+        {UDA_TYPE_SHORT, "unsigned long long", false, false},
+        {UDA_TYPE_STRING, "double", false, false},
+        {UDA_TYPE_LONG64, "STRING *", false, false},
+        {UDA_TYPE_CHAR, "STRING *", false, false},
+        {UDA_TYPE_STRING2, "STRING *", false, false},
+        {UDA_TYPE_INT, "STRING", false, false},
+        {UDA_TYPE_STRING, "STRINGS", false, false},
+    };
+    for (const auto& named : names) {
+        CAPTURE(named.atomictype, named.type);
+        const auto received = [&named](int pointer) {
+            USERDEFINEDTYPELIST none = {};
+            const size_t size = pointer ? sizeof(void*) : getsizeof(&none, named.type);
+            return definitions_received({make_type("OTHER", 4, {place_field("x", "int", UDA_TYPE_INT, 0, 4, 0)}),
+                                         make_type("NAMED", 16, {place_field("a", named.type, named.atomictype, pointer, size, 0)})});
+        };
+        CHECK(received(0) == named.by_value);
+        CHECK(received(1) == named.by_pointer);
+    }
+}
+
+TEST_CASE("a structure is not received for a member whose type is named as an atomic type", "[receive-checks]")
+{
+    const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
+    const bool structure = GENERATE(true, false);
+    const char* named = GENERATE("int", "void");
+    USERDEFINEDTYPELIST types;
+    initUserDefinedTypeList(&types);
+    addUserDefinedType(&types, make_type("VALUE", 1, {place_field("x", "char", UDA_TYPE_CHAR, 0, 1, 0)}));
+    const int atomic = std::strcmp(named, "int") == 0 ? UDA_TYPE_LONG : UDA_TYPE_VOID;
+    USERDEFINEDTYPE type = make_type("HOLDER", sizeof(void*), {make_field("a", named, atomic, 1, sizeof(void*), 0)});
+
+    std::vector<char> buffer(1024);
+    XDR wire;
+    xdrmem_create(&wire, buffer.data(), static_cast<u_int>(buffer.size()), XDR_ENCODE);
+    const auto put = [&wire](int value) { REQUIRE(xdr_int(&wire, &value)); };
+    for (const int value : {1, 1, 1}) put(value);    // the holder has data: one element of one byte
+    char name[10];
+    std::strcpy(name, structure ? "VALUE" : "int");
+    char* text = name;
+    REQUIRE(xdr_string(&wire, &text, 100));
+    for (const int value : {0, 1, 120}) put(value);
+    xdr_setpos(&wire, 0);
+    wire.x_op = XDR_DECODE;
+
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    LOGSTRUCTLIST structs;
+    initLogStructList(&structs);
+    void* member = nullptr;
+    void* data = &member;
+    NTREE* tree = nullptr;
+    const int rc =
+        codec(&wire, &mallocs, &structs, &types, &type, &data, 0, 0, nullptr, 0, &tree, 7, UDA_MALLOC_SOURCE_NONE);
+    CHECK((rc != 0) == !(structure && atomic == UDA_TYPE_LONG));
+    if (rc != 0) CHECK((member != nullptr) == (atomic == UDA_TYPE_VOID));    // there is no data for a long
+    xdr_destroy(&wire);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&type);
+    freeUserDefinedTypeList(&types);
+}
+
 TEST_CASE("the shape of a member array has no more elements than its count", "[receive-checks]")
 {
     // Numbers, and strings of a fixed length, whose count includes the terminators
