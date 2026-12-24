@@ -53,7 +53,15 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
     DATA_SOURCE data_source2;
     SIGNAL signal_rec2;
     SIGNAL_DESC signal_desc2;
-    ACTIONS actions_serverside;
+    // The actions of a SUBSET request belong to this call: they are freed on every return
+    struct OwnedActions {
+        ACTIONS actions;
+        OwnedActions() { initActions(&actions); }
+        ~OwnedActions() { freeActions(&actions); }
+        OwnedActions(const OwnedActions&) = delete;
+        OwnedActions& operator=(const OwnedActions&) = delete;
+    } owned_serverside;
+    ACTIONS& actions_serverside = owned_serverside.actions;
     ACTIONS actions_comp_desc, actions_comp_sig;
     ACTIONS actions_comp_desc2, actions_comp_sig2;
 
@@ -100,7 +108,6 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
         if (STR_IEQUALS(request_data->archive, "SS") || STR_IEQUALS(request_data->archive, "SERVERSIDE")) {
             if (!strncasecmp(request_data->signal, "SUBSET(", 7)) {
                 serverside = 1;
-                initActions(&actions_serverside);
                 int rc;
                 if ((rc = serverParseServerSide(request_data, &actions_serverside, pluginlist)) != 0) {
                     return rc;
@@ -114,7 +121,6 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
         if ((id = findPluginIdByFormat(request_data->archive, pluginlist)) >= 0) {
             if (STR_IEQUALS(pluginlist->plugin[id].symbol, "serverside")) {
                 serverside = 1;
-                initActions(&actions_serverside);
                 int rc;
                 if ((rc = serverParseServerSide(request_data, &actions_serverside, pluginlist)) != 0) {
                     return rc;
@@ -372,7 +378,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
                     UDA_THROW_ERROR(7770, "Error Parsing Signal XML Document");
                 }
             }
-        } else {
+        } else if (!serverside) {
             (*depth)--;
             return 0;    // Ignore All XML so nothing to be done! Done!
         }
@@ -752,7 +758,6 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
                 }
             }
         }
-        freeActions(&actions_serverside);
     }
 
 //--------------------------------------------------------------------------------------------------------------------------

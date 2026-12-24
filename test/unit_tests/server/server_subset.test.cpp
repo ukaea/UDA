@@ -1353,6 +1353,19 @@ std::string ss(const std::string& name, const std::string& rest = "")
 
 } // namespace
 
+TEST_CASE("the caller can free the action of an SS::SUBSET request that is refused", "[ss_fields]")
+{
+    SubsetRequest r("SUBSET(\"s\", [1:x])");
+    CHECK(r.rc != 0);
+    REQUIRE(r.actions.nactions == 1);
+    CHECK(r.actions.action[0].actionType == UDA_SERVER_SIDE_TYPE);
+    CHECK(r.actions.action[0].serverside.nsubsets == 1);
+    CHECK(r.actions.action[0].serverside.subsets != nullptr);
+    freeActions(&r.actions);
+    CHECK(r.actions.nactions == 0);
+    CHECK(r.actions.action == nullptr);     // so that freeing them again does nothing
+}
+
 TEST_CASE("the text of SS::SUBSET fills its fields up to the terminator", "[ss_fields]")
 {
     const std::string longest(UDA_SXML_MAX_STRING - 1, 'a');

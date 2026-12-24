@@ -332,6 +332,50 @@ def client(library, port, data_file, with_test_plugin="0", with_signals="0"):
         assert uda.getIdamDataErrAsymmetry(handle) == 1
         assert doubles(uda.getIdamDataErrLo(handle), 10) == list(range(10))
 
+    # get_asis leaves out the corrections of the signal's XML, not the selection, member, reform and function that were asked for
+    def everything(signal, source=""):
+        handle = get(signal, source)
+        if handle < 0 or uda.getIdamErrorCode(handle) != 0:
+            return errors()
+        n = uda.getIdamDataNum(handle)
+        rank = uda.getIdamRank(handle)
+        kind = uda.getIdamErrorType(handle)
+        stored = []                         # with no error type the content of the client's error arrays is not defined
+        if kind in number_types:
+            arrays = uda.getIdamDataErrHi(handle), uda.getIdamDataErrLo(handle)
+            stored = [array and ctypes.string_at(array, n * ctypes.sizeof(number_types[kind])) for array in arrays]
+        return (rank, [uda.getIdamDimNum(handle, d) for d in range(rank)], values(handle), dim_values(handle) if rank == 1 else None,
+                kind, stored)
+
+    def as_stored(signal, source=""):
+        uda.udaSetProperty(b"get_asis")
+        try:
+            return everything(signal, source)
+        finally:
+            uda.udaResetProperty(b"get_asis")
+
+    if with_test_plugin == "1":
+        two = 'SS::SUBSET("TESTPLUGIN::asymerr2dtest()", '
+        assert as_stored(two + "[1:3, 0:2])")[:3] == (2, [2, 2], [1.0, 2.0, 5.0, 6.0])
+        assert as_stored(two + "[2, *], reform)")[:3] == (1, [3], [2.0, 6.0, 10.0])
+        assert as_stored(two + '[1:3], function="maximum(dim_id=1)")')[:3] == (1, [2], [9.0, 10.0])
+        for request in ("TESTPLUGIN::asymerrtest()", "TESTPLUGIN::asymerrtest()[1:3]", 'SS::SUBSET("TESTPLUGIN::asymerrtest()", [1:3])',
+                        two + "[1:3, 0:2])", two + "[2, *], reform)", two + '[1:3], function="maximum(dim_id=1)")',
+                        two + '[2, *], reform, function="minimum()")', two + "[70])", two + '[1:3], function="nonsense()")'):
+            assert as_stored(request) == everything(request), request
+
+    if with_signals == "1":
+        for request in [item[0] for item in MEMBERS_REFUSED + MEMBERS_ACCEPTED] + [composite("ONE", after="<!-- -->")]:
+            assert as_stored(request) == everything(request), request
+        for name in ("BOTH", "BOTH_DIM", "LOWER", "EMPTY_BOTH"):
+            assert as_stored(name, "12345") == everything(name, "12345"), name
+        ten = [float(i) for i in range(10)]
+        for request, stored in (("DOUBLED", ten), ('SS::SUBSET("DOUBLED", [1:3])', [1.0, 2.0]),
+                                ('SS::SUBSET("DOUBLED", [1:3], function="maximum()")', [2.0])):
+            assert everything(request, "12345")[2] == [2 * value for value in stored], (request, everything(request, "12345"))
+            assert as_stored(request, "12345")[2] == stored, (request, as_stored(request, "12345"))
+    normal_request()
+
     # forms the parser has no branch for, an index that does not fit, and text that is not a number
     for operation in (">=1", "<=0.5", "!=3", "=2", "abc", "99999999999999999999", "1:abc"):
         handle = get(subset_function % (data_file, operation))

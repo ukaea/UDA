@@ -22,6 +22,12 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 - A part that does not fit the data, such as `[*, 7]` here, returned the whole array too, and is now an error.
 - Selections with one part, such as `[1:3]`, and the form `...[1:3, 0:2]` were not affected.
 
+**`SS::SUBSET` with the client property `get_asis`: returned values change.**
+- The selection, `reform` and `function` were ignored without an error, and the whole of the data was returned:
+  `SS::SUBSET("...", [1:3])` gave all the values, for data with any number of dimensions. They are now applied, and what
+  cannot be applied is an error. The corrections of the signal are still left out, as `get_asis` asks. **Check results obtained
+  with such requests.** The form `...[1:3]` was not affected.
+
 **Functions of `SS::SUBSET`: `dim_id` is no longer ignored.**
 - `minimum`, `maximum` and `count` always worked along the first dimension, number 0, whatever `dim_id` said. They now use
   the dimension that it names. For the 4 by 3 values 0, 1, 2, 3 | 4, 5, 6, 7 | 8, 9, 10, 11 (the first dimension varies
@@ -185,6 +191,10 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
 - An error model with an empty `<params/>` element is accepted, as one without parameters.
 - `reform` removes every dimension of length 1 when there are several.
 - Memory handling is more robust in these cases.
+
+**`SS::SUBSET`: memory of refused requests.**
+- The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the
+  client property `get_asis`, so a long session with many of them kept growing. It now releases it.
 
 **Dimension calibrations.**
 - Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. No

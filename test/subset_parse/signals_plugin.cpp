@@ -171,7 +171,7 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
 }
 
 // The metadata plugin of the test's server: composite signals whose errors are other signals, which a client's own XML
-// cannot ask for
+// cannot ask for, and a signal with a calibration
 extern "C" UDA_PLUGIN_API int signalsMetadata(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     plugin_interface->pluginVersion = 1;
@@ -211,6 +211,12 @@ extern "C" UDA_PLUGIN_API int signalsMetadata(IDAM_PLUGIN_INTERFACE* plugin_inte
             strcpy(signal_desc->signal_name, "ONE");        // also read for the composite signal itself
             snprintf(signal_desc->xml, MAXMETA, "<?xml version=\"1.0\"?><action><signal>%s</signal></action>", item.composite);
         }
+    }
+    // Not a composite: the values of ONE, doubled by a calibration
+    if (strcmp(request->signal, "DOUBLED") == 0) {
+        strcpy(signal_desc->signal_name, "ONE");
+        strcpy(signal_desc->xml, "<?xml version=\"1.0\"?><action><signal>"
+               "<calibration id=\"1\" target=\"data\"><factor>2.0</factor></calibration></signal></action>");
     }
     return 0;
 }
