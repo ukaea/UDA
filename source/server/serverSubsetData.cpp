@@ -176,10 +176,33 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
     int n_bound = subset.nbound;                        // the Number of operations in the set
 
     // treat x[0] as a no-op when x is a scalar
-    if (n_bound == 1
+    const bool whole_scalar = n_bound == 1
         && (subset.lbindex[0].init && subset.lbindex[0].value == 0)
         && (subset.ubindex[0].init && subset.ubindex[0].value == 1)
-        && data_block->rank == 0) {
+        && data_block->rank == 0;
+
+    // Structures: the member replaces them before the operations are applied. The name is case sensitive. Data that are
+    // not structures are used as they are: the data source may have chosen the member itself.
+    if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES
+            && subset.member[0] != '\0'
+            && data_block->opaque_block != nullptr) {
+        auto udt = (USERDEFINEDTYPE*)data_block->opaque_block;
+        const COMPOUNDFIELD* member = nullptr;
+        for (int i = 0; i < udt->fieldcount && member == nullptr; i++) {
+            if (STR_EQUALS(udt->compoundfield[i].name, subset.member)) {
+                member = &udt->compoundfield[i];
+            }
+        }
+        if (member == nullptr) {
+            const std::string msg = std::string("The data structure has no member with the name ") + subset.member;
+            UDA_DIAG_THROW_ERROR(diag, 999, msg.c_str());
+        }
+        if (int member_err = extract_member(diag, udt, member, data_block)) {
+            return member_err;
+        }
+    }
+
+    if (whole_scalar) {
         return 0;
     }
 
@@ -197,34 +220,6 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             udaPrintDataBlock(diag, *data_block);
             UDA_DIAG_THROW_ERROR(diag, 9999, "Data Subsetting is Impossible as the subset Dimension is not Compatible with the Rank of the Signal");
             return 9999;
-        }
-
-        //----------------------------------------------------------------------------------------------------------------------------
-        // Operations on Simple Data Structures: target must be an Atomic Type, Scalar, Name is Case Sensitive
-        //
-        // (mapType=1) Array of Structures - member = single scalar value: rank and shape = rank and shape of structure array
-        // (mapType=2) Single Structure - member = array of values: rank and shape = increase rank and shape of structure member by 1
-        // Array of Structures - member = array of values: Not allowed.
-        //
-        // (mapType=3) structure[14].array[100] -> newarray[14][100]:
-
-        if (data_block->opaque_type == UDA_OPAQUE_TYPE_STRUCTURES
-                && subset.member[0] != '\0'
-                && data_block->opaque_block != nullptr) {
-
-
-            auto udt = (USERDEFINEDTYPE*)data_block->opaque_block;
-
-            // Extract an atomic type data element from the data structure
-
-            for (int i = 0; i < udt->fieldcount; i++) {
-                if (STR_EQUALS(udt->compoundfield[i].name, subset.member)) {        // Locate target member by name
-                    if (int member_err = extract_member(diag, udt, &udt->compoundfield[i], data_block)) {
-                        return member_err;
-                    }
-                    break;
-                }
-            }
         }
 
         //----------------------------------------------------------------------------------------------------------------------------

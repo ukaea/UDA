@@ -79,6 +79,10 @@ def member(signal, operation, name):
 NOT_NUMBERS = "only numbers and arrays of numbers"
 MEMBERS_REFUSED = [(member(signal, operation, name), NOT_NUMBERS)
                    for signal in ("structs", "struct1") for operation in ("*", "0:1") for name in ("c", "p")]
+# a member that the structure does not have: also in another case, or with a path
+MEMBERS_REFUSED += [(member(signal, operation, name), f"no member with the name {name}")
+                    for signal, operation in (("structs", "*"), ("structs", "1:3"), ("structs", "#"), ("struct1", "0"), ("struct0", "0"))
+                    for name in ("x", "D", "d.d", "Members.d")]
 MEMBERS_ACCEPTED = [
     (member("structs", "*", "d"), [0, 100, 200], [0, 1, 2]),
     (member("structs", "1:3", "d"), [100, 200], [1, 2]),
@@ -88,6 +92,10 @@ MEMBERS_ACCEPTED = [
     (member("structs", "1:3", "s"), [3000 + 100 * j + k for k in range(4) for j in (1, 2)], [1, 2]),
     (member("structs", "*", "m"), [4000 + 100 * j + k for k in range(6) for j in range(3)], [0, 1, 2]),
     (member("struct1", "*", "i"), [1000], [0]),
+    (member("struct0", "0", "i"), [1000], None),
+    (member("struct0", "0", "s"), [3000, 3001, 3002, 3003], [0, 1, 2, 3]),
+    # data that are not structures: there is nothing to choose
+    ('SS::SUBSET("TESTPLUGIN::asymerrtest()", [1:3], member="d")', [1, 2], [1, 2]),
     (member("struct1", "*", "s"), [3000, 3001, 3002, 3003], [0]),
 ]
 

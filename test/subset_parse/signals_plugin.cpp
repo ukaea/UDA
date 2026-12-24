@@ -4,7 +4,8 @@
 //   EMPTY  the same as ONE, with no points
 //   NONE   no points and no dimension
 //   SCALAR one double, with no dimension
-// and structures with members of several types, by the functions structs() (three of them) and struct1() (one).
+// and structures with members of several types, by the functions structs() (three of them), struct1() (one)
+// and struct0() (one, with no dimension).
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -62,7 +63,7 @@ static void add_member(USERDEFINEDTYPE* type, const char* name, const char* type
 }
 
 // n structures; the value of element k of a member of structure j is 100 j + k, plus 1000 times the member's position
-static int structures(IDAM_PLUGIN_INTERFACE* plugin_interface, int n)
+static int structures(IDAM_PLUGIN_INTERFACE* plugin_interface, int n, bool scalar = false)
 {
     USERDEFINEDTYPE type;
     initUserDefinedType(&type);
@@ -103,6 +104,9 @@ static int structures(IDAM_PLUGIN_INTERFACE* plugin_interface, int n)
     data_block->opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
     data_block->opaque_count = 1;
     data_block->opaque_block = findUserDefinedType(plugin_interface->userdefinedtypelist, "Members", 0);
+    if (scalar) {
+        return 0;
+    }
     data_block->rank = 1;
     data_block->dims = static_cast<DIMS*>(malloc(sizeof(DIMS)));
     initDimBlock(data_block->dims);
@@ -125,6 +129,9 @@ extern "C" UDA_PLUGIN_API int signalsPlugin(IDAM_PLUGIN_INTERFACE* plugin_interf
     }
     if (strcmp(request->function, "struct1") == 0) {
         return structures(plugin_interface, 1);
+    }
+    if (strcmp(request->function, "struct0") == 0) {
+        return structures(plugin_interface, 1, true);
     }
 
     const bool scalar = strcmp(request->signal, "SCALAR") == 0 || strcmp(request->signal, "NONE") == 0;

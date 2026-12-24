@@ -108,6 +108,9 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - For an array of structures whose member is an array, the values now follow the dimensions of the result: that of the
   structures comes first and varies fastest. They were in another order than the dimensions said.
 - Any other member (a pointer, a string, a nested structure) is refused with an error.
+- A name that the structure does not have is refused with an error that gives the name. With `[*]` the whole structure was
+  returned. The name is case sensitive and cannot be a path to a member of a nested structure.
+- `[0]` of a single structure without dimensions returned the structure; it now returns the member.
 
 **Composite signals and subsets: arguments that do not fit the signal.**
 - A time offset is refused with an error if the signal has no dimension with the number given for its time dimension, and
