@@ -365,7 +365,7 @@ int udaGetData(int* depth, REQUEST_DATA* request_data, CLIENT_BLOCK client_block
                     UDA_THROW_ERROR(7770, "Error Parsing Signal XML Document");
                 }
             }
-        } else {
+        } else if (!serverside) {
             (*depth)--;
             return 0;    // Ignore All XML so nothing to be done! Done!
         }

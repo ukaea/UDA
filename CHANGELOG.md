@@ -17,6 +17,12 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 - A part that does not fit the data, such as `[*, 7]` here, returned the whole array too, and is now an error.
 - Selections with one part, such as `[1:3]`, and the form `...[1:3, 0:2]` were not affected.
 
+**`SS::SUBSET` with the client property `get_asis`: returned values change.**
+- The selection, `reform` and `function` were ignored without an error, and the whole of the data was returned:
+  `SS::SUBSET("...", [1:3])` gave all the values, for data with any number of dimensions. They are now applied, and what
+  cannot be applied is an error. The corrections of the signal are still left out, as `get_asis` asks. **Check results obtained
+  with such requests.** The form `...[1:3]` was not affected.
+
 **Functions of `SS::SUBSET`: `dim_id` is no longer ignored.**
 - `minimum`, `maximum` and `count` always worked along the first dimension, number 0, whatever `dim_id` said. They now use
   the dimension that it names. For the 4 by 3 values 0, 1, 2, 3 | 4, 5, 6, 7 | 8, 9, 10, 11 (the first dimension varies
