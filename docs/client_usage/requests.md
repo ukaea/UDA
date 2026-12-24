@@ -67,6 +67,15 @@ c.get("testplugin::array1dtest()[*]", "").data       # [0. ... 99.]         * as
 With several dimensions the components are separated by commas, one per dimension, and `*` leaves its
 dimension whole: `[*,3]` takes index 3 along the second dimension, as `[:,3]` does.
 
+Two forms do not do what they may suggest:
+
+* **An empty component is index 0, not the whole dimension.** On data with two dimensions `[1,]` means `[1,0]`, one
+  element, and `[,1]` means `[0,1]`. Write `[1,*]` for all of the second dimension. A dimension left out
+  altogether, with no comma, is whole: `[1]` is the same as `[1,*]`. (The server function `SS::SUBSET` refuses an empty
+  component with an error.)
+* **A single negative index is refused.** `[-1]` fails with `start must be before end`. A negative bound of a range counts
+  from the end, so write `[-1:]` for the last element and `[-2:]` for the last two.
+
 The dimension values are subset in step with the data. A malformed subset fails the request:
 `[1:2:3:4]` gives `Invalid number of elements in subset operation` and `[0:10:0]` gives
 `stride must not be zero`. More about index checks: [API changes]({{ '/api_changes/' | relative_url }}).
