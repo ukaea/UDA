@@ -279,8 +279,8 @@ TEST_CASE( "Strict batch: the failed request is identified, as the exception typ
 
 #ifndef FATCLIENT
 // (The fat client is left out: its structured results do not complete in this test even without a batch, as "Run
-// test12" shows, so a fat batch cannot pass here. The fat server has the same stale pointer and the same fix, see
-// source/server/structureTypeIndex.h.)
+// test12" shows, so a fat batch cannot pass here. The fat server gives each request its own types in the same
+// way, see source/server/requestTypes.h.)
 // A structured result holds a pointer to its type definition, and a plugin adds types to the server's list on each
 // request, which can move the list. The reply is built once every request has run, so a structure returned early in a
 // batch must still describe itself correctly afterwards (under ASan this was a heap-use-after-free on the server).
@@ -363,6 +363,60 @@ TEST_CASE( "Batch: a structure returned before a later request adds types is sti
         for (size_t i = 0; i < results.size(); ++i) {
             REQUIRE( results[i].result != nullptr );
             check_test12(*results[i].result);
+        }
+    }
+}
+
+// Plugins may give one structure name to different layouts. Each request of a batch is sent with its own
+TEST_CASE( "Batch: structures with the same name and different layouts", "[plugins][TESTPLUGIN][batch]" )
+{
+#include "setup.inc"
+
+    uda::Client client;
+
+    const std::vector<std::vector<std::string>> fields = {{"a", "b"}, {"b", "c", "a"}, {"c", "a", "d", "b", "e"}};
+    const auto check = [&](const uda::Result& result, int layout) {
+        CAPTURE( layout );
+        REQUIRE( result.errorCode() == 0 );
+        REQUIRE( result.isTree() );
+        uda::TreeNode node = result.tree().child(0);
+        REQUIRE( node.atomicNames() == fields[layout] );
+        for (size_t i = 0; i < fields[layout].size(); ++i) {
+            CAPTURE( fields[layout][i] );
+            const uda::Scalar value = node.atomicScalar(fields[layout][i]);
+            const std::string type = node.atomicTypes()[i];
+            const double number = type == "int" ? value.as<int>() : type == "float" ? value.as<float>() : value.as<double>();
+            CHECK( number == static_cast<double>(i + 1) );
+        }
+    };
+
+    for (const std::vector<int>& layouts : std::vector<std::vector<int>>{{0, 1}, {1, 0}, {0, 1, 2}, {2, 1, 0, 1, 2}}) {
+        std::vector<std::string> signals;
+        for (int layout : layouts) {
+            signals.push_back("TESTPLUGIN::samename(layout=" + std::to_string(layout) + ")");
+        }
+        const auto results = client.get_batch(signals, "");
+        auto handles = results.handles();
+        REQUIRE( handles.size() == layouts.size() );
+        std::sort(handles.begin(), handles.end());    // request order
+        for (size_t i = 0; i < layouts.size(); ++i) {
+            check(results.at(handles[i]), layouts[i]);
+        }
+
+        const auto raising = client.get_batch(signals, "", uda::BatchErrorPolicy::Raise);
+        for (size_t i = 0; i < layouts.size(); ++i) {
+            REQUIRE( raising[i].result != nullptr );
+            check(*raising[i].result, layouts[i]);
+        }
+
+        signals.insert(signals.begin() + 1, "TESTPLUGIN::samename(layout=9)");    // a request that fails
+        const auto collected = client.get_batch(signals, "", uda::BatchErrorPolicy::Collect);
+        REQUIRE( collected.size() == signals.size() );
+        CHECK( collected[1].result == nullptr );
+        for (size_t i = 0; i < layouts.size(); ++i) {
+            const auto& item = collected[i == 0 ? 0 : i + 1];
+            REQUIRE( item.result != nullptr );
+            check(*item.result, layouts[i]);
         }
     }
 }

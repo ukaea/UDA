@@ -28,6 +28,13 @@ in the server, so they take effect when it is upgraded. See also "Native `long` 
   cannot be applied is an error. The corrections of the signal are still left out, as `get_asis` asks. **Check results obtained
   with such requests.** The form `...[1:3]` was not affected.
 
+**Structures of the same name in one batch: returned values change.**
+- Requests in one batch whose plugins give the same name to structures with different layouts each get their own data. The
+  later ones had been read with the first layout, and gave wrong values with no error. This needs only the server upgraded.
+  Replies to batches of structures are smaller, because each structure is sent with the types of its own request only. A
+  netCDF group that is read more than once in a batch has its plain type name each time, as in a separate request. The
+  later ones had a number added, which C and C++ clients can see in the type names.
+
 **Functions of `SS::SUBSET`: `dim_id` is no longer ignored.**
 - `minimum`, `maximum` and `count` always worked along the first dimension, number 0, whatever `dim_id` said. They now use
   the dimension that it names. For the 4 by 3 values 0, 1, 2, 3 | 4, 5, 6, 7 | 8, 9, 10, 11 (the first dimension varies
@@ -380,10 +387,11 @@ macOS any value could arrive wrong.
   where a C compiler on 64-bit Linux and macOS uses 8. After an `int`, the description then does not fit the C structure,
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
-- Structured data requested through another UDA server (`UDA::get()`) fails with an error when the inner
-  server, which has the data, is 2.7.0 or later, this release included. Request the data directly from that server. Plain
-  data is not affected. When the outer server is 2.10.0, the next request on the connection can fail too: upgrading the
-  outer server to 2.10.1 avoids that.
+- The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
+- Structured data requested through another UDA server (`UDA::get()`) fails with an error ("Unknown package Type control
+  option") when the inner server, which has the data, is 2.7.0 or later, this release included. Request the data
+  directly from that server. Plain data is not affected. When the outer server is 2.10.0, the next request on the
+  connection can fail too: upgrading the outer server to 2.10.1 avoids that.
 - When structured data does pass through another server, as with an inner server of 2.6.1, the outer server
   leaves a temporary file, `idamXDR` and six characters, in `UDA_WORK_DIR` or `/tmp` for each request. This is so in earlier
   releases and in this one. Remove old ones from time to time.

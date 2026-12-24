@@ -135,6 +135,7 @@ static int do_test40(IDAM_PLUGIN_INTERFACE* plugin_interface);
 #endif // PUTDATAENABLED
 
 static int do_test50(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_samename(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
 static int do_test60(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
@@ -442,6 +443,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
 #endif
                 } else if (STR_IEQUALS(request->function, "test50")) {
                     err = do_test50(plugin_interface);
+                } else if (STR_IEQUALS(request->function, "samename")) {
+                    err = do_samename(plugin_interface);
                 } else if (STR_IEQUALS(request->function, "test60")) { // ENUM Type Data tests
                     err = do_test60(plugin_interface);
                 } else if (STR_IEQUALS(request->function, "test61")) {
@@ -3341,6 +3344,59 @@ static int do_test40(IDAM_PLUGIN_INTERFACE* plugin_interface)
     return 0;
 }
 #endif // PUTDATAENABLED
+
+// One of three layouts that have the same structure name: samename(layout=0|1|2)
+static int do_samename(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    int layout = 0;
+    FIND_INT_VALUE(plugin_interface->request_data->nameValueList, layout);
+    if (layout < 0 || layout > 2) {
+        UDA_PLUGIN_RAISE_ERROR(plugin_interface, "samename: the layout is 0, 1 or 2");
+    }
+
+    USERDEFINEDTYPE usertype;
+    initUserDefinedType(&usertype);
+    strcpy(usertype.name, "SAMENAME");
+    strcpy(usertype.source, "Same name");
+    usertype.idamclass = UDA_TYPE_COMPOUND;
+
+    // The value of each field is its position in this list, from 1
+    static const std::vector<std::pair<const char*, int>> layouts[] = {
+        {{"a", SCALARINT}, {"b", SCALARINT}},
+        {{"b", SCALARDOUBLE}, {"c", SCALARINT}, {"a", SCALARINT}},
+        {{"c", SCALARFLOAT}, {"a", SCALARFLOAT}, {"d", SCALARDOUBLE}, {"b", SCALARINT}, {"e", SCALARINT}},
+    };
+    char* data = (char*)calloc(1, 64);
+    int offset = 0;
+    int value = 0;
+    for (const auto& item : layouts[layout]) {
+        COMPOUNDFIELD field;
+        initCompoundField(&field);
+        defineField(&field, item.first, "a value", &offset, item.second);
+        addCompoundField(&usertype, field);
+        ++value;
+        if (item.second == SCALARINT) {
+            *(int*)&data[field.offset] = value;
+        } else if (item.second == SCALARFLOAT) {
+            *(float*)&data[field.offset] = (float)value;
+        } else {
+            *(double*)&data[field.offset] = value;
+        }
+    }
+    usertype.size = offset;
+    addMalloc(plugin_interface->logmalloclist, (void*)data, 1, usertype.size, usertype.name);
+    addUserDefinedType(plugin_interface->userdefinedtypelist, usertype);
+
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    data_block->data_type = UDA_TYPE_COMPOUND;
+    data_block->rank = 0;
+    data_block->data_n = 1;
+    data_block->data = data;
+    data_block->opaque_type = UDA_OPAQUE_TYPE_STRUCTURES;
+    data_block->opaque_count = 1;
+    data_block->opaque_block = (void*)findUserDefinedType(plugin_interface->userdefinedtypelist, "SAMENAME", 0);
+    return 0;
+}
 
 //======================================================================================
 // Passing parameters into plugins using placeholders and substitution

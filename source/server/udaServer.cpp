@@ -40,7 +40,7 @@
 #include <server/serverPlugin.h>
 #include <structures/struct.h>
 
-#include "structureTypeIndex.h"
+#include "requestTypes.h"
 #include "auth_block_scrub.h"
 #include "closeServerSockets.h"
 #include "createXDRStream.h"
@@ -230,8 +230,7 @@ struct BatchReply {
     bool collect = false;                  // Report a failed request in its data block instead of failing the call
     int failed_index = -1;                 // The request a failed reply is attributed to; -1 if none
     std::vector<METADATA_BLOCK> metadata;  // Metadata of each request, when the client asked for it
-    // Where each structured result's type definition sits in the request's type list, or -1 (structureTypeIndex.h)
-    std::vector<std::ptrdiff_t> type_index;
+    std::vector<TypeList> types;           // The structure types of each request (requestTypes.h)
 };
 
 static int startupServer(SERVER_BLOCK* server_block, ServerXdrStreams& streams, IoData* io_data, long long accepted_ms);
@@ -411,8 +410,11 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
     //------------------------------------------------------------------------------------------------
     // How much data to be sent?
 
-    *total_datablock_size =
-        countDataBlockListSize2(data_block_list, client_block, log_malloc_list, user_defined_type_list);
+    unsigned long long total_size = 0;
+    for (int i = 0; i < data_block_list->count; ++i) {
+        total_size += countDataBlockSize64(&data_block_list->data[i], client_block, log_malloc_list, reply.types[i].get());
+    }
+    *total_datablock_size = uda_saturate_uint(total_size);
 
     printServerBlock(*server_block);
 
@@ -579,7 +581,7 @@ int reportToClient(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_block_list,
 
             UDA_LOG(UDA_LOG_DEBUG, "Sending Hierarchical Data Structure to Client\n");
 
-            if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, user_defined_type_list,
+            if ((err = protocol2(server_output, protocol_id, XDR_SEND, nullptr, log_malloc_list, reply.types[i].get(),
                                  data_block, protocol_version, log_struct_list, 0, malloc_source)) != 0) {
                 addIdamError(UDA_CODE_ERROR_TYPE, __func__, err, "Server Side Protocol Error (Opaque Structure Type)");
                 return err;
@@ -677,8 +679,7 @@ static int fetchBatchItem(REQUEST_DATA* request, DATA_BLOCK* data_block, METADAT
 static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, METADATA_BLOCK* scratch,
                       BatchReply& reply, DATA_BLOCK_LIST* data_block_list, ACTIONS* actions_desc,
                       ACTIONS* actions_sig, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
-                      unsigned int private_flags, USERDEFINEDTYPELIST* user_defined_type_list,
-                      const uda::authentication::PayloadType& auth_payload)
+                      unsigned int private_flags, const uda::authentication::PayloadType& auth_payload)
 {
     for (int i = 0; i < request_block->num_requests; ++i) {
         REQUEST_DATA* request = &request_block->requests[i];
@@ -686,9 +687,8 @@ static int fetchBatch(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, 
         METADATA_BLOCK* metadata = client_block->get_meta ? &reply.metadata[i] : scratch;
 
         int err = fetchBatchItem(request, data_block, metadata, *client_block, actions_desc, actions_sig, cache,
-                                 log_struct_list, private_flags, user_defined_type_list, auth_payload);
+                                 log_struct_list, private_flags, reply.types[i].get(), auth_payload);
         if (err == 0) {
-            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
         if (!reply.collect) {
@@ -890,8 +890,9 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     printServerBlock(*server_block);
     printRequestBlock(*request_block);
 
+    reply.types = makeTypeLists(request_block->num_requests);
     data_block_list->count = request_block->num_requests;
-    data_block_list->data = (DATA_BLOCK*)calloc(data_block_list->count, sizeof(DATA_BLOCK));
+    data_block_list->data = (DATA_BLOCK*)calloc(reply.types.size(), sizeof(DATA_BLOCK));    // one for each request
     if (data_block_list->data == nullptr && data_block_list->count > 0) {
         data_block_list->count = 0;
         UDA_THROW_ERROR(ERROR_ALLOCATING_HEAP, "Unable to allocate the data blocks of the request");
@@ -1094,7 +1095,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
         if (request->put) {
             if ((err = protocol2(server_input, UDA_PROTOCOL_PUTDATA_BLOCK_LIST, XDR_RECEIVE, nullptr, log_malloc_list,
-                                 user_defined_type_list, &request->putDataBlockList, protocol_version, log_struct_list,
+                                 reply.types[i].get(), &request->putDataBlockList, protocol_version, log_struct_list,
                                  private_flags, malloc_source)) != 0) {
                 if (err == UDA_AMBIGUOUS_LONG) {
                     UDA_THROW_ERROR(err, uda::AMBIGUOUS_LONG_FROM_CLIENT);
@@ -1121,14 +1122,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         abort_deferral.release(); // a pending abort takes effect now, before the plugin runs
     }
 
-    reply.type_index.assign(request_block->num_requests, -1);
-
     if (reply.extended) {
         if (client_block->get_meta) {
             reply.metadata.assign(request_block->num_requests, METADATA_BLOCK{});
         }
         err = fetchBatch(request_block, client_block, metadata_block, reply, data_block_list, actions_desc, actions_sig,
-                         cache, log_struct_list, private_flags, user_defined_type_list, auth_payload);
+                         cache, log_struct_list, private_flags, auth_payload);
         UDA_LOG(UDA_LOG_DEBUG, "Batch of %d requests read: error %d\n", request_block->num_requests, err);
         return err;
     }
@@ -1161,12 +1160,12 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         auto request = &request_block->requests[i];
+        USERDEFINEDTYPELIST* types = reply.types[i].get();
 
-        auto cache_block = cache_read(cache, request, log_malloc_list, user_defined_type_list, environment, 8,
+        auto cache_block = cache_read(cache, request, log_malloc_list, types, environment, 8,
                                       CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         if (cache_block != nullptr) {
             data_block_list->data[i] = *cache_block;
-            reply.type_index[i] = structureTypeIndex(&data_block_list->data[i], user_defined_type_list);
             continue;
         }
 
@@ -1175,7 +1174,7 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
         const AUTH_PAYLOAD claims{ &auth_payload };
         err = udaGetData(&depth, request, *client_block, data_block, &metadata_block->data_source,
                          &metadata_block->signal_rec, &metadata_block->signal_desc, actions_desc, actions_sig,
-                         &pluginList, log_malloc_list, user_defined_type_list, &socket_list, protocol_version,
+                         &pluginList, log_malloc_list, types, &socket_list, protocol_version,
                          &claims);
 
         if (err != 0) {
@@ -1184,13 +1183,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             // reads its dimensions: the plugin's own error is already on the error stack, and nothing is cached.
             prepareDimsForClient(data_block);
             first_err = first_err != 0 ? first_err : err;
-            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;
         }
 
-        if ((err = checkStructuresBeforeSending(data_block, log_malloc_list, user_defined_type_list)) != 0) {
+        if ((err = checkStructuresBeforeSending(data_block, log_malloc_list, types)) != 0) {
             first_err = first_err != 0 ? first_err : err;
-            reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
             continue;    // the error is on the error stack, and nothing is cached
         }
 
@@ -1203,16 +1200,11 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
             }
         }
         if (dims_valid) {
-            cache_write(cache, request, data_block, log_malloc_list, user_defined_type_list, environment, 8,
+            cache_write(cache, request, data_block, log_malloc_list, types, environment, 8,
                         CLIENTFLAG_CACHE, log_struct_list, private_flags, malloc_source);
         }
-        reply.type_index[i] = structureTypeIndex(data_block, user_defined_type_list);
     }
     err = first_err;
-
-    // A request that came after a structured one may have moved the type list: server-side processing below reads
-    // the definitions
-    rebindStructureTypes(reply.type_index, data_block_list, user_defined_type_list);
 
     for (int i = 0; i < request_block->num_requests; ++i) {
         request_block->requests[i].function[0] = '\0';
@@ -1296,12 +1288,6 @@ int handleRequest(REQUEST_BLOCK* request_block, CLIENT_BLOCK* client_block, SERV
     return err;
 }
 
-static void destroyRequestTypeList(USERDEFINEDTYPELIST* types)
-{
-    freeUserDefinedTypeList(types);
-    std::free(types);
-}
-
 int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list, CLIENT_BLOCK* client_block,
                  SERVER_BLOCK* server_block, METADATA_BLOCK* metadata_block, ACTIONS* actions_desc,
                  ACTIONS* actions_sig, int* fatal, uda::cache::UdaCache* cache, LOGSTRUCTLIST* log_struct_list,
@@ -1316,10 +1302,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
     do {
         UDA_LOG(UDA_LOG_DEBUG, "Start of Server Wait Loop\n");
 
-        USERDEFINEDTYPELIST* types = nullptr;
-        getInitialUserDefinedTypeList(&types);
-        std::unique_ptr<USERDEFINEDTYPELIST, decltype(&destroyRequestTypeList)> request_types{types,
-                                                                                              destroyRequestTypeList};
+        TypeList request_types = makeTypeList();    // of the message itself: each request has its own in the reply
         printUserDefinedTypeList(*request_types);
 
         log_malloc_list = (LOGMALLOCLIST*)malloc(sizeof(LOGMALLOCLIST));
@@ -1334,7 +1317,6 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
                             data_block_list, fatal, &server_closedown, cache, log_struct_list, server_input,
                             total_datablock_size, server_timeout, request_types.get(), auth_payload,
                             auth_session, abort_deferral);
-        rebindStructureTypes(reply.type_index, data_block_list, request_types.get());
 
         // Reset server block time to zero so that we only kill the server after TIMEOUT minutes of inactivity
         *server_tot_block_time = 0;
@@ -1371,6 +1353,7 @@ int doServerLoop(REQUEST_BLOCK* request_block, DATA_BLOCK_LIST* data_block_list,
         // Free Data Block Heap Memory
 
         request_types.reset();
+        reply.types.clear();
 
         freeMallocLogList(log_malloc_list);
         free(log_malloc_list);
