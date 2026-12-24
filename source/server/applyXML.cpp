@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory.h>
+#include <sstream>
 #include <vector>
 
 #include <logging/logging.h>
@@ -349,10 +350,38 @@ static bool correctModel(DIMS* dim, double factor, double offset)
     return exact;
 }
 
+// Integer values cannot hold the result of a factor or an offset with a fraction, and keep their type
+static int checkCalibration(int type, double factor, double offset, const char* what)
+{
+    if (isInteger(type) && !(factor == std::trunc(factor) && offset == std::trunc(offset))) {
+        std::ostringstream msg;
+        msg << "The calibration of the " << what << " (factor " << factor << ", offset " << offset
+            << ") is not in whole numbers, but the values are integers. To read them without calibration, set the client"
+               " property get_uncal";
+        UDA_THROW_ERROR(999, msg.str().c_str());
+    }
+    return 0;
+}
+
+static int calibrateArray(int type, int ndata, double factor, double offset, int invert, char* array, const char* what)
+{
+    if (array == nullptr) {
+        return 0;
+    }
+    if (int err = checkCalibration(type, factor, offset, what)) {
+        return err;
+    }
+    applyCalibration(type, ndata, factor, offset, invert, array);
+    return 0;
+}
+
 // Calibrate the values of a dimension: a compressed one gives the same values as the same dimension sent as an array
 static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
 {
     if (dim->compressed) {
+        if (int err = checkCalibration(dim->data_type, cal.factor, cal.offset, "dimension")) {
+            return err;
+        }
         if (!cal.invert && correctModel(dim, cal.factor, cal.offset)) {
             return 0;
         }
@@ -360,8 +389,7 @@ static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
             return err;
         }
     }
-    applyCalibration(dim->data_type, dim->dim_n, cal.factor, cal.offset, cal.invert, dim->dim);
-    return 0;
+    return calibrateArray(dim->data_type, dim->dim_n, cal.factor, cal.offset, cal.invert, dim->dim, "dimension");
 }
 
 // Add a time offset to an integer dimension. The fraction of the offset is dropped, whatever the form of the dimension.
@@ -682,26 +710,35 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                         if (strlen(actions.action[i].calibration.units) > 0)
                             strcpy(data_block->data_units, actions.action[i].calibration.units);
 
-                        applyCalibration(data_block->data_type, data_block->data_n,
-                                         actions.action[i].calibration.factor,
-                                         actions.action[i].calibration.offset, actions.action[i].calibration.invert,
-                                         data_block->data);
+                        if (int cal_err = calibrateArray(data_block->data_type, data_block->data_n,
+                                                         actions.action[i].calibration.factor,
+                                                         actions.action[i].calibration.offset,
+                                                         actions.action[i].calibration.invert,
+                                                         data_block->data, "data")) {
+                            return cal_err;
+                        }
                     }
 
                     if (STR_EQUALS("error", actions.action[i].calibration.target) ||
                         STR_EQUALS("all", actions.action[i].calibration.target)) {
-                        applyCalibration(data_block->error_type, data_block->data_n,
-                                         actions.action[i].calibration.factor,
-                                         actions.action[i].calibration.offset, actions.action[i].calibration.invert,
-                                         data_block->errhi);
+                        if (int cal_err = calibrateArray(data_block->error_type, data_block->data_n,
+                                                         actions.action[i].calibration.factor,
+                                                         actions.action[i].calibration.offset,
+                                                         actions.action[i].calibration.invert,
+                                                         data_block->errhi, "errors of the data")) {
+                            return cal_err;
+                        }
                     }
 
                     if (STR_EQUALS("aserror", actions.action[i].calibration.target) ||
                         STR_EQUALS("all", actions.action[i].calibration.target)) {
-                        applyCalibration(data_block->error_type, data_block->data_n,
-                                         actions.action[i].calibration.factor,
-                                         actions.action[i].calibration.offset, actions.action[i].calibration.invert,
-                                         data_block->errlo);
+                        if (int cal_err = calibrateArray(data_block->error_type, data_block->data_n,
+                                                         actions.action[i].calibration.factor,
+                                                         actions.action[i].calibration.offset,
+                                                         actions.action[i].calibration.invert,
+                                                         data_block->errlo, "asymmetric errors of the data")) {
+                            return cal_err;
+                        }
                     }
 
                     // Dimension Corrections
@@ -730,20 +767,24 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
 
                                 if (STR_EQUALS("error", actions.action[i].calibration.target) ||
                                     STR_EQUALS("all", actions.action[i].calibration.target)) {
-                                    applyCalibration(data_block->dims[dimid].error_type, data_block->dims[dimid].dim_n,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.factor,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.offset,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.invert,
-                                                     data_block->dims[dimid].errhi);
+                                    if (int cal_err = calibrateArray(data_block->dims[dimid].error_type, data_block->dims[dimid].dim_n,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.factor,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.offset,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.invert,
+                                                                     data_block->dims[dimid].errhi, "errors of the dimension")) {
+                                        return cal_err;
+                                    }
                                 }
 
                                 if (STR_EQUALS("aserror", actions.action[i].calibration.target) ||
                                     STR_EQUALS("all", actions.action[i].calibration.target)) {
-                                    applyCalibration(data_block->dims[dimid].error_type, data_block->dims[dimid].dim_n,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.factor,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.offset,
-                                                     actions.action[i].calibration.dimensions[j].dimcalibration.invert,
-                                                     data_block->dims[dimid].errlo);
+                                    if (int cal_err = calibrateArray(data_block->dims[dimid].error_type, data_block->dims[dimid].dim_n,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.factor,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.offset,
+                                                                     actions.action[i].calibration.dimensions[j].dimcalibration.invert,
+                                                                     data_block->dims[dimid].errlo, "asymmetric errors of the dimension")) {
+                                        return cal_err;
+                                    }
                                 }
 
                             }

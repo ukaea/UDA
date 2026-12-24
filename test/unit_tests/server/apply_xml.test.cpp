@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <clientserver/compressDimInternal.h>
@@ -544,4 +546,116 @@ TEST_CASE("a linear integer model stays compressed after a time offset", "[apply
     CHECK(db.dims[0].compressed == 1);
     CHECK(db.dims[0].dim0 == -10.0);
     release(db);
+}
+
+namespace {
+
+// A calibration of the data and, for the target "all", their errors
+ACTION data_calibration(double factor, double offset, const char* target = "data")
+{
+    ACTION action;
+    initAction(&action);
+    action.actionType = UDA_CALIBRATION_TYPE;
+    action.inRange = 1;
+    action.actionId = 1;
+    action.calibration.factor = factor;
+    action.calibration.offset = offset;
+    snprintf(action.calibration.target, sizeof(action.calibration.target), "%s", target);
+    action.calibration.ndimensions = 0;
+    return action;
+}
+
+template <typename T>
+DATA_BLOCK make_data(int type, const std::vector<T>& values)
+{
+    DATA_BLOCK db = make_block(0);
+    free(db.data);
+    db.data_type = type;
+    db.data_n = static_cast<int>(values.size());
+    db.data = copy_of(values);
+    return db;
+}
+
+template <typename T>
+std::vector<T> data_of(const DATA_BLOCK& db)
+{
+    const T* data = reinterpret_cast<const T*>(db.data);
+    return {data, data + db.data_n};
+}
+
+// The text of the one error reported
+std::string error_text()
+{
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    closeUdaError();
+    return errors.nerrors == 1 ? errors.idamerror[0].msg : "";
+}
+
+template <typename T>
+void check_fraction_refused(int type)
+{
+    CAPTURE(type);
+    const std::vector<T> values = {1, 2, 3, 100};
+    for (auto [factor, offset] : {std::pair{0.5, 0.0}, {2.7, 0.0}, {1.0, 0.9}, {NAN, 0.0}}) {
+        CAPTURE(factor, offset);
+        DATA_BLOCK db = make_data<T>(type, values);
+        ACTION action = data_calibration(factor, offset);
+        CHECK(apply(db, action) != 0);
+        CHECK(data_of<T>(db) == values);
+        CHECK(error_text().find("get_uncal") != std::string::npos);
+        release(db);
+        for (int method = -1; method <= 4; method++) {
+            CAPTURE(method);
+            db = make_dimension<T>(type, method, 10, 2, 4);
+            DimensionCalibration calibration(factor, offset);
+            CHECK(apply(db, calibration.action) != 0);
+            CHECK(error_text().find("get_uncal") != std::string::npos);
+            CHECK(take_dimension<T>(db) == std::vector<T>{10, 12, 14, 16});
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("a calibration with a fraction is refused for integer values", "[applyXML]")
+{
+    closeUdaError();
+    check_fraction_refused<signed char>(UDA_TYPE_CHAR);
+    check_fraction_refused<short>(UDA_TYPE_SHORT);
+    check_fraction_refused<int>(UDA_TYPE_INT);
+    check_fraction_refused<long>(UDA_TYPE_LONG);
+    check_fraction_refused<int64_t>(UDA_TYPE_LONG64);
+    check_fraction_refused<unsigned char>(UDA_TYPE_UNSIGNED_CHAR);
+    check_fraction_refused<unsigned short>(UDA_TYPE_UNSIGNED_SHORT);
+    check_fraction_refused<unsigned int>(UDA_TYPE_UNSIGNED_INT);
+    check_fraction_refused<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
+    check_fraction_refused<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
+}
+
+TEST_CASE("a calibration with a fraction is applied to floating point data", "[applyXML]")
+{
+    closeUdaError();
+    DATA_BLOCK db = make_data<double>(UDA_TYPE_DOUBLE, {1, 2, 3, 100});
+    ACTION action = data_calibration(0.5, 0.25, "all");
+    CHECK(apply(db, action) == 0);
+    CHECK(data_of<double>(db) == std::vector<double>{0.75, 1.25, 1.75, 50.25});
+    CHECK(errors_reported() == 0);
+    release(db);
+}
+
+TEST_CASE("a calibration that is not applied is not refused", "[applyXML]")
+{
+    // No target, or a target that these data do not have: as before, nothing happens
+    closeUdaError();
+    for (const char* target : {"", "error", "aserror"}) {
+        CAPTURE(target);
+        DATA_BLOCK db = make_data<int>(UDA_TYPE_INT, {1, 2});
+        ACTION action = data_calibration(0.5, 0.0, target);
+        CHECK(apply(db, action) == 0);
+        CHECK(data_of<int>(db) == std::vector<int>{1, 2});
+        release(db);
+    }
+    CHECK(errors_reported() == 0);
 }

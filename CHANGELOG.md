@@ -20,6 +20,11 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   dimensions, is applied too. **If the offset in a catalogue entry was chosen to make up for this fault, correct the
   entry when you upgrade the server.** Dimensions supplied as arrays do not change, and those of one domain that start
   at 0 change at most in the last digit.
+- *Integer data and dimensions: a new error in place of wrong values.* The server dropped the fraction of the factor and
+  of the offset before it used them, so for the values 1, 2, 3, 100 a factor of 0.5 gave 0, 0, 0, 0, and a factor of 2.7
+  gave 2, 4, 6, 200. An integer type cannot hold the right values, so **such a request now fails with an error** that
+  names the factor and the offset. Read the signal with `get_uncal` and apply the calibration in the client, or have the
+  signal supplied as floating point data. Floating point data are not affected.
 - *Time offsets of integer dimensions.* The fraction of the offset is dropped, as before, and now also when a plugin
   supplied the dimension as a start and a spacing. There, the fraction was added before rounding, which could make the
   spacing uneven: for -3, -1, 1, 3 with an offset of 0.5, earlier releases returned -3, -1, 2, 4; now they stay as they
