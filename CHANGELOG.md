@@ -46,6 +46,9 @@ values that need more than 32 bits were cut without an error, and on macOS any v
 - *Receiving.* A `UDA_TYPE_LONG` array from an older release with a value that could be either negative or 2147483648 or
   above is refused with the error `UDA_AMBIGUOUS_LONG` (18008), which names the side to upgrade: the server for a get, the
   client for a put. Before, a value was returned that could be wrong. In a batch the item fails like any other.
+- *Dimensions sent to clients older than 2.10.0.* Such a client reads a negative `UDA_TYPE_LONG` coordinate, or error of
+  one, as a positive number (-5 as 4294967291). The server now sends it the array as `UDA_TYPE_LONG64`. Clients from
+  2.10.0 on receive the same type as before.
 - *Dimensions from servers older than 2.10.0.* The same refusal applies to a dimension, or its errors, received as
   `UDA_TYPE_LONG` from such a server. **A negative coordinate, which used to arrive right, is refused too,** because it
   cannot be told from one of 2147483648 or above, which arrived negative. To read such data, upgrade the server.

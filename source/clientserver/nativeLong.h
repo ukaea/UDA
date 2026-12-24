@@ -10,7 +10,8 @@
 //
 // Dimensions differ. From 2.10.0 a sender widens only what does not fit a signed 32-bit integer (widen_for_wire in
 // compressDim.cpp) and a receiver extends the sign, so a negative LONG coordinate is certain. From an older server it is
-// not, and the client refuses it.
+// not, and the client refuses it. To an older client, which does not extend the sign, a negative LONG coordinate is sent
+// under the other type code, like data.
 
 #include "udaStructs.h"
 

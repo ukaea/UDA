@@ -64,6 +64,7 @@ set( COMMON_SRC_FILES
   actionStructs.cpp
   allocData.cpp
   compressDim.cpp
+  nativeLong.cpp
   initStructs.cpp
   makeRequestBlock.cpp
   printStructs.cpp

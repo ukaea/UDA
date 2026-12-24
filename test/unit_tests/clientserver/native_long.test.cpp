@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <clientserver/compressDimInternal.h>
 #include <clientserver/initStructs.h>
 #include <clientserver/nativeLong.h>
 #include <clientserver/protocol.h>
@@ -387,6 +388,7 @@ bool dimension_refused(int version, Fill fill)
     list.count = 1;
     list.data = &block;
 
+    CacheDimScope as_an_older_server;    // which sends a negative LONG as it is, to any client
     Pipe pipe;
     XDR x;
     make_stream(&x, &pipe, XDR_ENCODE);
