@@ -16,6 +16,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
 - Requests in one batch whose plugins give the same name to structures with different layouts each get their own data. The
   later ones had been read with the first layout, and gave wrong values with no error. This needs only the server upgraded.
+  Replies to batches of structures are smaller, because each structure is sent with the types of its own request only. A
+  netCDF group that is read more than once in a batch has its plain type name each time, as in a separate request. The
+  later ones had a number added, which C and C++ clients can see in the type names.
 - Reading a structure field of a type that UDA does not transfer in structures is an error. The types are `long`,
   `unsigned long`, `COMPLEX`, `DCOMPLEX` and, for a field held by value, any type the plugin did not declare. The field never had the server's value:
   it held whatever was in memory. Now it is zero, `getNodeStructureComponentData()` and the functions that convert a field
@@ -41,6 +44,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
 
 Known issues:
 
+- The fat client crashes when it reads structured data. Earlier versions do too. Read it through a server.
+- `UDA::get()` cannot return structured data from another server: the request fails with "Unknown package Type control
+  option". Earlier versions do too. Request the data from that server directly.
 - A structure field that is a pointer to a type the plugin did not declare is null at the client, with no error there.
   The server logs a warning. Declare the type in the plugin.
 - `newoffset()` and `defineField()` place `long`, `unsigned long` and `unsigned long long` fields on multiples of 4 bytes,
