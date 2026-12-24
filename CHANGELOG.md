@@ -21,7 +21,9 @@ This file lists what to check when upgrading. The client API and ABI changes are
 - After structured data passed on as a file with a size of an exact multiple of 100 kB, the next request on the
   connection could fail. A server or client of an earlier version that sends such a file still has the fault. A file that
   the sender cannot read to its end is now refused by the receiver, also by one of an earlier version.
-- `parseIncludeFile()` reads structure members that are arrays of more than one dimension. It crashed.
+- Reading a pointer member without data as float, double or short, with the functions that cast it, gives null. It crashed.
+- `parseIncludeFile()` reads structure members that are arrays of more than one dimension. It crashed. The server does not
+  call it: this concerns plugins that do.
 - Structured data that is refused as nested too deeply no longer lowers the depth allowed afterwards.
 - Several put requests in one message are each received with their own data. The server had given all of it to the first.
 

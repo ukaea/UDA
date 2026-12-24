@@ -494,6 +494,42 @@ TEST_CASE("the name of a member's type agrees with its atomic type", "[receive-c
     }
 }
 
+TEST_CASE("every type of member that defineField gives is received", "[receive-checks]")
+{
+    for (const unsigned short type : {SCALARDOUBLE, ARRAYDOUBLE, SCALARFLOAT, ARRAYFLOAT, SCALARLONG64, ARRAYLONG64,
+                                      SCALARULONG64, ARRAYULONG64, SCALARINT, ARRAYINT, SCALARUINT, ARRAYUINT, SCALARSHORT,
+                                      ARRAYSHORT, SCALARUSHORT, ARRAYUSHORT, SCALARCHAR, ARRAYCHAR, SCALARSTRING,
+                                      ARRAYSTRING, ARRAYVOID, SCALARUCHAR, ARRAYUCHAR}) {
+        CAPTURE(type);
+        COMPOUNDFIELD field;
+        int offset = 0;
+        defineField(&field, "a", "", &offset, type);
+        REQUIRE(field.type[0] != '\0');
+        CHECK(definitions_received({make_type("DEFINED", offset, {field})}));
+    }
+}
+
+TEST_CASE("a pointer member without data is not cast", "[receive-checks]")
+{
+    // A null pointer, and a member of a type that was not declared, for which nothing is received
+    const auto [name, atomictype] =
+        GENERATE(table<const char*, int>({{"double", UDA_TYPE_DOUBLE}, {"COLOUR", UDA_TYPE_ENUM}, {"COLOUR", UDA_TYPE_COMPOUND}}));
+    CHECK(definitions_received({make_type("PALETTE", 8, {place_field("a", name, atomictype, 1, 8, 0)})}));
+    USERDEFINEDTYPE type = make_type("PALETTE", 8, {place_field("a", name, atomictype, 1, 8, 0)});
+    void* member = nullptr;
+    NTREE node;
+    initNTree(&node);
+    node.userdefinedtype = &type;
+    node.data = &member;
+    LOGMALLOCLIST mallocs;
+    initLogMallocList(&mallocs);
+    CHECK(castNodeStructureComponentDatatoFloat(&mallocs, &node, "a") == nullptr);
+    CHECK(castNodeStructureComponentDatatoDouble(&mallocs, &node, "a") == nullptr);
+    CHECK(castNodeStructureComponentDatatoShort(&mallocs, &node, "a") == nullptr);
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&type);
+}
+
 TEST_CASE("a structure is not received for a member whose type is named as an atomic type", "[receive-checks]")
 {
     const auto codec = GENERATE(as<decltype(&xdrUserDefinedData)>{}, xdrUserDefinedData, xdrUserDefinedDataPut);
@@ -587,6 +623,28 @@ TEST_CASE("members of the same name are read as one of them", "[receive-checks]"
         CHECK(getNodeStructureComponentDataSize(&mallocs, &node, name.c_str()) == 4);
         CHECK(std::string(getNodeStructureComponentDataDataType(&mallocs, &node, name.c_str())) == (first ? "int" : "float"));
     }
+    freeMallocLogList(&mallocs);
+    freeUserDefinedType(&type);
+
+    // A pointer to one, and an array held by value: the array is not described with the data of the pointer
+    COMPOUNDFIELD array = place_field("a", "double", UDA_TYPE_DOUBLE, 0, sizeof(double), 8);
+    array.count = 100;
+    array.rank = 1;
+    array.shape = static_cast<int*>(malloc(sizeof(int)));
+    array.shape[0] = 100;
+    type = make_type("GROUP", 808, {place_field("a", "long long *", UDA_TYPE_LONG64, 1, 8, 0), array});
+    std::vector<char> group(808);
+    auto one = static_cast<long long*>(malloc(sizeof(long long)));
+    *one = 7;
+    std::memcpy(group.data(), &one, sizeof(one));
+    initLogMallocList(&mallocs);
+    addMalloc(&mallocs, one, 1, sizeof(long long), "long long");
+    node.data = group.data();
+    for (int i = 0; i < 2; ++i) {
+        CHECK(std::string(getNodeAtomicTypes(&mallocs, &node)[i]) == "long long *");
+        CHECK(getNodeAtomicShape(&mallocs, &node)[i][0] == 1);
+    }
+    CHECK(getNodeStructureComponentData(&mallocs, &node, "a") == one);
     freeMallocLogList(&mallocs);
     freeUserDefinedType(&type);
 }
