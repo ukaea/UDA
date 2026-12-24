@@ -68,7 +68,7 @@ LIBRARY_API int prepareDimsForClient(DATA_BLOCK* data_block);
 
 #ifdef __cplusplus
 /*---------------------------------------------------------------
-* Server corrections (internal, C++ only): may a compressed dimension be corrected by changing its model? True if
+* Server corrections (internal, C++ only): may a compressed integer dimension be corrected by changing its model? True if
 * `corrected`, a copy of `original` with other origins and steps, gives bit for bit what `correct` makes of the values
 * of `original`. Needs no memory for the dimension's values. False for method 2, which holds the values themselves,
 * and for an invalid model.

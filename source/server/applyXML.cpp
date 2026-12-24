@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iomanip>
 #include <limits>
 #include <memory.h>
 #include <sstream>
@@ -188,7 +189,7 @@ bool applyCalibration(int type, int ndata, double factor, double offset, int inv
     if (array == nullptr) return true;                                // No Data
     if (factor == (double)1.0E0 && offset == (double)0.0E0 && !invert) return true;        // Nothing to be applied
 
-    // Integers are not inverted: they would all be zero!
+    // Integers are not inverted here: they would all be zero! The server refuses such a calibration before.
 
     switch (type) {
         case UDA_TYPE_FLOAT: {
@@ -254,12 +255,22 @@ static int expandModel(DIMS* dim)
     return 0;
 }
 
-// Correct a compressed dimension (factor * x + offset) by changing the origins and steps of its model, if that gives
-// exactly the values that correcting the array gives. For floating point types it may not: each value would be rounded
-// differently. Returns false, with the dimension unchanged, if its values have to be corrected instead.
+// Is a step that was scaled by a factor still a full precision value of the type? One that underflowed is not.
+static bool stepKept(int type, double original, double factor, double step)
+{
+    if (original == 0.0 || factor == 0.0) {
+        return true;
+    }
+    return type == UDA_TYPE_FLOAT ? std::isnormal((float)step) : std::isnormal(step);
+}
+
+// Correct a compressed dimension (factor * x + offset) by changing the origins and steps of its model. Integers have to
+// be exactly those that correcting the array gives. Floating point coordinates were supplied as a model, so they follow
+// the corrected model and agree with the array within rounding. Returns false, with the dimension unchanged, if its values
+// have to be corrected instead.
 static bool correctModel(DIMS* dim, double factor, double offset)
 {
-    const bool domains = dim->method == 1 || dim->method == 3;
+    const int type = dim->data_type;
     if (dim->dim_n <= 0 || dim->method == 2 || validateDim(dim) != 0) {
         return false;
     }
@@ -267,48 +278,68 @@ static bool correctModel(DIMS* dim, double factor, double offset)
     DIMS corrected = *dim;
     std::vector<char> origins;
     std::vector<char> steps;
-    if (domains) {
+    if (dim->method == 1 || dim->method == 3) {
         const size_t elements = dim->method == 3 ? 1 : dim->udoms;      // a method 3 model has one origin and one step
-        const size_t bytes = elements * getSizeOf((UDA_TYPE)dim->data_type);
+        const size_t bytes = elements * getSizeOf((UDA_TYPE)type);
         origins.assign(dim->offs, dim->offs + bytes);
         steps.assign(dim->ints, dim->ints + bytes);
-        if (!applyCalibration(dim->data_type, (int)elements, factor, offset, 0, origins.data()) ||
-            !applyCalibration(dim->data_type, (int)elements, factor, 0.0, 0, steps.data())) {
+        if (!applyCalibration(type, (int)elements, factor, offset, 0, origins.data()) ||
+            !applyCalibration(type, (int)elements, factor, 0.0, 0, steps.data())) {
             return false;
+        }
+        for (size_t i = 0; i < elements; i++) {
+            if ((type == UDA_TYPE_FLOAT && !stepKept(type, ((float*)dim->ints)[i], factor, ((float*)steps.data())[i])) ||
+                (type == UDA_TYPE_DOUBLE && !stepKept(type, ((double*)dim->ints)[i], factor, ((double*)steps.data())[i]))) {
+                return false;
+            }
         }
         corrected.offs = origins.data();
         corrected.ints = steps.data();
-    } else if (dim->data_type == UDA_TYPE_FLOAT) {
-        float origin = (float)dim->dim0;
-        float step = (float)dim->diff;
-        applyCalibration(UDA_TYPE_FLOAT, 1, factor, offset, 0, (char*)&origin);
-        applyCalibration(UDA_TYPE_FLOAT, 1, factor, 0.0, 0, (char*)&step);
-        corrected.dim0 = origin;
-        corrected.diff = step;
     } else {
-        applyCalibration(UDA_TYPE_DOUBLE, 1, factor, offset, 0, (char*)&corrected.dim0);
-        applyCalibration(UDA_TYPE_DOUBLE, 1, factor, 0.0, 0, (char*)&corrected.diff);
+        corrected.dim0 = factor * dim->dim0 + offset;
+        corrected.diff = factor * dim->diff;
+        if (!isInteger(type) && !stepKept(type, dim->diff, factor, corrected.diff)) {
+            return false;
+        }
     }
 
-    const bool exact = correctedModelIsExact(dim, &corrected, [&](char* values, int n) {
-        return applyCalibration(dim->data_type, n, factor, offset, 0, values);
-    });
-    if (exact) {
+    // The corrected model must be valid: its values may have left the range of the type
+    const bool usable = isInteger(type) ? correctedModelIsExact(dim, &corrected, [&](char* values, int n) {
+        return applyCalibration(type, n, factor, offset, 0, values);
+    }) : validateDim(&corrected) == 0;
+    if (usable) {
         dim->dim0 = corrected.dim0;
         dim->diff = corrected.diff;
         std::copy(origins.begin(), origins.end(), dim->offs);
         std::copy(steps.begin(), steps.end(), dim->ints);
     }
-    return exact;
+    return usable;
 }
 
-// Integer values cannot hold the result of a factor or an offset with a fraction, and keep their type
-static int checkCalibration(int type, double factor, double offset, const char* what)
+// The start of a message that refuses a calibration, with every digit of its numbers
+static std::ostringstream calibrationMessage(const char* what, double factor, double offset)
 {
-    if (isInteger(type) && !(factor == std::trunc(factor) && offset == std::trunc(offset))) {
-        std::ostringstream msg;
-        msg << "The calibration of the " << what << " (factor " << factor << ", offset " << offset
-            << ") is not in whole numbers, but the values are integers. To read them without calibration, set the client"
+    std::ostringstream msg;
+    msg << std::setprecision(17) << "The calibration of the " << what << " (factor " << factor << ", offset " << offset
+        << ") ";
+    return msg;
+}
+
+// Integer values cannot hold the result of a factor or an offset with a fraction, nor their inverse, and keep their type
+static int checkCalibration(int type, double factor, double offset, int invert, const char* what)
+{
+    if (!isInteger(type)) {
+        return 0;
+    }
+    if (invert) {
+        std::ostringstream msg = calibrationMessage(what, factor, offset);
+        msg << "inverts the values, but they are integers. To read them without calibration, set the client property"
+               " get_uncal";
+        UDA_THROW_ERROR(999, msg.str().c_str());
+    }
+    if (!(factor == std::trunc(factor) && offset == std::trunc(offset))) {
+        std::ostringstream msg = calibrationMessage(what, factor, offset);
+        msg << "is not in whole numbers, but the values are integers. To read them without calibration, set the client"
                " property get_uncal";
         UDA_THROW_ERROR(999, msg.str().c_str());
     }
@@ -320,24 +351,23 @@ static int calibrateArray(int type, int ndata, double factor, double offset, int
     if (array == nullptr) {
         return 0;
     }
-    if (int err = checkCalibration(type, factor, offset, what)) {
+    if (int err = checkCalibration(type, factor, offset, invert, what)) {
         return err;
     }
     if (!applyCalibration(type, ndata, factor, offset, invert, array)) {
-        std::ostringstream msg;
-        msg << "The calibration of the " << what << " (factor " << factor << ", offset " << offset
-            << ") takes a value beyond the range of its integer type. To read the values without calibration, set the"
+        std::ostringstream msg = calibrationMessage(what, factor, offset);
+        msg << "takes a value beyond the range of its integer type. To read the values without calibration, set the"
                " client property get_uncal";
         UDA_THROW_ERROR(999, msg.str().c_str());
     }
     return 0;
 }
 
-// Calibrate the values of a dimension: a compressed one gives the same values as the same dimension sent as an array
+// Calibrate the values of a dimension, whether they are in an array or given by a model
 static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
 {
     if (dim->compressed) {
-        if (int err = checkCalibration(dim->data_type, cal.factor, cal.offset, "dimension")) {
+        if (int err = checkCalibration(dim->data_type, cal.factor, cal.offset, cal.invert, "dimension")) {
             return err;
         }
         if (!cal.invert && correctModel(dim, cal.factor, cal.offset)) {
@@ -350,22 +380,36 @@ static int calibrateDim(DIMS* dim, const DIMCALIBRATION& cal)
     return calibrateArray(dim->data_type, dim->dim_n, cal.factor, cal.offset, cal.invert, dim->dim, "dimension");
 }
 
-// Add a time offset to an integer dimension. The fraction of the offset is dropped, whatever the form of the dimension.
+// Integer coordinates cannot hold a time offset or an interval with a fraction
+static int checkTimeOffset(const char* what, double value)
+{
+    if (value != std::trunc(value)) {
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "The " << what << " " << value << " is not a whole number, but the time dimension"
+               " holds integers. To read the signal without it, set the client property get_notoff";
+        UDA_THROW_ERROR(999, msg.str().c_str());
+    }
+    return 0;
+}
+
+// Add a time offset to an integer dimension
 static int offsetIntegerDim(DIMS* dim, double offset)
 {
-    const double whole = std::trunc(offset);
+    if (int err = checkTimeOffset("time offset", offset)) {
+        return err;
+    }
     if (dim->compressed) {
-        if (correctModel(dim, 1.0, whole)) {
+        if (correctModel(dim, 1.0, offset)) {
             return 0;
         }
         if (int err = expandModel(dim)) {
             return err;
         }
     }
-    if (!applyCalibration(dim->data_type, dim->dim_n, 1.0, whole, 0, dim->dim)) {
+    if (!applyCalibration(dim->data_type, dim->dim_n, 1.0, offset, 0, dim->dim)) {
         std::ostringstream msg;
-        msg << "The time offset " << offset << " takes a coordinate beyond the range of the integer type of the time"
-               " dimension. To read the signal without it, set the client property get_notoff";
+        msg << std::setprecision(17) << "The time offset " << offset << " takes a coordinate beyond the range of the"
+               " integer type of the time dimension. To read the signal without it, set the client property get_notoff";
         UDA_THROW_ERROR(999, msg.str().c_str());
     }
     return 0;
@@ -518,6 +562,15 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                     // Correct both the Starting and Interval values: Change to the standard simple data compression model
 
                     if (actions.action[i].timeoffset.method == 1) {
+
+                        if (isInteger(data_block->dims[data_block->order].data_type)) {
+                            if (int offset_err = checkTimeOffset("time offset", actions.action[i].timeoffset.offset)) {
+                                return offset_err;
+                            }
+                            if (int offset_err = checkTimeOffset("time interval", actions.action[i].timeoffset.interval)) {
+                                return offset_err;
+                            }
+                        }
 
                         if (data_block->dims[data_block->order].compressed) {        // Free Heap with erroneous data
                             void* cptr = nullptr;
@@ -728,7 +781,8 @@ int serverApplySignalXML(CLIENT_BLOCK client_block, DATA_SOURCE* data_source, SI
                                        actions.action[i].calibration.dimensions[j].dimcalibration.units);
 
                             if (actions.action[i].calibration.dimensions[j].dimcalibration.factor != (double)1.0E0 ||
-                                actions.action[i].calibration.dimensions[j].dimcalibration.offset != (double)0.0E0) {
+                                actions.action[i].calibration.dimensions[j].dimcalibration.offset != (double)0.0E0 ||
+                                actions.action[i].calibration.dimensions[j].dimcalibration.invert) {
 
                                 if (STR_EQUALS("data", actions.action[i].calibration.target) ||
                                     STR_EQUALS("all", actions.action[i].calibration.target)) {

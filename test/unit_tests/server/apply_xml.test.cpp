@@ -220,7 +220,7 @@ TEST_CASE("a time offset is applied exactly to a 64-bit integer dimension", "[ap
     for (bool model : {false, true}) {
         CAPTURE(model);
         closeUdaError();
-        for (double offset : {5.0, -3.0, 2.75, -2.75}) {        // a fraction is dropped, as for the other integer types
+        for (double offset : {5.0, -3.0}) {
             CAPTURE(offset);
             const auto whole = static_cast<int64_t>(offset);
             if (!model) {       // a model with values that large is not valid: its arithmetic is in double
@@ -423,12 +423,13 @@ void check_calibrated_axis(int type)
     }
 }
 
-// The calibration of a compressed axis against that of an array of the same values, bit for bit. Counts the axes that
-// are still compressed.
+// The calibration of a compressed axis against that of an array of the same values. The model rounds its step once, so the
+// difference is measured against the largest term of the arithmetic, and not against the result. Returns whether the axis
+// is still compressed.
 template <typename T>
-int compare_with_array(int type, int method, double origin, double step, int n, double factor, double offset, bool invert)
+bool compare_with_array(int type, int method, double origin, double step, int n, double factor, double offset, bool invert)
 {
-    CAPTURE(type, method, origin, step, factor, offset, invert);
+    CAPTURE(type, method, origin, step, n, factor, offset, invert);
     DATA_BLOCK model = make_dimension<T>(type, method, origin, step, n);
     DATA_BLOCK array = make_dimension<T>(type, method, origin, step, n);
     REQUIRE(expandDim(&array.dims[0]) == 0);
@@ -436,11 +437,20 @@ int compare_with_array(int type, int method, double origin, double step, int n, 
     calibration.dimension.dimcalibration.invert = invert ? 1 : 0;
     REQUIRE(apply(model, calibration.action) == 0);
     REQUIRE(apply(array, calibration.action) == 0);
-    const int compressed = model.dims[0].compressed;
+    const bool compressed = model.dims[0].compressed != 0;
     const std::vector<T> a = take_dimension<T>(model);
     const std::vector<T> b = take_dimension<T>(array);
     REQUIRE(a.size() == b.size());
-    CHECK(memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+    if (compressed) {
+        const double largest = std::max({std::fabs(factor * origin), std::fabs(factor * step * (n - 1)), std::fabs(offset)});
+        double difference = 0.0;
+        for (size_t i = 0; i < a.size(); i++) {
+            difference = std::max(difference, std::fabs(static_cast<double>(a[i]) - static_cast<double>(b[i])));
+        }
+        CHECK(difference <= 4 * std::numeric_limits<T>::epsilon() * largest);
+    } else {
+        CHECK(memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+    }
     return compressed;
 }
 
@@ -464,41 +474,55 @@ TEST_CASE("a compressed dimension is calibrated like the same dimension sent as 
     CHECK(errors_reported() == 0);
 }
 
-TEST_CASE("the calibration of a floating point model is that of the array, bit for bit", "[applyXML]")
+TEST_CASE("a floating point model is kept by a calibration and agrees with the array within rounding", "[applyXML]")
 {
-    // Whether or not the calibrated values are still a model of the same form, over more than one block of values
-    int compressed = 0;
-    int total = 0;
     for (int method : {0, 1, 2, 3, 4}) {
-        for (double factor : {1.0e-3, 2.0, -0.1, 1.0}) {
-            for (double offset : {0.0, 0.7}) {
-                if (factor == 1.0 && offset == 0.0) {
-                    continue;
+        const bool kept = method != 2;      // method 2 holds the values: they are corrected as an array
+        for (int n : {1, 10, 5000, 1000000}) {
+            for (double factor : {1.0e-3, 2.0, -0.1, 1.0, 0.0}) {
+                for (double offset : {0.0, 0.7}) {
+                    if (factor == 1.0 && offset == 0.0) {
+                        continue;
+                    }
+                    CHECK(compare_with_array<float>(UDA_TYPE_FLOAT, method, -0.1, 1.0e-4, n, factor, offset, false) == kept);
+                    CHECK(compare_with_array<double>(UDA_TYPE_DOUBLE, method, -0.1, 1.0e-4, n, factor, offset, false) == kept);
                 }
-                compressed += compare_with_array<float>(UDA_TYPE_FLOAT, method, -0.1, 1.0e-4, 5000, factor, offset, false);
-                compressed += compare_with_array<double>(UDA_TYPE_DOUBLE, method, -0.1, 1.0e-4, 5000, factor, offset, false);
-                total += 2;
             }
         }
-        CHECK(compare_with_array<double>(UDA_TYPE_DOUBLE, method, 1.0, 0.5, 10, 2.0, 1.0, true) == 0);
     }
-    CHECK(compressed > 0);
-    CHECK(compressed < total);
 }
 
-TEST_CASE("a regular dimension stays compressed when its calibration is exact", "[applyXML]")
+TEST_CASE("a corrected model that the type cannot hold is not kept", "[applyXML]")
 {
     for (int method : {0, 1, 3, 4}) {
         CAPTURE(method);
-        DATA_BLOCK db = make_dimension<double>(UDA_TYPE_DOUBLE, method, 10, 2, 100000);
-        DimensionCalibration calibration(0.5, 1.0);
-        CHECK(apply(db, calibration.action) == 0);
-        CHECK(db.dims[0].compressed == 1);
-        CHECK(db.dims[0].dim == nullptr);
-        const std::vector<double> values = take_dimension<double>(db);
-        CHECK(values.front() == 6.0);
-        CHECK(values.back() == 100005.0);
+        // Beyond the range at the far end, and a step too small for the type
+        CHECK_FALSE(compare_with_array<float>(UDA_TYPE_FLOAT, method, 1.0, 1.0e30, 100, 1.0e7, 0.0, false));
+        CHECK_FALSE(compare_with_array<double>(UDA_TYPE_DOUBLE, method, 1.0, 1.0e300, 100, 1.0e7, 0.0, false));
+        CHECK_FALSE(compare_with_array<float>(UDA_TYPE_FLOAT, method, 0.0, 1.0e-30, 100, 1.0e-15, 0.0, false));
+        CHECK_FALSE(compare_with_array<double>(UDA_TYPE_DOUBLE, method, 0.0, 1.0e-300, 100, 1.0e-20, 0.0, false));
     }
+}
+
+TEST_CASE("a calibration that inverts a dimension is applied, with or without a factor", "[applyXML]")
+{
+    closeUdaError();
+    for (int method = -1; method <= 4; method++) {
+        CAPTURE(method);
+        DimensionCalibration calibration(1.0, 0.0);
+        calibration.dimension.dimcalibration.invert = 1;
+        DATA_BLOCK db = make_dimension<double>(UDA_TYPE_DOUBLE, method, 1, 1, 4);
+        CHECK(apply(db, calibration.action) == 0);
+        CHECK(take_dimension<double>(db) == std::vector<double>{1.0, 0.5, 1.0 / 3.0, 0.25});
+        db = make_dimension<float>(UDA_TYPE_FLOAT, method, 1, 1, 4);
+        CHECK(apply(db, calibration.action) == 0);
+        CHECK(take_dimension<float>(db) == std::vector<float>{1.0f, 0.5f, 1.0f / 3.0f, 0.25f});
+        calibration.dimension.dimcalibration.factor = 2.0;
+        db = make_dimension<double>(UDA_TYPE_DOUBLE, method, 1, 1, 4);
+        CHECK(apply(db, calibration.action) == 0);
+        CHECK(take_dimension<double>(db) == std::vector<double>{0.5, 0.25, 1.0 / 6.0, 0.125});
+    }
+    CHECK(errors_reported() == 0);
 }
 
 TEST_CASE("the calibration of an invalid dimension model is an error", "[applyXML]")
@@ -517,23 +541,59 @@ TEST_CASE("the calibration of an invalid dimension model is an error", "[applyXM
 
 namespace {
 
+// The text of the one error reported
+std::string error_text()
+{
+    UDA_ERROR_STACK errors;
+    errors.nerrors = 0;
+    concatUdaError(&errors);
+    closeUdaError();
+    return errors.nerrors == 1 ? errors.idamerror[0].msg : "";
+}
+
 template <typename T>
 void check_offset_axis(int type)
 {
     for (int method = -1; method <= 4; method++) {
-        for (double offset : {5.0, 5.75}) {
-            CAPTURE(type, method, offset);
-            DATA_BLOCK db = make_dimension<T>(type, method, 10, 2, 4);
-            ACTION action = time_offset(offset);
-            CHECK(apply(db, action) == 0);
-            CHECK(take_dimension<T>(db) == std::vector<T>{15, 17, 19, 21});
+        CAPTURE(type, method);
+        DATA_BLOCK db = make_dimension<T>(type, method, 10, 2, 4);
+        ACTION action = time_offset(5.0);
+        CHECK(apply(db, action) == 0);
+        CHECK(take_dimension<T>(db) == std::vector<T>{15, 17, 19, 21});
+        CHECK(errors_reported() == 0);
+
+        for (double offset : {5.75, -0.5, static_cast<double>(NAN)}) {
+            CAPTURE(offset);
+            db = make_dimension<T>(type, method, 10, 2, 4);
+            action = time_offset(offset);
+            CHECK(apply(db, action) != 0);
+            CHECK(error_text().find("get_notoff") != std::string::npos);
+            CHECK(take_dimension<T>(db) == std::vector<T>{10, 12, 14, 16});
+        }
+
+        // A new time axis from an offset and an interval
+        for (auto [offset, interval] : {std::pair{5.0, 3.0}, {5.5, 3.0}, {5.0, 2.5}}) {
+            CAPTURE(offset, interval);
+            db = make_dimension<T>(type, method, 10, 2, 4);
+            action = time_offset(offset);
+            action.timeoffset.method = 1;
+            action.timeoffset.interval = interval;
+            if (offset == 5.0 && interval == 3.0) {
+                CHECK(apply(db, action) == 0);
+                CHECK(errors_reported() == 0);
+                CHECK(take_dimension<T>(db) == std::vector<T>{5, 8, 11, 14});
+            } else {
+                CHECK(apply(db, action) != 0);
+                CHECK(error_text().find("get_notoff") != std::string::npos);
+                CHECK(take_dimension<T>(db) == std::vector<T>{10, 12, 14, 16});
+            }
         }
     }
 }
 
 } // namespace
 
-TEST_CASE("a time offset loses its fraction for an integer dimension of any form", "[applyXML]")
+TEST_CASE("a time offset or interval with a fraction is refused for an integer dimension of any form", "[applyXML]")
 {
     closeUdaError();
     check_offset_axis<signed char>(UDA_TYPE_CHAR);
@@ -546,19 +606,6 @@ TEST_CASE("a time offset loses its fraction for an integer dimension of any form
     check_offset_axis<unsigned int>(UDA_TYPE_UNSIGNED_INT);
     check_offset_axis<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
     check_offset_axis<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
-
-    // The spacing stays even across zero
-    for (int method = -1; method <= 4; method++) {
-        CAPTURE(method);
-        ACTION action = time_offset(0.5);
-        DATA_BLOCK db = make_dimension<int>(UDA_TYPE_INT, method, -3, 2, 4);
-        CHECK(apply(db, action) == 0);
-        CHECK(take_dimension<int>(db) == std::vector<int>{-3, -1, 1, 3});
-        db = make_dimension<int64_t>(UDA_TYPE_LONG64, method, -3, 2, 4);
-        CHECK(apply(db, action) == 0);
-        CHECK(take_dimension<int64_t>(db) == std::vector<int64_t>{-3, -1, 1, 3});
-    }
-    CHECK(errors_reported() == 0);
 }
 
 TEST_CASE("a time offset is not lost on a linear model of large 64-bit integers", "[applyXML]")
@@ -576,7 +623,7 @@ TEST_CASE("a time offset is not lost on a linear model of large 64-bit integers"
 TEST_CASE("a linear integer model stays compressed after a time offset", "[applyXML]")
 {
     DATA_BLOCK db = make_dimension<int>(UDA_TYPE_INT, 0, 10, 2, 100000);
-    ACTION action = time_offset(-20.5);
+    ACTION action = time_offset(-20.0);
     CHECK(apply(db, action) == 0);
     CHECK(db.dims[0].compressed == 1);
     CHECK(db.dims[0].dim0 == -10.0);
@@ -618,25 +665,17 @@ std::vector<T> data_of(const DATA_BLOCK& db)
     return {data, data + db.data_n};
 }
 
-// The text of the one error reported
-std::string error_text()
-{
-    UDA_ERROR_STACK errors;
-    errors.nerrors = 0;
-    concatUdaError(&errors);
-    closeUdaError();
-    return errors.nerrors == 1 ? errors.idamerror[0].msg : "";
-}
-
 template <typename T>
 void check_fraction_refused(int type)
 {
     CAPTURE(type);
     const std::vector<T> values = {1, 2, 3, 100};
-    for (auto [factor, offset] : {std::pair{0.5, 0.0}, {2.7, 0.0}, {1.0, 0.9}, {NAN, 0.0}}) {
-        CAPTURE(factor, offset);
+    for (auto [factor, offset, invert] : {std::tuple{0.5, 0.0, 0}, {2.7, 0.0, 0}, {1.0, 0.9, 0}, {NAN, 0.0, 0}, {1.0, 0.0, 1},
+                                          {2.0, 1.0, 1}}) {
+        CAPTURE(factor, offset, invert);
         DATA_BLOCK db = make_data<T>(type, values);
         ACTION action = data_calibration(factor, offset);
+        action.calibration.invert = invert;
         CHECK(apply(db, action) != 0);
         CHECK(data_of<T>(db) == values);
         CHECK(error_text().find("get_uncal") != std::string::npos);
@@ -645,6 +684,7 @@ void check_fraction_refused(int type)
             CAPTURE(method);
             db = make_dimension<T>(type, method, 10, 2, 4);
             DimensionCalibration calibration(factor, offset);
+            calibration.dimension.dimcalibration.invert = invert;
             CHECK(apply(db, calibration.action) != 0);
             CHECK(error_text().find("get_uncal") != std::string::npos);
             CHECK(take_dimension<T>(db) == std::vector<T>{10, 12, 14, 16});
@@ -654,7 +694,7 @@ void check_fraction_refused(int type)
 
 } // namespace
 
-TEST_CASE("a calibration with a fraction is refused for integer values", "[applyXML]")
+TEST_CASE("a calibration with a fraction, or that inverts, is refused for integer values", "[applyXML]")
 {
     closeUdaError();
     check_fraction_refused<signed char>(UDA_TYPE_CHAR);
@@ -667,6 +707,18 @@ TEST_CASE("a calibration with a fraction is refused for integer values", "[apply
     check_fraction_refused<unsigned int>(UDA_TYPE_UNSIGNED_INT);
     check_fraction_refused<unsigned long>(UDA_TYPE_UNSIGNED_LONG);
     check_fraction_refused<uint64_t>(UDA_TYPE_UNSIGNED_LONG64);
+}
+
+TEST_CASE("a refused calibration is reported with every digit of its numbers", "[applyXML]")
+{
+    closeUdaError();
+    DATA_BLOCK db = make_data<int>(UDA_TYPE_INT, {1, 2});
+    ACTION action = data_calibration(1.0000000001, 123456789.0);
+    CHECK(apply(db, action) != 0);
+    const std::string text = error_text();
+    CHECK(text.find("(factor 1.0000000001") != std::string::npos);
+    CHECK(text.find("offset 123456789)") != std::string::npos);
+    release(db);
 }
 
 TEST_CASE("a calibration with a fraction is applied to floating point data", "[applyXML]")
