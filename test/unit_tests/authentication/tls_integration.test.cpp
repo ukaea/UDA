@@ -816,6 +816,110 @@ TEST_CASE("readUdaServerSSL returns buffered plaintext without waiting for the s
     REQUIRE(elapsed < 1000);    // every piece after the first is already decrypted
 }
 
+// After the handshake too, a client that stops part of the way through a record is not waited for beyond the idle limit.
+// The socket itself stays blocking, for the writes.
+TEST_CASE("readUdaServerSSL applies the idle limit to the rest of a record", "[tls][socket_io]")
+{
+    const auto& f = fixture();
+    ServerTlsSession session(0);
+    session.cert_path = write_temp(f.server_cert_pem);
+    session.key_path = write_temp(f.server_key_pem);
+
+    EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
+    EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
+    EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
+    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
+
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
+
+    std::atomic<int> next{0};       // the step the client may take
+    session.client = std::thread([&] {
+        const auto wait_for_step = [&](int step) {
+            while (next < step && !session.done) usleep(1000);
+        };
+        TestSslCtxPtr ctx = make_client_ctx(f.ca_pem, true);
+        TestSslPtr ssl(SSL_new(ctx.get()));
+        SSL_set_fd(ssl.get(), session.fd[1]);
+        SSL_set1_host(ssl.get(), "test-server.example.com");
+        if (SSL_connect(ssl.get()) != 1) return;
+        BIO* records = BIO_new(BIO_s_mem());
+        BIO_up_ref(records);
+        SSL_set0_wbio(ssl.get(), records);
+        const auto encrypt = [&](const char* text) {
+            SSL_write(ssl.get(), text, 4);
+            char* data = nullptr;
+            const long size = BIO_get_mem_data(records, &data);
+            std::string bytes(data, size);
+            (void)BIO_reset(records);
+            return bytes;
+        };
+        const auto send = [&](const std::string& bytes) {
+            const ssize_t ignored = write(session.fd[1], bytes.data(), bytes.size());
+            (void)ignored;
+        };
+
+        wait_for_step(1);       // a whole record and half of another, the rest of it a little later
+        const std::string first = encrypt("one."), second = encrypt("two.");
+        send(first + second.substr(0, second.size() / 2));
+        usleep(500000);
+        send(second.substr(second.size() / 2));
+
+        wait_for_step(2);       // the server must send something before it can return the data
+        SSL_key_update(ssl.get(), SSL_KEY_UPDATE_REQUESTED);
+        send(encrypt("key."));
+
+        wait_for_step(3);       // half a record, and nothing more
+        const std::string last = encrypt("end.");
+        send(last.substr(0, last.size() / 2));
+        while (!session.done) usleep(10000);
+        BIO_free(records);
+    });
+
+    putUdaServerSSLSocket(session.fd[0]);
+    REQUIRE(startUdaServerSSL() == 0);
+
+    int tot_block_time = 0;
+    int timeout = 1;
+    IoData io{&tot_block_time, &timeout};
+    const auto read_text = [&](long long& elapsed) {
+        char piece[100];
+        const long long start = udaMonotonicMs();
+        const int n = readUdaServerSSL(&io, piece, sizeof piece);
+        elapsed = udaMonotonicMs() - start;
+        CHECK((fcntl(session.fd[0], F_GETFL) & O_NONBLOCK) == 0);
+        return n > 0 ? std::string(piece, n) : std::string("failed");
+    };
+    long long elapsed = 0;
+
+    next = 1;
+    CHECK(read_text(elapsed) == "one.");
+    CHECK(elapsed < 400);
+    CHECK(read_text(elapsed) == "two.");
+    next = 2;
+    CHECK(read_text(elapsed) == "key.");
+    char reply[] = "pong";
+    CHECK(writeUdaServerSSL(&io, reply, 4) == 4);
+    CHECK((fcntl(session.fd[0], F_GETFL) & O_NONBLOCK) == 0);
+    next = 3;
+
+    // Without the limit the read does not return: end it after a while, and fail
+    std::atomic<bool> returned{false};
+    std::atomic<bool> blocking_while_waiting{false};    // as programs started by plugins need it: they share the flags
+    std::thread rescue([&] {
+        usleep(500000);
+        blocking_while_waiting = (fcntl(session.fd[0], F_GETFL) & O_NONBLOCK) == 0;
+        for (int i = 0; i < 350 && !returned; ++i) usleep(10000);
+        if (!returned) shutdown(session.fd[0], SHUT_RD);
+    });
+    CHECK(read_text(elapsed) == "failed");
+    returned = true;
+    rescue.join();
+    CHECK(elapsed >= 950);
+    CHECK(elapsed < 1500);
+    CHECK(tot_block_time > 1000);
+    CHECK(blocking_while_waiting);
+}
+
 // During the handshake the socket is non-blocking, and SSL_get_error() reports "try again" as a failure if any earlier
 // error is still in OpenSSL's queue. Code that shares the process (a plugin) may leave one there.
 TEST_CASE("An error left in OpenSSL's queue does not fail the server's reads and writes", "[tls][socket_io][handshake]")

@@ -10,6 +10,9 @@
 #include <cerrno>
 #include <cstring>
 #include <clientserver/socketIO.h>
+#ifndef _WIN32
+#  include <fcntl.h>
+#endif
 #include <sys/socket.h>
 #include <initializer_list>
 #include <memory>
@@ -634,6 +637,41 @@ int writeUdaServerSSL(void* iohandle, const char* buf, int count)
     return rc;
 }
 
+namespace {
+
+// Makes a socket non-blocking while in scope, and leaves one that already is (during the handshake) alone
+class NonBlockingScope
+{
+  public:
+    explicit NonBlockingScope(int fd) : fd_(fd)
+    {
+#ifndef _WIN32
+        const int flags = fcntl(fd, F_GETFL);
+        if (flags != -1 && (flags & O_NONBLOCK) == 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1) {
+            saved_flags_ = flags;
+        }
+#endif
+    }
+    ~NonBlockingScope()
+    {
+#ifndef _WIN32
+        if (saved_flags_ != -1) {
+            const int error = errno;
+            fcntl(fd_, F_SETFL, saved_flags_);
+            errno = error;
+        }
+#endif
+    }
+    NonBlockingScope(const NonBlockingScope&) = delete;
+    NonBlockingScope& operator=(const NonBlockingScope&) = delete;
+
+  private:
+    int fd_;
+    int saved_flags_ = -1;    // the socket's flags, if they were changed
+};
+
+} // namespace
+
 int readUdaServerSSL(void* iohandle, char* buf, int count)
 {
     int rc;
@@ -653,7 +691,12 @@ int readUdaServerSSL(void* iohandle, char* buf, int count)
         }
         wait_for_write = false;
         ERR_clear_error();
-        rc = SSL_read(g_state.ssl.get(), buf, count);
+        {
+            // On a blocking socket SSL_read would wait for the rest of a record itself, for ever if the client has stopped.
+            // For this call only: writes stay blocking, and programs started by plugins share the socket's flags.
+            NonBlockingScope non_blocking(g_state.ssl_socket);
+            rc = SSL_read(g_state.ssl.get(), buf, count);
+        }
 
         switch (SSL_get_error(g_state.ssl.get(), rc)) {
             case SSL_ERROR_NONE:

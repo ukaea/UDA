@@ -84,6 +84,22 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplug
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # A client that stops part of the way through a request is disconnected at the idle limit it asked for.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    set( IDLE_LIMIT_ARGS )
+    if( ENABLE_TLS )
+      list( APPEND IDLE_LIMIT_ARGS --tls )
+    endif()
+    add_test( NAME IdleLimit_server_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/idle_limit/server_integration.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> ${IDLE_LIMIT_ARGS} )
+    set_tests_properties( IdleLimit_server_integration PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 )
+  endif()
+endif()
+
 if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET bytes_plugin )
   # $NAME in the path of a BYTES request is expanded from the server's environment; an expansion that does not fit is
   # an error, and a refusal does not name the expanded path.
