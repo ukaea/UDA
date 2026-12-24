@@ -23,14 +23,15 @@ This file lists what to check when upgrading. The client API and ABI changes are
   values, so errors of another type were read wrongly.
 - pyuda on Windows: arrays of the `LONG` and `UNSIGNED_LONG` types now have the 32-bit width that the client library
   stores them in. They were read as 64-bit integers. Nothing changes on Linux and macOS.
-- A put of a structure with a field that UDA cannot send is now refused by the client, with the type and name of the
-  field. The field was left out and the put reported success. It applies to fields of type `long`, `unsigned long`,
-  `COMPLEX`, `DCOMPLEX` and types that are not defined, and on macOS clients to `unsigned long long`. Use `long long`
-  for a `long`.
 - pyuda: `cpyuda.put_data` now sends plain Python values: `bool` (as `int`), `int` (as a 64-bit integer), `float`,
   `complex` and `str`. Such calls used to send the request with no data and report no error. Anything else that UDA
   cannot send, such as a list or an integer beyond 64 bits, raises `UDAException`, and so does a string with a null
   character in it, which was cut there. `None` still means a put without data.
+
+### Known issues
+
+- Writing structured data (a put of a user-defined structure) is not supported. A server may refuse it, and fields of some
+  types (`long`, `unsigned long`, `COMPLEX`, `DCOMPLEX`) can be left out with no error.
 
 <!-- set version/date at tag -->
 ## 2.10.0 (unreleased)

@@ -16,7 +16,6 @@
 #include <clientserver/allocData.h>
 
 #include "makeClientRequestBlock.h"
-#include "putStructure.h"
 #include "udaClient.h"
 
 // Create a list of data blocks to be sent to the server
@@ -47,10 +46,6 @@ int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBloc
     else {
         putDataBlockList = &emptyPutDataBlockList;
         initPutDataBlockList(putDataBlockList);
-    }
-
-    if ((err = checkPutStructures(*putDataBlockList)) != 0) {
-        return -err;
     }
 
 //-------------------------------------------------------------------------
@@ -136,13 +131,6 @@ int idamPutAPI(const char* putInstruction, PUTDATA_BLOCK* inPutData)
     else {
         putData = &emptyPutDataBlock;
         initIdamPutDataBlock(putData);
-    }
-
-    PUTDATA_BLOCK_LIST single = {};
-    single.blockCount = 1;
-    single.putDataBlock = putData;
-    if ((err = checkPutStructures(single)) != 0) {
-        return -err;
     }
 
 //-------------------------------------------------------------------------
