@@ -71,7 +71,10 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplug
         find_package( CURL REQUIRED )
         add_library( stalled_lookup SHARED handshake_deadline/stalled_lookup.c )
         target_link_libraries( stalled_lookup PRIVATE CURL::libcurl ${CMAKE_DL_LIBS} )
-        list( APPEND HANDSHAKE_DEADLINE_ARGS --stalled-lookup=$<TARGET_FILE:stalled_lookup> )
+        add_executable( preload_child handshake_deadline/preload_child.c )
+        target_link_libraries( preload_child PRIVATE ${CMAKE_DL_LIBS} )
+        list( APPEND HANDSHAKE_DEADLINE_ARGS --stalled-lookup=$<TARGET_FILE:stalled_lookup>
+          --preload-child=$<TARGET_FILE:preload_child> )
         if( CURL_VERSION_STRING VERSION_LESS 7.87 )
           list( APPEND HANDSHAKE_DEADLINE_ARGS --no-quick-exit )
         endif()

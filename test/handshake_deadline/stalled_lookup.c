@@ -2,7 +2,11 @@
  * fails, as it does while DNS is down.
  *
  * With STALLED_LOOKUP_WAIT set, curl_easy_cleanup() also waits for the lookup to end. That is what libcurl does by itself
- * without CURLOPT_QUICK_EXIT; doing it here tests that case with any libcurl. */
+ * without CURLOPT_QUICK_EXIT; doing it here tests that case with any libcurl.
+ *
+ * Programs that the server starts must not load this library. Where macOS does not remove DYLD_INSERT_LIBRARIES for them
+ * (System Integrity Protection is off, as on hosted CI runners), its own programs end when they cannot load it: the server
+ * runs mkdir at start-up. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <netdb.h>
@@ -11,6 +15,14 @@
 #include <unistd.h>
 
 #include <curl/curl.h>
+
+int stalled_lookup_loaded = 1;    /* for preload_child.c */
+
+__attribute__((constructor)) static void not_inherited(void)
+{
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    unsetenv("LD_PRELOAD");
+}
 
 static volatile int looking_up = 0;
 
