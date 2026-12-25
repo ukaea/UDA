@@ -69,8 +69,9 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
     //------------------------------------------------------------------------------
     // Always use the client's delimiting string if provided, otherwise use the default delimiter
 
+    const char* default_delim = environment->api_delim[0] != '\0' ? environment->api_delim : "::";
     if ((ldelim = (int)strlen(request->api_delim)) == 0) {
-        strcpy(request->api_delim, environment->api_delim[0] != '\0' ? environment->api_delim : "::");
+        strcpy(request->api_delim, default_delim);
         ldelim = (int)strlen(request->api_delim);
     }
 
@@ -82,8 +83,8 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
     //------------------------------------------------------------------------------
     // Check there is something to work with!
 
-    snprintf(work, MAXMETA, "%s%s", environment->api_archive, environment->api_delim);    // default archive
-    snprintf(work2, MAXMETA, "%s%s", environment->api_device, environment->api_delim);    // default device
+    snprintf(work, MAXMETA, "%s%s", environment->api_archive, default_delim);    // default archive
+    snprintf(work2, MAXMETA, "%s%s", environment->api_device, default_delim);    // default device
 
     LeftTrimString(request->signal);
     TrimString(request->signal);

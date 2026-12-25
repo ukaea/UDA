@@ -27,6 +27,18 @@ it is upgraded, except those for uncertainties and for puts and several servers,
   gets. They can still be called between `udaLockThread()` and `udaUnlockThread()`.
 - Check the results of programs that use more than one server and also put data. The fix is in the client: upgrade it.
 
+**A server without `UDA_API_DELIM`: a request that names the server's own device could return the data of number 0.**
+- This concerns servers that have `UDA_DEVICE` set but not `UDA_API_DELIM`. All releases from 2.2.6 or earlier up to
+  2.10.0 are affected. The fix is in the server.
+- For a source such as `MAST::12345/7`, where `MAST` is the server's own device, the plugin got the number 0, no pass and no
+  device name. The request could succeed with the wrong data. `MAST::PLUGIN::function()` was refused. Both are now read as they
+  are by a server with `UDA_API_DELIM`. A source without the device, such as `12345/7`, was always read correctly.
+- Without `UDA_API_DELIM`, the server also cut its device name off the start of a longer name: `MASTER.nc` became `ER.nc`,
+  and `MASTER::12345` was read as the device `ER`. Such a name is now left as it is.
+- **`MAST12345`, without a delimiter, is therefore no longer read as 12345 by such a server, but refused**, as by one with
+  `UDA_API_DELIM`. Write `MAST::12345` or `12345`.
+- Check results that were read from such a server with its device name in the source.
+
 **Calibrations and time offsets applied by the server: returned values change.**
 
 This concerns signals with a calibration or a time offset in the metadata catalogue, or in the XML of a composite signal.
