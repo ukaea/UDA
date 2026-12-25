@@ -70,7 +70,7 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
     // Always use the client's delimiting string if provided, otherwise use the default delimiter
 
     if ((ldelim = (int)strlen(request->api_delim)) == 0) {
-        strcpy(request->api_delim, environment->api_delim);
+        strcpy(request->api_delim, environment->api_delim[0] != '\0' ? environment->api_delim : "::");
         ldelim = (int)strlen(request->api_delim);
     }
 

@@ -214,6 +214,7 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - The server no longer sends a dimension as a compression model that the client then refuses with error 44. It could
   happen to `float` and `double` axes that reach the largest values of the type. Such an axis is now sent as an array,
   unless another model passes the client's check and gives exactly the same values.
+- A request that comes without a delimiter is read with `::`, the default, if the server has no `UDA_API_DELIM`.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 - **An error that a plugin records with code 0 is sent with another code**: the plugin's own return value if that is

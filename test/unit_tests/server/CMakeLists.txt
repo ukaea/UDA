@@ -16,6 +16,16 @@ target_include_directories( test_request_format PRIVATE ${CMAKE_SOURCE_DIR}/sour
 target_link_libraries( test_request_format PRIVATE Catch2::Catch2WithMain server-shared ${LINK_LIB} )
 add_test( NAME TestRequestFormat COMMAND test_request_format )
 
+# The delimiter of a request that comes without one. The server reads its environment once: a process for each case
+if( NOT WIN32 )
+  add_executable( test_request_defaults request_defaults.test.cpp )
+  target_include_directories( test_request_defaults PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_request_defaults PRIVATE Catch2::Catch2WithMain server-shared ${LINK_LIB} )
+  foreach( CASE unset set )
+    add_test( NAME TestRequestDefaults_${CASE} COMMAND test_request_defaults [${CASE}] )
+  endforeach()
+endif()
+
 # Reproduction tests for server-side subsetting (serverSubsetData.cpp).
 # Each case is its own ctest entry so that a sanitizer abort in one does not hide the others.
 add_executable( test_server_subset server_subset.test.cpp )
