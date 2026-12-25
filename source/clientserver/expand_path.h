@@ -90,8 +90,8 @@ The number of wildcards must match
 
 If there are more wildcards in the substitute string than in the target string, an error will occur.
 
-@param path The path to be tested for targeted name element replacement.
-@returns An integer Error Code: If non zero, a problem occured.
+@param path The path to be tested for targeted name element replacement: an array of STRING_LENGTH characters.
+@returns An integer Error Code: If non zero, a problem occured, and the path is as it was.
 */
 LIBRARY_API int pathReplacement(char* path, const ENVIRONMENT* environment);
 
