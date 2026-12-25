@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <authentication/sigpipeGuard.h>
 #include <map>
+#include <mutex>
 #include <utility>
 #include <vector>
 #include <string>
@@ -90,6 +91,9 @@ struct HostRequest {
     bool tls = false;  // By the prefix or by the host list
 };
 
+// The functions that set a host do not take the client's lock, so another thread can call them while a connection is
+// opened. This lock keeps the host name in the environment and what was asked for with it together.
+std::mutex host_mutex;
 HostRequest host_request;  // For ENVIRONMENT::server_host
 HostRequest host_request2; // For ENVIRONMENT::server_host2
 std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
@@ -135,6 +139,7 @@ const HostData* find_host(HostRequest& request, const char* host)
 // Whether the next connection to the host in the environment is to use TLS because of its name
 bool asks_for_tls(const char* host)
 {
+    const std::lock_guard<std::mutex> lock(host_mutex);
     if (has_tls_prefix(host)) {
         return true;
     }
@@ -155,11 +160,16 @@ bool same_session_kind(int socket, bool tls)
 
 } // namespace
 
-bool forgetHostRequest()
+void setHost(const char* host, bool reconnect)
 {
-    const bool prefix = host_request.prefix;
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_mutex);
+    const std::string name = host; // It may be the environment's own string, from getIdamServerHost()
+    if (reconnect || host_request.prefix || name != environment->server_host) {
+        environment->server_reconnect = 1;
+    }
+    strcpy(environment->server_host, name.c_str());
     host_request = HostRequest{};
-    return prefix;
 }
 
 int connectionOpen()
@@ -326,6 +336,7 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
         environment->server_port = client_socketlist.sockets[newsocketId].port;
+        const std::lock_guard<std::mutex> lock(host_mutex);
         strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
         const auto opened_for = socket_requests.find(client_socket);
         host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
@@ -464,8 +475,13 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // Identify the UDA server host and is the socket IPv4 or IPv6?
 
+    // The name, port and request of this connection. Those in the environment can be set again while it is opened: that is
+    // then for the next one, for which server_reconnect stays set
+    std::unique_lock<std::mutex> host_lock(host_mutex);
+    environment->server_reconnect = 0;
     settle_request(host_request, environment->server_host);
-    const char* hostname = environment->server_host;
+    std::string connect_host = environment->server_host;
+    const char* hostname = connect_host.c_str();
     char serviceport[PORT_STRING];
 
     // Check if the host_name is an alias for an IP address or domain name in the client configuration - replace if found
@@ -478,11 +494,12 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
                          "The host_name is not recognised for the host alias provided!");
             return -1;
         }
-        hostname = host->host_name.c_str();
-        if (strcasecmp(environment->server_host, hostname) != 0) {
-            strcpy(environment->server_host, hostname);    // Replace
+        if (strcasecmp(environment->server_host, host->host_name.c_str()) != 0) {
+            strcpy(environment->server_host, host->host_name.c_str());    // Replace
         }
         host_request.host = environment->server_host;
+        connect_host = environment->server_host;
+        hostname = connect_host.c_str();
         int port = host->port;
         if (port > 0 && environment->server_port != port) {
             environment->server_port = port;
@@ -491,10 +508,13 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     putClientHost(host);
 #endif
-    snprintf(serviceport, PORT_STRING, "%d", environment->server_port);
+    int connect_port = environment->server_port;
+    HostRequest opened_for = host_request;
+    host_lock.unlock();
+    snprintf(serviceport, PORT_STRING, "%d", connect_port);
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    putUdaClientSSLProtocol(host_request.tls ? 1 : 0);
+    putUdaClientSSLProtocol(opened_for.tls ? 1 : 0);
 #endif
 
     // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -571,7 +591,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
         }
 
         // Abandon the principal Host - attempt to connect to the secondary host
-        if (rc < 0 && strcmp(environment->server_host, environment->server_host2) != 0 &&
+        if (rc < 0 && strcmp(connect_host.c_str(), environment->server_host2) != 0 &&
             strlen(environment->server_host2) > 0) {
 
             freeaddrinfo(result);
@@ -585,8 +605,10 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             putClientHost(nullptr);
 #endif
+            host_lock.lock();
             settle_request(host_request2, environment->server_host2);
-            hostname = environment->server_host2;
+            connect_host = environment->server_host2;
+            hostname = connect_host.c_str();
 
             // Check if the host_name is an alias for an IP address or name in the client configuration - replace if found
 
@@ -597,11 +619,12 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
                                  "The hostname2 is not recognised for the host alias provided!");
                     return -1;
                 }
-                hostname = host->host_name.c_str();
-                if (strcasecmp(environment->server_host2, hostname) != 0) {
-                    strcpy(environment->server_host2, hostname);
+                if (strcasecmp(environment->server_host2, host->host_name.c_str()) != 0) {
+                    strcpy(environment->server_host2, host->host_name.c_str());
                 }
                 host_request2.host = environment->server_host2;
+                connect_host = environment->server_host2;
+                hostname = connect_host.c_str();
                 int port = host->port;
                 if (port > 0 && environment->server_port2 != port) {
                     environment->server_port2 = port;
@@ -610,10 +633,13 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             putClientHost(host);
 #endif
-            snprintf(serviceport, PORT_STRING, "%d", environment->server_port2);
+            connect_port = environment->server_port2;
+            opened_for = host_request2;
+            host_lock.unlock();
+            snprintf(serviceport, PORT_STRING, "%d", connect_port);
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            putUdaClientSSLProtocol(host_request2.tls ? 1 : 0);
+            putUdaClientSSLProtocol(opened_for.tls ? 1 : 0);
 #endif
 
             // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -652,13 +678,16 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
             for (int i = 0; i < max_socket_attempts; i++) {
                 while ((rc = connect(client_socket, result->ai_addr, result->ai_addrlen)) && errno == EINTR) {}
                 if (rc == 0) {
-                    int port = environment->server_port2;                // Swap data so that accessor function reports correctly
-                    environment->server_port2 = environment->server_port;
-                    environment->server_port = port;
-                    std::string name = environment->server_host2;
-                    strcpy(environment->server_host2, environment->server_host);
-                    strcpy(environment->server_host, name.c_str());
-                    std::swap(host_request, host_request2);
+                    const std::lock_guard<std::mutex> lock(host_mutex);
+                    if (!environment->server_reconnect) {    // Not if a server has been set meanwhile: that is the next one
+                        int port = environment->server_port2;                // Swap data so that accessor function reports correctly
+                        environment->server_port2 = environment->server_port;
+                        environment->server_port = port;
+                        std::string name = environment->server_host2;
+                        strcpy(environment->server_host2, environment->server_host);
+                        strcpy(environment->server_host, name.c_str());
+                        std::swap(host_request, host_request2);
+                    }
                     break;
                 }
                 delay = max_socket_delay > 0 ? (unsigned int)(rand() % max_socket_delay) : 0;
@@ -707,16 +736,14 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // Add New Socket to the Socket's List
     int socketId = -1;
-    if (addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, environment->server_host, environment->server_port,
-                  client_socket) != 0
+    if (addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, &connect_host[0], connect_port, client_socket) != 0
         || (socketId = getSocketRecordId(&client_socketlist, client_socket)) < 0) {
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Unable to register the Socket Connection");
         close(client_socket);
         client_socket = -1;
         return -1;
     }
-    host_request.host = environment->server_host;
-    socket_requests[client_socket] = host_request;
+    socket_requests[client_socket] = opened_for;
     SOCKETS* socket_record = &client_socketlist.sockets[socketId];
     socket_record->Input = client_input;
     socket_record->Output = client_output;
@@ -724,7 +751,6 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     socket_record->tv_server_start = *tv_server_start;
     socket_record->protocol_version = client_version;
     socket_record->server_version = 0;
-    environment->server_reconnect = 0;
     environment->server_change_socket = 0;
     environment->server_socket = client_socket;
 	environment->protocol_version=client_version;
@@ -735,7 +761,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     // TLS hostname verification works even when no host-list entry exists (g_host == nullptr).
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    putClientHostname(environment->server_host);
+    putClientHostname(connect_host.c_str());
     putUdaClientSSLSocket(client_socket);
 #endif
 

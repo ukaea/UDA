@@ -55,6 +55,23 @@ def client(library, steps):
             uda.closeAllConnections()
         elif step == "sleep":
             time.sleep(arguments[0])
+        elif step == "set the host during the next get":
+            delay, name, port = arguments
+            threading.Timer(delay, lambda: uda.putIdamServer(name.encode(), port)).start()
+        elif step == "gets while the host is set":
+            count, *names = arguments
+            done = threading.Event()
+
+            def keep_setting():
+                while not done.is_set():
+                    for name in names:
+                        uda.putIdamServerHost(name.encode())
+            setter = threading.Thread(target=keep_setting)
+            setter.start()
+            for _ in range(count):
+                uda.idamGetAPI(REQUEST.encode(), b"")
+            done.set()
+            setter.join()
     print(json.dumps(results))
 
 
@@ -323,10 +340,30 @@ def listed_plain_host(site):
     return [end], (seen, [0, 0, 0]), (end.kinds, ["plain"] * 3)
 
 
+def set_by_another_thread(site):
+    """Another thread sets the host, always with the prefix, while connections are opened: none of them is plain"""
+    end = site.tls(RECORD)
+    site.run([("server", TLS_HOST, end.port), ("gets while the host is set", 300, TLS_HOST, TLS_HOST.lower())])
+    return [end], (sorted(set(end.kinds)), ["tls"]), (len(end.kinds), 300)
+
+
+def set_during_the_change_to_the_second_host(site):
+    """A host set while the client is still trying the first one is used next, and does not become the second host"""
+    second, new = site.plain(), site.tls()
+    holder, port = closed_port()
+    with holder:
+        # With a delay of up to 2 seconds, the 15 attempts at the first host take longer than the timer
+        seen = site.run([("set the host during the next get", 0.5, TLS_HOST, new.port), ("get",), ("get",)],
+                        UDA_HOST="localhost", UDA_PORT=port, UDA_HOST2=HOST, UDA_PORT2=second.port,
+                        UDA_MAX_SOCKET_DELAY="2", UDA_MAX_SOCKET_ATTEMPTS="15")
+    return [second, new], (seen, [0, 0]), (second.kinds, ["plain"]), (new.kinds, ["tls"])
+
+
 SCENARIOS = [expired, expired_plain_listener, host_from_environment, failed_first_connection, closed_by_the_client,
              only_the_port_changes, host_list, host_list_with_two_entries, listed_host_after_a_failure,
              listed_host_set_again, second_host, hosts_change_places, set_again_without, back_and_forth,
-             open_plain_connection_is_not_used, every_way_to_ask, listed_plain_host]
+             open_plain_connection_is_not_used, every_way_to_ask, listed_plain_host,
+             set_by_another_thread, set_during_the_change_to_the_second_host]
 
 
 def main(server, library, plugin, *names):
