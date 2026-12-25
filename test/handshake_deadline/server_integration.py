@@ -380,10 +380,20 @@ def silent_identity_provider(bench):
     print(f"ok: silent identity provider: dropped after {elapsed:.1f} s")
 
 
+PRELOAD = "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
+
+
+def preload_not_inherited(library, program):
+    """What the server starts must not load the library (see stalled_lookup.c)."""
+    done = subprocess.run([program], env={**os.environ, PRELOAD: library}, capture_output=True, text=True, timeout=20 * SCALE)
+    assert done.returncode == 0, f"exit status {done.returncode}: {done.stderr}"
+    print("ok: programs started by the server do not inherit the preloaded library")
+
+
 def stalled_lookup(bench, library, wait):
     """The provider's name takes far longer than the deadline to look up. `wait`: libcurl waits for the lookup to end."""
     name = "stalled lookup, " + ("backstop only" if wait else "libcurl as it is")
-    env = {"DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD": library,
+    env = {PRELOAD: library,
            "STALLED_LOOKUP_HOST": "stalled.invalid", "STALLED_LOOKUP_SECONDS": str(int(12 * SCALE))}
     if wait:
         env["STALLED_LOOKUP_WAIT"] = "1"
@@ -439,10 +449,11 @@ def integration(server, library, plugin):
             slow_client(bench, True)
         if "--oidc" in OPTIONS:
             silent_identity_provider(bench)
-            for option in OPTIONS:
-                if option.startswith("--stalled-lookup="):
-                    for wait in (False, True):
-                        stalled_lookup(bench, option.split("=", 1)[1], wait)
+            files = dict(option.split("=", 1) for option in OPTIONS if "=" in option)
+            if "--stalled-lookup" in files:
+                preload_not_inherited(files["--stalled-lookup"], files["--preload-child"])
+                for wait in (False, True):
+                    stalled_lookup(bench, files["--stalled-lookup"], wait)
     return 0
 
 

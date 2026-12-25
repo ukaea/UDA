@@ -7,6 +7,7 @@
 #include <clientserver/udaTypes.h>
 
 #include <cstring>
+#include <initializer_list>
 #ifndef _WIN32
 #  include <strings.h>
 #endif
@@ -82,9 +83,15 @@ constexpr bool REFUSES_UNSIGNED_LONG64 = false;
 // The names by which gettypeof() knows the type on Linux
 inline bool named_unsigned_long64(const char* type)
 {
-    return !strcasecmp(type, "unsigned long long") || !strcasecmp(type, "unsigned long long *") ||
-           !strcasecmp(type, "ULONG64") || !strcasecmp(type, "ULONG64 *") || !strcasecmp(type, "unsigned long64") ||
-           !strcasecmp(type, "unsigned long64 *");
+    for (const char* name : {"unsigned long long", "unsigned long long *", "ULONG64", "ULONG64 *", "unsigned long64",
+                             "unsigned long64 *"}) {
+#ifdef _WIN32
+        if (!_stricmp(type, name)) return true;    // MSVC has no strcasecmp
+#else
+        if (!strcasecmp(type, name)) return true;
+#endif
+    }
+    return false;
 }
 
 // The first field for which the structure is refused, or null. (On macOS gettypeof() does not know the type, so a plugin
