@@ -205,9 +205,11 @@ static bool is_protocol_error(int code)
 
 const uda::Result& uda::Client::get(const std::string& signalName, const std::string& dataSource)
 {
-    auto result = new Result(idamGetAPI(signalName.c_str(), dataSource.c_str()));
+    const int handle = idamGetAPI(signalName.c_str(), dataSource.c_str());
+    auto result = new Result(handle);
 
-    if (result->errorCode() != OK) {
+    // Not every failure has an error code
+    if (handle < 0 || result->errorCode() != OK) {
         delete result;
         generate_exception();
     }
