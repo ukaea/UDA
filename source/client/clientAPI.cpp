@@ -15,6 +15,7 @@
 #include "localErrors.h"
 #include "makeClientRequestBlock.h"
 #include "startup.h"
+#include "threadLock.h"
 #include "udaClient.h"
 
 namespace {
@@ -37,6 +38,7 @@ int source_too_long(const char* function)
 
 int idamClientAPI(const char* file, const char* signal, int pass, int exp_number)
 {
+    const uda::client::ThreadLock thread_lock;
     REQUEST_BLOCK request_block;
     static bool reopen_logs = true;
 
@@ -110,6 +112,7 @@ int idamClientAPI(const char* file, const char* signal, int pass, int exp_number
 
 int idamClientFileAPI(const char* file, const char* signal, const char* format)
 {
+    const uda::client::ThreadLock thread_lock;
     REQUEST_BLOCK request_block;
     static bool reopen_logs = true;
 

@@ -48,6 +48,16 @@ static std::vector<DATA_BLOCK> data_blocks = {};
 
 static int idamThreadLastHandle = -1;
 
+// The next request is to use this open connection
+static void selectConnection(int socket)
+{
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    if (environment->server_socket != socket) {      // Change to a different socket
+        environment->server_socket = socket;         // UDA server service socket number (Must be Open)
+        environment->server_change_socket = 1;       // Connect to an Existing Server
+    }
+}
+
 #ifndef NOPTHREADS
 
 typedef struct {
@@ -97,6 +107,20 @@ int getThreadId(thread_t id)
 #endif
     }
     return -1;
+}
+
+// The connection that this thread goes back to at its next request (udaLockThread). A thread that has made none goes back to
+// none, and is not registered yet.
+static void setThreadConnection(int socket)
+{
+#ifdef __GNUC__
+    const int id = getThreadId(pthread_self());
+#else
+    const int id = getThreadId(GetCurrentThread());
+#endif
+    if (id >= 0) {
+        idamState[id].socket = socket;
+    }
 }
 
 // Lock the thread and set the previous STATE  
@@ -158,7 +182,7 @@ void udaLockThread()
         // the connection that is open, or a new one is made if none is. Nor if TLS has been asked for since, by any
         // thread, and this is another server or a connection without it.
         if (mayReturnToConnection(idamState[id].socket)) {
-            putIdamServerSocket(idamState[id].socket);
+            selectConnection(idamState[id].socket);
         }
         //putIdamClientEnvironment(&idamState[id].environment);
         // The blocks hold real connection state (protocol versions) only once this thread has been through a
@@ -233,6 +257,7 @@ void udaFreeThread()
 }
 
 #else
+static void setThreadConnection(int) {}
 void udaLockThread() {}
 void udaUnlockThread() {}
 void udaFreeThread() {}
@@ -761,11 +786,8 @@ Select the server connection required.
 */
 void putIdamServerSocket(int socket)
 {
-    ENVIRONMENT* environment = getIdamClientEnvironment();
-    if (environment->server_socket != socket) {      // Change to a different socket
-        environment->server_socket = socket;         // UDA server service socket number (Must be Open)
-        environment->server_change_socket = 1;       // Connect to an Existing Server
-    }
+    setThreadConnection(socket);
+    selectConnection(socket);
 }
 
 //--------------------------------------------------------------

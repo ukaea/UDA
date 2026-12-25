@@ -78,6 +78,7 @@ set( HEADER_FILES
   localErrors.h
   makeClientRequestBlock.h
   startup.h
+  threadLock.h
   udaClient.h
   udaGetAPI.h
   udaPutAPI.h

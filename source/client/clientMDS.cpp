@@ -5,6 +5,7 @@
 #include <clientserver/protocol.h>
 
 #include "startup.h"
+#include "threadLock.h"
 #include "udaClient.h"
 
 /**
@@ -18,6 +19,8 @@
  */
 int idamClientMDS(const char* server, const char* tree, const char* node, int treenum)
 {
+    const uda::client::ThreadLock thread_lock;
+
     //-------------------------------------------------------------------------
     // Open the Logs
 
