@@ -218,7 +218,9 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - The arguments of a function in a request cannot be separated by a control character that the server uses itself: such a
   request is refused with an error.
 - Values that the source of a request gives for the arguments of a function, as in `12345/a,b`, are read correctly if no
-  argument uses them.
+  argument uses them, and also if several arguments use the same one, provided that the source gives at least as many
+  values as there are arguments that ask for one. An argument that asks for a value by a number higher than the source gives
+  is refused with an error.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 - **An error that a plugin records with code 0 is sent with another code**: the plugin's own return value if that is

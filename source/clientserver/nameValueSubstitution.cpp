@@ -90,7 +90,8 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
                         }
                     }
                     placeholderCount++;
-                    if (placeholderCount <= newNameValueList.pairCount)
+                    if (placeholderCount <= newNameValueList.pairCount && tpassIndex[placeholderCount - 1] >= 0 &&
+                        tpassIndex[placeholderCount - 1] < newNameValueList.pairCount)
                         UDA_LOG(UDA_LOG_DEBUG, "[%d] name: %s, substitution position %d, substitution value %s\n",
                                 placeholderCount, nameValueList->nameValue[i].name, tpassIndex[placeholderCount - 1],
                                 newNameValueList.nameValue[tpassIndex[placeholderCount - 1]].value);
@@ -121,7 +122,7 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
             // Replacement values can be used multiple times
 
             for (int i = 0; i < placeholderCount; i++) {
-                if (tpassIndex[i] < 0 || tpassIndex[i] > newNameValueList.pairCount) {
+                if (tpassIndex[i] < 0 || tpassIndex[i] >= newNameValueList.pairCount) {
                     UDA_LOG(UDA_LOG_DEBUG, "Placeholder numbering is Inconsistent with Placeholder Count!\n");
                     UDA_LOG(UDA_LOG_DEBUG, "tpassIndex[%d] = %d  (%d)\n", i, tpassIndex[i], placeholderCount);
                     err = 999;
@@ -132,13 +133,14 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
 
                 if (nameValueList->nameValue[placeholderIndex[i]].value != nullptr)
                     free(nameValueList->nameValue[placeholderIndex[i]].value);
-                nameValueList->nameValue[placeholderIndex[i]].value = newNameValueList.nameValue[tpassIndex[i]].value;
-                newNameValueList.nameValue[tpassIndex[i]].value = nullptr;
+                nameValueList->nameValue[placeholderIndex[i]].value = strdup(newNameValueList.nameValue[tpassIndex[i]].value);
 
                 UDA_LOG(UDA_LOG_DEBUG, "Placeholder: [%d][%d] %s, Substitution Value [%d] %s\n", i, placeholderIndex[i],
                         nameValueList->nameValue[placeholderIndex[i]].name,
                         tpassIndex[i], nameValueList->nameValue[placeholderIndex[i]].value);
             }
+
+            if (err != 0) break;    // The positions are not all valid
 
             // Remove all used NV pairs used in placeholder substitution
             for (int i = 0; i < placeholderCount; i++) {
@@ -264,9 +266,9 @@ void embedded_value_substitution(NAMEVALUELIST* nameValueList)
 
                         char* p = strstr(original, newNameValueList.nameValue[j].value);
                         int lstr = strlen(newNameValueList.nameValue[j].value);        // Target this
-                        int ok = 1;
+                        int ok = p != nullptr;
 
-                        UDA_LOG(UDA_LOG_DEBUG, "targeting %s [%d] from %s to %s\n", p, lstr,
+                        UDA_LOG(UDA_LOG_DEBUG, "targeting %s [%d] from %s to %s\n", ok ? p : "nothing", lstr,
                                 newNameValueList.nameValue[j].value, nameValueList->nameValue[k].value);
 
                         for (m = 0; m < lstr; m++)

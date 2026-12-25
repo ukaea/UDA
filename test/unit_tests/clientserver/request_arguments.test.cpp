@@ -106,4 +106,13 @@ TEST_CASE("The values that the source gives", "[request-arguments]")
         CHECK(arguments.value_of("b") == "y=2");
         CHECK(arguments.value_of("d") == "3");
     }
+    SECTION("one for two arguments")
+    {
+        Arguments arguments("a=$1, b=$1, c=$2");
+        CHECK(arguments.substitute("x,y,z") == 0);
+        CHECK(arguments.value_of("a") == "x");
+        CHECK(arguments.value_of("b") == "x");
+        CHECK(arguments.value_of("c") == "y");
+        CHECK(arguments.value_of("z") == "z");
+    }
 }
