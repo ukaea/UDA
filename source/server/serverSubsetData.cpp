@@ -171,6 +171,39 @@ static int extract_member(const UDA_DIAGNOSTICS* diag, const USERDEFINEDTYPE* ty
     return 0;
 }
 
+// A data source can report success without supplying an array. Returns non-zero, with an error, for a dimension that has
+// points but no values.
+static int check_dim_values(const UDA_DIAGNOSTICS* diag, const DIMS* dim, int dim_id)
+{
+    if (dim->dim_n > 0 && dim->dim == nullptr) {
+        const std::string message = "Unable to subset dimension " + std::to_string(dim_id) + ": it has points but no values";
+        UDA_DIAG_THROW_ERROR(diag, 999, message.c_str());
+    }
+    return 0;
+}
+
+// The number of values that the dimensions need: exact up to the number that there are, and above that only some larger
+// number. A dimension without points is counted as one of length `least`.
+static long long values_needed(const DATA_BLOCK* data_block, int least)
+{
+    long long needed = 1;
+    for (unsigned int i = 0; i < data_block->rank; i++) {
+        const int length = std::max(data_block->dims[i].dim_n, least);
+        if (length == 0) {
+            return 0;
+        }
+        if (needed <= data_block->data_n) {     // once there are too many it is enough to look for a length of 0
+            needed *= length;
+        }
+    }
+    return needed;
+}
+
+#define THROW_IF_SHORTER_THAN_DIMS(DIAG, DATA_BLOCK, LEAST) \
+    if (values_needed(DATA_BLOCK, LEAST) > (DATA_BLOCK)->data_n) { \
+        UDA_DIAG_THROW_ERROR(DIAG, 999, "Unable to subset the data: there are fewer values than its dimensions need"); \
+    }
+
 int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST*)
 {
     int n_bound = subset.nbound;                        // the Number of operations in the set
@@ -342,6 +375,10 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
 
         if (!reshape) {
 
+            if (int dim_err = check_dim_values(diag, dim, dim_id)) {
+                return dim_err;
+            }
+
             auto subset_indices = (unsigned int*)malloc(dim->dim_n * sizeof(unsigned int));
 
             // Negated comparisons map onto a single complementary comparison (one contiguous range)
@@ -401,6 +438,19 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
         }
 
         new_dim.dim_n = dim_n;
+
+        // The arrays that are read below, unless nothing is selected. (Errors that are missing are left out.)
+        if (dim_n > 0) {
+            if (int dim_err = check_dim_values(diag, dim, dim_id)) {
+                return dim_err;
+            }
+            if (data_block->data == nullptr && (data_block->rank == 1 || data_block->dims[1 - dim_id].dim_n > 0)) {
+                UDA_DIAG_THROW_ERROR(diag, 999, "Unable to subset the data: there are points but no values");
+            }
+            if (number_size(data_block->data_type) != 0) {      // any other type is refused below
+                THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 0)
+            }
+        }
 
         //----------------------------------------------------------------------------------------------------------------------------
         // Build the New Sub-setted Dimension
@@ -609,6 +659,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank > 2) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
     }
+    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 1)     // the first value is used whatever the lengths
     drop_error_values(data_block);
 
     switch (data_block->data_type) {
@@ -801,6 +852,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank > 2) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
     }
+    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 1)     // the first value is used whatever the lengths
     drop_error_values(data_block);
 
     switch (data_block->data_type) {
@@ -1133,6 +1185,9 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     if (type != UDA_TYPE_DOUBLE) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ is configured for type DOUBLE only");
     }
+    if (values_needed(data_block, 0) != data_block->data_n) {   // each value has its place in the result
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs exactly as many values as the dimensions of the data have");
+    }
     int nt, nr, nz, count;
     count = data_block->data_n;
     auto newData = (double*)malloc(count * sizeof(double));
@@ -1227,6 +1282,12 @@ static bool only_known_argument(char* function, const char* known)
 
 int apply_functions(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
+    const bool changes_values = STR_ISTARTSWITH(subset.function, "abs") || STR_ISTARTSWITH(subset.function, "const") ||
+                                STR_ISTARTSWITH(subset.function, "rotateRZ");
+    if (changes_values && data_block->data_n > 0 && data_block->data == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Unable to apply the function to the data: there are points but no values");
+    }
+
     const struct { const char* name; const char* argument; } functions[] = {
         {"minimum", "dim_id"}, {"maximum", "dim_id"}, {"count", "dim_id"}, {"order", "dim_id"}, {"const", "value"},
         {"abs", ""}, {"rotateRZ", ""}};
@@ -1295,6 +1356,10 @@ int udaServerSubsetData(const UDA_DIAGNOSTICS* diag, DATA_BLOCK* data_block, con
 
     //-----------------------------------------------------------------------------------------------------------------------
     // Check Rank
+
+    if (n_subsets > 0 && data_block->rank > 0 && data_block->dims == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "Unable to subset the result: the data source returned it without its dimensions");
+    }
 
     if (data_block->rank > 2 &&
         !(action.actionType == UDA_SUBSET_TYPE && !strncasecmp(action.subset.function, "rotateRZ", 8))) {
