@@ -115,4 +115,11 @@ TEST_CASE("The values that the source gives", "[request-arguments]")
         CHECK(arguments.value_of("c") == "y");
         CHECK(arguments.value_of("z") == "z");
     }
+    SECTION("a long one within another")
+    {
+        const std::string text(9000, 'v');
+        Arguments arguments("a='x=$one', one=" + text);
+        CHECK(arguments.substitute("c=3") == 0);
+        CHECK(arguments.value_of("a") == "x=" + text);
+    }
 }

@@ -221,6 +221,8 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   argument uses them, and also if several arguments use the same one, provided that the source gives at least as many
   values as there are arguments that ask for one. An argument that asks for a value by a number higher than the source gives
   is refused with an error.
+- Values into which others are put (`a='x=$b'`) are limited to 10239 characters each, the length of a signal, and 163840 for
+  all the values of a request. A request that goes beyond is refused with an error.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 - **An error that a plugin records with code 0 is sent with another code**: the plugin's own return value if that is

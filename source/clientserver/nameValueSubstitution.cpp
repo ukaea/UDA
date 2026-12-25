@@ -16,7 +16,11 @@
 #include <logging/logging.h>
 #include <fmt/format.h>
 
-static void embedded_value_substitution(NAMEVALUELIST* nameValueList);
+// Limits on the values once others have been put into them: that of a signal for each value, and one for their sum
+static constexpr size_t MAX_VALUE_LENGTH = MAXMETA - 1;
+static constexpr size_t MAX_VALUES_LENGTH = 16 * MAXMETA;
+
+static int embedded_value_substitution(NAMEVALUELIST* nameValueList);
 
 // Deconstruct the text pass parameter (tpass) for name value placeholder substitution values
 // Identify name value placeholders in the signal argument and replace with substitution values
@@ -75,10 +79,12 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
                     tpassIndex[placeholderCount] = tpassPosition++;            // Ordering: Default substitution value to use - list position
                     if (nameValueList->nameValue[i].value[1] != '\0') {
                         if (IsNumber(
-                                &nameValueList->nameValue[i].value[1]))       // Is the placeholder numbered? - Use the specific substitution value identified by list order
-                            tpassIndex[placeholderCount] = atoi(&nameValueList->nameValue[i].value[1]) -
-                                                           1;    // Position labelling begins '1' not '0'
-                        else {
+                                &nameValueList->nameValue[i].value[1])) {     // Is the placeholder numbered? - Use the specific substitution value identified by list order
+                            const long number = strtol(&nameValueList->nameValue[i].value[1], nullptr, 10);
+                            // Position labelling begins '1' not '0'. -1 is refused below
+                            tpassIndex[placeholderCount] =
+                                number >= 1 && number <= newNameValueList.pairCount ? (int)number - 1 : -1;
+                        } else {
                             // scan the list of substitute pairs and match by name (case sensitive)
                             for (int j = 0; j < newNameValueList.pairCount; j++) {
                                 if (strcmp(&nameValueList->nameValue[i].value[1], newNameValueList.nameValue[j].name) ==
@@ -193,9 +199,7 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
 
     // Scan all values for embedded placeholders and substitute
 
-    embedded_value_substitution(nameValueList);
-
-    return 0;
+    return embedded_value_substitution(nameValueList);
 }
 
 
@@ -203,13 +207,17 @@ int name_value_substitution(NAMEVALUELIST* nameValueList, char* tpass)
 
 // patterns with name values: string="UDA::getdata(variable='/a/b/c', shot=$shot, tstart=$tstart, tend=$tend)"    substitution for named string elements: $shot, $tstart, $tend
 
-void embedded_value_substitution(NAMEVALUELIST* nameValueList)
+int embedded_value_substitution(NAMEVALUELIST* nameValueList)
 {
     int m;
+    size_t total = 0;    // Length of all values
     NAMEVALUELIST newNameValueList;
     initNameValueList(&newNameValueList);
 
-    if (nameValueList->pairCount == 0) return;
+    if (nameValueList->pairCount == 0) return 0;
+
+    for (int i = 0; i < nameValueList->pairCount; i++)
+        total += strlen(nameValueList->nameValue[i].value);
 
     UDA_LOG(UDA_LOG_DEBUG, "embeddedValueSubstitution\n");
     for (int i = 0; i < nameValueList->pairCount; i++)
@@ -278,6 +286,17 @@ void embedded_value_substitution(NAMEVALUELIST* nameValueList)
                             UDA_LOG(UDA_LOG_DEBUG, "Substituting %s with %s\n", newNameValueList.nameValue[j].value,
                                     nameValueList->nameValue[k].value);
 
+                            const size_t old_length = strlen(original);
+                            const size_t new_length = old_length - lstr + strlen(nameValueList->nameValue[k].value);
+                            total = total - old_length + new_length;
+                            if (new_length > old_length && (new_length > MAX_VALUE_LENGTH || total > MAX_VALUES_LENGTH)) {
+                                free(original);
+                                freeNameValueList(&newNameValueList);
+                                addIdamError(UDA_CODE_ERROR_TYPE, "nameValueSubstitution", 999,
+                                             "The values of the arguments are too long after substitution!");
+                                return 999;
+                            }
+
                             p[0] = '\0';
                             std::string replace = fmt::format("{}{}{}", original, nameValueList->nameValue[k].value, &p[lstr]);
 
@@ -300,5 +319,6 @@ void embedded_value_substitution(NAMEVALUELIST* nameValueList)
         }
     }
     freeNameValueList(&newNameValueList);
+    return 0;
 }   
 
