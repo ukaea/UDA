@@ -192,7 +192,10 @@ if( NOT WIN32 AND TARGET server-exe )
     enable_testing()
     add_test( NAME LegacyProtocol_unsupported_warning
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/legacy_protocol/connect_only.py $<TARGET_FILE:server-exe> )
-    set_tests_properties( LegacyProtocol_unsupported_warning PROPERTIES TIMEOUT 180 )
+    # ... and its session is the last on the connection
+    add_test( NAME LegacyProtocol_session_end
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/legacy_protocol/session_end.py $<TARGET_FILE:server-exe> )
+    set_tests_properties( LegacyProtocol_unsupported_warning LegacyProtocol_session_end PROPERTIES TIMEOUT 180 )
   endif()
 endif()
 

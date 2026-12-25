@@ -187,8 +187,9 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   refused or timed-out connections do not pile up in `systemctl --failed`. The journal still records each one. It needs
   systemd 236; older versions ignore the setting with a warning. If you keep your own copy of the unit, add the line.
 - **Clients that use protocol version 6 or older do not work.** Their requests have failed since UDA 2.5.0 (2021), and
-  the server process for the connection crashed. It now refuses the request and ends normally; the client reports a
-  general protocol error. The remaining code for them will be removed in UDA 3.0.
+  the server process for the connection crashed. It now refuses the request, closes the connection when the
+  client ends its session, and ends normally; the client reports a general protocol error. The remaining code for them
+  will be removed in UDA 3.0.
   Every client since UDA 0.2.0 (2017) uses version 7 or later, so only programs built from older sources, such as IDAM,
   are affected: rebuild them with a current UDA release. At log level `WARN` the server logs a warning containing
   `UNSUPPORTED CLIENT PROTOCOL` for each such connection, with the client's address and user name. To count them, search
