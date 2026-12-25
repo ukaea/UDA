@@ -20,10 +20,12 @@
 #include <logging/logging.h>
 
 static std::vector<HostData> g_host_list = {};
+static bool g_host_list_initialised = false;
 
 void udaClientFreeHostList()
 {
     g_host_list.clear();
+    g_host_list_initialised = false; // read it again for the next connection
 }
 
 const HostData* udaClientFindHostByAlias(const char* alias)
@@ -57,12 +59,10 @@ const HostData* udaClientFindHostByName(const char* name)
 
 void udaClientInitHostList()
 {
-    static bool hostListInitialised = false;
-
-    if (hostListInitialised) {
+    if (g_host_list_initialised) {
         return;
     }
-    hostListInitialised = true;
+    g_host_list_initialised = true;
 
     //----------------------------------------------------------------------------------------------------------------------
     // Read the host configuration file: No error if the file does not exist

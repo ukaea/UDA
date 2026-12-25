@@ -11,12 +11,15 @@
 
 #include "cancelInternal.h"
 #include "connection.h"
+#include "hostRequest.h"
 
 #include <atomic>
 
 #include <cstdlib>
 #include <cerrno>
 #include <authentication/sigpipeGuard.h>
+#include <map>
+#include <utility>
 #include <vector>
 #include <string>
 #include <boost/algorithm/string.hpp>
@@ -74,6 +77,90 @@ static uda::client::SessionCanceller canceller;
 // True only while idamGetAPI/idamGetBatchAPI are fetching: cancelling outside a get (an idle
 // session, a put) must not abort the session, because a put is not atomic on the server.
 static std::atomic<bool> get_scope_active{false};
+
+namespace {
+
+// What the user asked for when a host was set. The environment has only the name to connect to: an SSL:// prefix is taken
+// off it, and an alias is replaced by the name in the host list. This keeps the rest for every later connection to the
+// host, until a host is set again.
+struct HostRequest {
+    std::string host;  // The name this belongs to. If the environment has another one, a host has been set since
+    std::string alias; // In the host list, if that is how the host was given
+    bool prefix = false;
+    bool tls = false;  // By the prefix or by the host list
+};
+
+HostRequest host_request;  // For ENVIRONMENT::server_host
+HostRequest host_request2; // For ENVIRONMENT::server_host2
+std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
+
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+bool has_tls_prefix(const char* host)
+{
+    return strncasecmp(host, "SSL://", 6) == 0;
+}
+#endif
+
+// Bring the request up to date with the name in the environment, from which a prefix is removed
+void settle_request(HostRequest& request, char* host)
+{
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    if (has_tls_prefix(host)) {
+        memmove(host, host + 6, strlen(host + 6) + 1);
+        request = HostRequest{host, "", true, true};
+        return;
+    }
+#endif
+    if (request.host != host) {
+        request = HostRequest{};
+        request.host = host;
+    }
+}
+
+// The host list entry for the host, if there is one. One host can have several entries: the alias tells which was meant
+const HostData* find_host(HostRequest& request, const char* host)
+{
+    const std::string alias = request.alias.empty() ? host : request.alias;
+    const HostData* entry = udaClientFindHostByAlias(alias.c_str());
+    if (entry != nullptr) {
+        request.alias = alias;
+    } else {
+        entry = udaClientFindHostByName(host);
+    }
+    request.tls = request.tls || (entry != nullptr && entry->isSSL);
+    return entry;
+}
+
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+// Whether the next connection to the host in the environment is to use TLS because of its name
+bool asks_for_tls(const char* host)
+{
+    if (has_tls_prefix(host)) {
+        return true;
+    }
+    if (host_request.host == host) {
+        return host_request.tls;
+    }
+    const HostData* entry = udaClientFindHostByName(host); // just set. (An alias is never the name of an open connection)
+    return entry != nullptr && entry->isSSL;
+}
+
+// Whether the connection was opened for the same kind of session, TLS or not, as is asked for now
+bool same_session_kind(int socket, bool tls)
+{
+    const auto opened_for = socket_requests.find(socket);
+    return (opened_for != socket_requests.end() && opened_for->second.tls) == tls;
+}
+#endif
+
+} // namespace
+
+bool forgetHostRequest()
+{
+    const bool prefix = host_request.prefix;
+    host_request = HostRequest{};
+    return prefix;
+}
 
 int connectionOpen()
 {
@@ -162,6 +249,8 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    const bool tls_asked = asks_for_tls(environment->server_host);
+
     // A TLS connection cannot be parked and resumed. The TLS state (the SSL object) and the XDR streams are
     // process-wide, not per socket, and opening the next connection replaces them, so restoring the descriptor alone
     // would send the request through the wrong connection's TLS session to the wrong server. Leave the current
@@ -169,7 +258,8 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     // then opens a fresh connection with its own handshake.
     if (environment->server_reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
         const SOCKETS& current = client_socketlist.sockets[socketId];
-        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0) {
+        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0 ||
+            !same_session_kind(client_socket, tls_asked)) {
             UDA_LOG(UDA_LOG_DEBUG, "TLS endpoint changed: closing the connection to %s:%d\n", current.host, current.port);
             if (*client_input != nullptr && (*client_input)->x_ops != nullptr) {
                 xdr_destroy(*client_input);
@@ -192,6 +282,11 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         // Only an open connection to the endpoint can be reused: closed records are skipped
         int openId = findOpenSocketRecordId(&client_socketlist, TYPE_UDA_SERVER, environment->server_host,
                                             environment->server_port);
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        if (openId >= 0 && !same_session_kind(client_socketlist.sockets[openId].fh, tls_asked)) {
+            openId = -1; // Above all, no plain connection when TLS is asked for
+        }
+#endif
         if (openId >= 0) {
             environment->server_socket = client_socketlist.sockets[openId].fh;
             environment->server_change_socket = 1;
@@ -232,6 +327,8 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
         environment->server_port = client_socketlist.sockets[newsocketId].port;
         strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
+        const auto opened_for = socket_requests.find(client_socket);
+        host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
 		environment->protocol_version = client_socketlist.sockets[newsocketId].protocol_version;
 		environment->server_version = client_socketlist.sockets[newsocketId].server_version;
     }
@@ -345,6 +442,12 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     }
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    // A connection closed by closeAllConnections() leaves its TLS state behind, which would be taken for that of the new
+    // one. Its socket is closed, and the descriptor may be in use for something else: send nothing on it.
+    if (SSL* closed_session = getUdaClientSSL()) {
+        SSL_set_quiet_shutdown(closed_session, 1);
+    }
+    closeUdaClientSSL();
     putUdaClientSSLSocket(client_socket);
 #endif
 
@@ -361,13 +464,15 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // Identify the UDA server host and is the socket IPv4 or IPv6?
 
+    settle_request(host_request, environment->server_host);
     const char* hostname = environment->server_host;
     char serviceport[PORT_STRING];
 
     // Check if the host_name is an alias for an IP address or domain name in the client configuration - replace if found
 
-    auto host = udaClientFindHostByAlias(hostname);
+    const HostData* host = find_host(host_request, hostname);
     if (host != nullptr) {
+        // By alias, or the domain name or ip address is listed
         if (host->host_name.empty()) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1,
                          "The host_name is not recognised for the host alias provided!");
@@ -377,15 +482,9 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
         if (strcasecmp(environment->server_host, hostname) != 0) {
             strcpy(environment->server_host, hostname);    // Replace
         }
+        host_request.host = environment->server_host;
         int port = host->port;
         if (port > 0 && environment->server_port != port) {
-            environment->server_port = port;
-        }
-    } else if ((host = udaClientFindHostByName(hostname)) != nullptr) {
-        // No alias found, maybe the domain name or ip address is listed
-        int port = host->port;
-        if (port > 0 && environment->server_port != port) {
-            // Replace if found and different
             environment->server_port = port;
         }
     }
@@ -394,20 +493,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #endif
     snprintf(serviceport, PORT_STRING, "%d", environment->server_port);
 
-    // Does the host name contain the SSL protocol prefix? If so strip this off
-
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    if (!strncasecmp(hostname, "SSL://", 6)) {
-        // Should be stripped already if via the HOST client configuration file
-        memmove(environment->server_host, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host
-        putUdaClientSSLProtocol(1);
-    } else {
-        if (host != nullptr && host->isSSL) {
-            putUdaClientSSLProtocol(1);
-        } else {
-            putUdaClientSSLProtocol(0);
-        }
-    }
+    putUdaClientSSLProtocol(host_request.tls ? 1 : 0);
 #endif
 
     // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -498,11 +585,12 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             putClientHost(nullptr);
 #endif
+            settle_request(host_request2, environment->server_host2);
             hostname = environment->server_host2;
 
             // Check if the host_name is an alias for an IP address or name in the client configuration - replace if found
 
-            host = udaClientFindHostByAlias(hostname);
+            host = find_host(host_request2, hostname);
             if (host != nullptr) {
                 if (host->host_name.empty()) {
                     addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1,
@@ -513,11 +601,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
                 if (strcasecmp(environment->server_host2, hostname) != 0) {
                     strcpy(environment->server_host2, hostname);
                 }
-                int port = host->port;
-                if (port > 0 && environment->server_port2 != port) {
-                    environment->server_port2 = port;
-                }
-            } else if ((host = udaClientFindHostByName(hostname)) != nullptr) {    // No alias found
+                host_request2.host = environment->server_host2;
                 int port = host->port;
                 if (port > 0 && environment->server_port2 != port) {
                     environment->server_port2 = port;
@@ -528,20 +612,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #endif
             snprintf(serviceport, PORT_STRING, "%d", environment->server_port2);
 
-            // Does the host name contain the SSL protocol prefix? If so strip this off
-
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            if (!strncasecmp(hostname, "SSL://", 6)){
-                // Should be stripped already if via the HOST client configuration file
-                memmove(environment->server_host2, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host2
-                putUdaClientSSLProtocol(1);
-            } else {
-                if (host != nullptr && host->isSSL) {
-                    putUdaClientSSLProtocol(1);
-                } else {
-                    putUdaClientSSLProtocol(0);
-                }
-            }
+            putUdaClientSSLProtocol(host_request2.tls ? 1 : 0);
 #endif
 
             // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -586,6 +658,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
                     std::string name = environment->server_host2;
                     strcpy(environment->server_host2, environment->server_host);
                     strcpy(environment->server_host, name.c_str());
+                    std::swap(host_request, host_request2);
                     break;
                 }
                 delay = max_socket_delay > 0 ? (unsigned int)(rand() % max_socket_delay) : 0;
@@ -642,6 +715,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
         client_socket = -1;
         return -1;
     }
+    host_request.host = environment->server_host;
+    socket_requests[client_socket] = host_request;
     SOCKETS* socket_record = &client_socketlist.sockets[socketId];
     socket_record->Input = client_input;
     socket_record->Output = client_output;

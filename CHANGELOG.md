@@ -274,6 +274,17 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 
 ### Client users
 
+**TLS: a client that asked for TLS keeps using it for every connection.**
+- When TLS is asked for by an `SSL://` host name or by an entry of the host list, this now holds for every connection the
+  client opens to that host, until a host is set again. pyuda's `Client.test_connection` keeps to it too. The fix is in the
+  client: upgrade it.
+- Setting the host again without the prefix means a connection without TLS, from the next request on. The accessors
+  (`getIdamServerHost()`, `pyuda.Client.server`) return the name without the prefix once the client has tried to connect,
+  as before, so do not use them to save a host and set it again later: keep the name you set, or set `UDA_CLIENT_TLS_MODE`.
+- The host list is read again for each new session, so the port and the certificates of an entry apply to every one. If one
+  host has several entries, the client stays with the one whose alias was given.
+- After `closeAllConnections()` on a TLS connection, a request to a server without TLS works.
+
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an
   item failed without recording an error message and a later item succeeded. The call now fails with an error, as it

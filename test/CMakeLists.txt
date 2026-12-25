@@ -182,6 +182,11 @@ if( NOT WIN32 AND ENABLE_TLS AND TARGET server-exe AND TARGET client-shared AND 
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tls_switch/server_integration.py
       $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
     set_tests_properties( TlsSwitch_server_integration PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 )
+    # A client that asked for TLS keeps using it for every connection it opens.
+    add_test( NAME TlsSwitch_reconnect
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tls_switch/reconnect.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> )
+    set_tests_properties( TlsSwitch_reconnect PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 )
   endif()
 endif()
 

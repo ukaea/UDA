@@ -33,6 +33,7 @@
 #include "getEnvironment.h"
 #include "udaClient.h"
 #include "connection.h"
+#include "hostRequest.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -721,6 +722,7 @@ void putIdamServer(const char* host, int port)
 {
     ENVIRONMENT* environment = getIdamClientEnvironment();
     environment->server_port = port;                            // UDA server service port number
+    forgetHostRequest();
     strcpy(environment->server_host, host);            // UDA server's host name or IP address
     environment->server_reconnect = 1;                          // Create a new Server instance
     udaSetEnvHost(false);                               // Skip initialisation at Startup if these are called first
@@ -737,7 +739,8 @@ void putIdamServerHost(const char* host)
     ENVIRONMENT* environment = getIdamClientEnvironment();
     std::string old_host = environment->server_host;
     strcpy(environment->server_host, host);                      // UDA server's host name or IP address
-    if (old_host != host) {
+    const bool request_dropped = forgetHostRequest();
+    if (old_host != host || request_dropped) {
         environment->server_reconnect = 1;                           // Create a new Server instance
     }
     udaSetEnvHost(false);
