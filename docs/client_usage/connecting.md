@@ -35,10 +35,17 @@ not per client object.
 Set the server before the first request. Changing it later makes the next request open a new
 connection (`putIdamServerHost` sets `server_reconnect`).
 
+To use TLS for one server, write its name with the prefix `SSL://`, or give it an entry in the
+host list. This holds for every connection to that server until a host is set again. A host set
+without the prefix is connected to without TLS, unless `UDA_CLIENT_TLS_MODE` or the host list asks
+for it. Once the client has tried to connect, the accessors return the name without the prefix: to
+return to a server later, set the name you set before, not the one read back.
+
 A client that cannot connect retries: it waits a random time of up to `UDA_MAX_SOCKET_DELAY` seconds
 (default 10) and tries again, up to `UDA_MAX_SOCKET_ATTEMPTS` more times (default 3); with
 `UDA_MAX_SOCKET_DELAY=0` it does not wait. If it then still cannot connect, and `UDA_HOST2` is set and
-different from `UDA_HOST`, it tries that host, on `UDA_PORT2`. A request to an address where nothing
+different from `UDA_HOST`, it tries that host, on `UDA_PORT2`. TLS is asked for separately for each of
+the two: with `SSL://` on `UDA_HOST` only, the connection to the second host does not use TLS. A request to an address where nothing
 is listening therefore takes a while to fail.
 
 ## Server lifetime

@@ -85,6 +85,15 @@ def get_server_port():
     return uda.getIdamServerPort()
 
 
+def get_server_for_new_process():
+    """(host, port) with which a client in another process connects as this one does, with TLS if this one uses it"""
+    cdef char host[1024]
+    cdef int port = 0
+    if uda.udaServerForNewProcess(host, sizeof(host), &port) != 0:
+        raise ClientException("the server in use could not be determined")
+    return (<bytes>host).decode(), port
+
+
 def get_build_version():
     return uda.getUdaBuildVersion()
 

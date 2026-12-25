@@ -33,6 +33,7 @@
 #include "getEnvironment.h"
 #include "udaClient.h"
 #include "connection.h"
+#include "hostRequest.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -154,8 +155,9 @@ void udaLockThread()
     if (id >= 0) {
         // The socket this thread last used may be gone: closed since (a cancel, a closedown, a server that
         // exited) while another thread opened a new one. Do not ask for it back: the environment then keeps
-        // the connection that is open, or a new one is made if none is.
-        if (isOpenSocket(idamState[id].socket)) {
+        // the connection that is open, or a new one is made if none is. Nor if TLS has been asked for since, by any
+        // thread, and this is another server or a connection without it.
+        if (mayReturnToConnection(idamState[id].socket)) {
             putIdamServerSocket(idamState[id].socket);
         }
         //putIdamClientEnvironment(&idamState[id].environment);
@@ -719,10 +721,7 @@ void putIdamDimErrorModel(int handle, int ndim, int model, int param_n, const fl
 */
 void putIdamServer(const char* host, int port)
 {
-    ENVIRONMENT* environment = getIdamClientEnvironment();
-    environment->server_port = port;                            // UDA server service port number
-    strcpy(environment->server_host, host);            // UDA server's host name or IP address
-    environment->server_reconnect = 1;                          // Create a new Server instance
+    setHost(host, &port);
     udaSetEnvHost(false);                               // Skip initialisation at Startup if these are called first
     udaSetEnvPort(false);
 }
@@ -734,12 +733,7 @@ void putIdamServer(const char* host, int port)
 */
 void putIdamServerHost(const char* host)
 {
-    ENVIRONMENT* environment = getIdamClientEnvironment();
-    std::string old_host = environment->server_host;
-    strcpy(environment->server_host, host);                      // UDA server's host name or IP address
-    if (old_host != host) {
-        environment->server_reconnect = 1;                           // Create a new Server instance
-    }
+    setHost(host, nullptr);                                      // UDA server's host name or IP address
     udaSetEnvHost(false);
 }
 

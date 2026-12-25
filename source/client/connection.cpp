@@ -11,12 +11,19 @@
 
 #include "cancelInternal.h"
 #include "connection.h"
+#include "hostRequest.h"
 
 #include <atomic>
 
 #include <cstdlib>
 #include <cerrno>
 #include <authentication/sigpipeGuard.h>
+#include <map>
+#include <mutex>
+#ifndef _WIN32
+#  include <pthread.h>
+#endif
+#include <utility>
 #include <vector>
 #include <string>
 #include <boost/algorithm/string.hpp>
@@ -74,6 +81,166 @@ static uda::client::SessionCanceller canceller;
 // True only while idamGetAPI/idamGetBatchAPI are fetching: cancelling outside a get (an idle
 // session, a put) must not abort the session, because a put is not atomic on the server.
 static std::atomic<bool> get_scope_active{false};
+
+namespace {
+
+// What the user asked for when a host was set. The environment has only the name to connect to: an SSL:// prefix is taken
+// off it, and an alias is replaced by the name in the host list. This keeps the rest for every later connection to the
+// host, until a host is set again.
+struct HostRequest {
+    std::string host;  // The name this belongs to. If the environment has another one, a host has been set since
+    std::string alias; // In the host list, if that is how the host was given
+    bool prefix = false;
+    bool tls = false;  // By the prefix or by the host list
+};
+
+// The functions that set a host do not take the client's lock, so another thread can call them while a connection is
+// opened. This lock keeps the host name in the environment and what was asked for with it together.
+// It is held for copies and for reading the host list, never while waiting for the network.
+std::mutex host_mutex;
+
+std::mutex& host_lockable()
+{
+#ifndef _WIN32
+    // A child of fork() must not find it locked by a thread that it does not have
+    static std::once_flag once;
+    std::call_once(once, [] {
+        pthread_atfork([] { host_mutex.lock(); }, [] { host_mutex.unlock(); }, [] { host_mutex.unlock(); });
+    });
+#endif
+    return host_mutex;
+}
+
+HostRequest host_request;  // For ENVIRONMENT::server_host
+HostRequest host_request2; // For ENVIRONMENT::server_host2
+std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
+
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+bool has_tls_prefix(const char* host)
+{
+    return strncasecmp(host, "SSL://", 6) == 0;
+}
+#endif
+
+// Bring the request up to date with the name in the environment, from which a prefix is removed
+void settle_request(HostRequest& request, char* host)
+{
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    if (has_tls_prefix(host)) {
+        memmove(host, host + 6, strlen(host + 6) + 1);
+        request = HostRequest{host, "", true, true};
+        return;
+    }
+#endif
+    if (request.host != host) {
+        request = HostRequest{};
+        request.host = host;
+    }
+}
+
+// The host list entry for the host, if there is one. One host can have several entries: the alias tells which was meant
+const HostData* find_host(HostRequest& request, const char* host)
+{
+    const std::string alias = request.alias.empty() ? host : request.alias;
+    const HostData* entry = udaClientFindHostByAlias(alias.c_str());
+    if (entry != nullptr) {
+        request.alias = alias;
+    } else {
+        entry = udaClientFindHostByName(host);
+    }
+    request.tls = request.tls || (entry != nullptr && entry->isSSL);
+    return entry;
+}
+
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+// Whether the next connection to the host in the environment is to use TLS because of its name
+bool asks_for_tls(const char* host)
+{
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    if (has_tls_prefix(host)) {
+        return true;
+    }
+    if (host_request.host == host) {
+        return host_request.tls;
+    }
+    const HostData* entry = udaClientFindHostByName(host); // just set. (An alias is never the name of an open connection)
+    return entry != nullptr && entry->isSSL;
+}
+
+// Whether the connection was opened for the same kind of session, TLS or not, as is asked for now
+bool same_session_kind(int socket, bool tls)
+{
+    const auto opened_for = socket_requests.find(socket);
+    return (opened_for != socket_requests.end() && opened_for->second.tls) == tls;
+}
+
+// The current socket is closed, or about to be, by other means than the end of its TLS session. Its number may be in use
+// for a file of the application by the time the TLS state is released: nothing more is written to it.
+void silence_tls_session()
+{
+    if (SSL* session = getUdaClientSSL()) {
+        SSL_set_quiet_shutdown(session, 1);
+    }
+}
+#endif
+
+} // namespace
+
+void setHost(const char* host, const int* port)
+{
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    const std::string name = host; // It may be the environment's own string, from getIdamServerHost()
+    if (port != nullptr || host_request.prefix || name != environment->server_host) {
+        environment->server_reconnect = 1;
+    }
+    strcpy(environment->server_host, name.c_str());
+    if (port != nullptr) {
+        environment->server_port = *port;
+    }
+    host_request = HostRequest{};
+}
+
+bool mayReturnToConnection(int socket)
+{
+    if (!isOpenSocket(socket)) {
+        return false;
+    }
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    const bool tls_asked = asks_for_tls(getIdamClientEnvironment()->server_host);
+    if (tls_asked || !same_session_kind(socket, false)) {
+        const SOCKETS& record = client_socketlist.sockets[getSocketRecordId(&client_socketlist, socket)];
+        const ENVIRONMENT* environment = getIdamClientEnvironment();
+        return record.port == environment->server_port && strcasecmp(record.host, environment->server_host) == 0 &&
+               same_session_kind(socket, tls_asked);
+    }
+#endif
+    return true;
+}
+
+int udaServerForNewProcess(char* host, size_t host_size, int* port)
+{
+    if (host == nullptr || port == nullptr) {
+        return -1;
+    }
+    const ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    std::string name = environment->server_host; // As it was given, if it has been set since the last connection
+    if (host_request.host == name) {
+        name = host_request.alias.empty() ? host_request.host : host_request.alias;
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        if (host_request.tls) {
+            name = "SSL://" + name; // Also if the host list asked for it: the other process may not find that entry
+        }
+#endif
+    }
+    if (name.size() >= host_size) {
+        return -1;
+    }
+    memcpy(host, name.c_str(), name.size() + 1);
+    *port = environment->server_port;
+    return 0;
+}
 
 int connectionOpen()
 {
@@ -162,6 +329,8 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    const bool tls_asked = asks_for_tls(environment->server_host);
+
     // A TLS connection cannot be parked and resumed. The TLS state (the SSL object) and the XDR streams are
     // process-wide, not per socket, and opening the next connection replaces them, so restoring the descriptor alone
     // would send the request through the wrong connection's TLS session to the wrong server. Leave the current
@@ -169,7 +338,8 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
     // then opens a fresh connection with its own handshake.
     if (environment->server_reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
         const SOCKETS& current = client_socketlist.sockets[socketId];
-        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0) {
+        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0 ||
+            !same_session_kind(client_socket, tls_asked)) {
             UDA_LOG(UDA_LOG_DEBUG, "TLS endpoint changed: closing the connection to %s:%d\n", current.host, current.port);
             if (*client_input != nullptr && (*client_input)->x_ops != nullptr) {
                 xdr_destroy(*client_input);
@@ -192,6 +362,11 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         // Only an open connection to the endpoint can be reused: closed records are skipped
         int openId = findOpenSocketRecordId(&client_socketlist, TYPE_UDA_SERVER, environment->server_host,
                                             environment->server_port);
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        if (openId >= 0 && !same_session_kind(client_socketlist.sockets[openId].fh, tls_asked)) {
+            openId = -1; // Above all, no plain connection when TLS is asked for
+        }
+#endif
         if (openId >= 0) {
             environment->server_socket = client_socketlist.sockets[openId].fh;
             environment->server_change_socket = 1;
@@ -231,7 +406,10 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
         environment->server_port = client_socketlist.sockets[newsocketId].port;
+        const std::lock_guard<std::mutex> lock(host_lockable());
         strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
+        const auto opened_for = socket_requests.find(client_socket);
+        host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
 		environment->protocol_version = client_socketlist.sockets[newsocketId].protocol_version;
 		environment->server_version = client_socketlist.sockets[newsocketId].server_version;
     }
@@ -345,6 +523,10 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     }
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    // A connection closed by closeAllConnections() leaves its TLS state behind, which would be taken for that of the new
+    // one
+    silence_tls_session();
+    closeUdaClientSSL();
     putUdaClientSSLSocket(client_socket);
 #endif
 
@@ -361,53 +543,46 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // Identify the UDA server host and is the socket IPv4 or IPv6?
 
-    const char* hostname = environment->server_host;
+    // The name, port and request of this connection. Those in the environment can be set again while it is opened: that is
+    // then for the next one, for which server_reconnect stays set
+    std::unique_lock<std::mutex> host_lock(host_lockable());
+    environment->server_reconnect = 0;
+    settle_request(host_request, environment->server_host);
+    std::string connect_host = environment->server_host;
+    const char* hostname = connect_host.c_str();
     char serviceport[PORT_STRING];
 
     // Check if the host_name is an alias for an IP address or domain name in the client configuration - replace if found
 
-    auto host = udaClientFindHostByAlias(hostname);
+    const HostData* host = find_host(host_request, hostname);
     if (host != nullptr) {
+        // By alias, or the domain name or ip address is listed
         if (host->host_name.empty()) {
             addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1,
                          "The host_name is not recognised for the host alias provided!");
             return -1;
         }
-        hostname = host->host_name.c_str();
-        if (strcasecmp(environment->server_host, hostname) != 0) {
-            strcpy(environment->server_host, hostname);    // Replace
+        if (strcasecmp(environment->server_host, host->host_name.c_str()) != 0) {
+            strcpy(environment->server_host, host->host_name.c_str());    // Replace
         }
+        host_request.host = environment->server_host;
+        connect_host = environment->server_host;
+        hostname = connect_host.c_str();
         int port = host->port;
         if (port > 0 && environment->server_port != port) {
-            environment->server_port = port;
-        }
-    } else if ((host = udaClientFindHostByName(hostname)) != nullptr) {
-        // No alias found, maybe the domain name or ip address is listed
-        int port = host->port;
-        if (port > 0 && environment->server_port != port) {
-            // Replace if found and different
             environment->server_port = port;
         }
     }
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     putClientHost(host);
 #endif
-    snprintf(serviceport, PORT_STRING, "%d", environment->server_port);
-
-    // Does the host name contain the SSL protocol prefix? If so strip this off
+    int connect_port = environment->server_port;
+    HostRequest opened_for = host_request;
+    host_lock.unlock();
+    snprintf(serviceport, PORT_STRING, "%d", connect_port);
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    if (!strncasecmp(hostname, "SSL://", 6)) {
-        // Should be stripped already if via the HOST client configuration file
-        memmove(environment->server_host, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host
-        putUdaClientSSLProtocol(1);
-    } else {
-        if (host != nullptr && host->isSSL) {
-            putUdaClientSSLProtocol(1);
-        } else {
-            putUdaClientSSLProtocol(0);
-        }
-    }
+    putUdaClientSSLProtocol(opened_for.tls ? 1 : 0);
 #endif
 
     // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -484,7 +659,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
         }
 
         // Abandon the principal Host - attempt to connect to the secondary host
-        if (rc < 0 && strcmp(environment->server_host, environment->server_host2) != 0 &&
+        if (rc < 0 && strcmp(connect_host.c_str(), environment->server_host2) != 0 &&
             strlen(environment->server_host2) > 0) {
 
             freeaddrinfo(result);
@@ -498,26 +673,26 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             putClientHost(nullptr);
 #endif
-            hostname = environment->server_host2;
+            host_lock.lock();
+            settle_request(host_request2, environment->server_host2);
+            connect_host = environment->server_host2;
+            hostname = connect_host.c_str();
 
             // Check if the host_name is an alias for an IP address or name in the client configuration - replace if found
 
-            host = udaClientFindHostByAlias(hostname);
+            host = find_host(host_request2, hostname);
             if (host != nullptr) {
                 if (host->host_name.empty()) {
                     addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1,
                                  "The hostname2 is not recognised for the host alias provided!");
                     return -1;
                 }
-                hostname = host->host_name.c_str();
-                if (strcasecmp(environment->server_host2, hostname) != 0) {
-                    strcpy(environment->server_host2, hostname);
+                if (strcasecmp(environment->server_host2, host->host_name.c_str()) != 0) {
+                    strcpy(environment->server_host2, host->host_name.c_str());
                 }
-                int port = host->port;
-                if (port > 0 && environment->server_port2 != port) {
-                    environment->server_port2 = port;
-                }
-            } else if ((host = udaClientFindHostByName(hostname)) != nullptr) {    // No alias found
+                host_request2.host = environment->server_host2;
+                connect_host = environment->server_host2;
+                hostname = connect_host.c_str();
                 int port = host->port;
                 if (port > 0 && environment->server_port2 != port) {
                     environment->server_port2 = port;
@@ -526,22 +701,13 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
             putClientHost(host);
 #endif
-            snprintf(serviceport, PORT_STRING, "%d", environment->server_port2);
-
-            // Does the host name contain the SSL protocol prefix? If so strip this off
+            connect_port = environment->server_port2;
+            opened_for = host_request2;
+            host_lock.unlock();
+            snprintf(serviceport, PORT_STRING, "%d", connect_port);
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-            if (!strncasecmp(hostname, "SSL://", 6)){
-                // Should be stripped already if via the HOST client configuration file
-                memmove(environment->server_host2, &hostname[6], strlen(&hostname[6]) + 1);  // Replace; may overlap: hostname can alias server_host2
-                putUdaClientSSLProtocol(1);
-            } else {
-                if (host != nullptr && host->isSSL) {
-                    putUdaClientSSLProtocol(1);
-                } else {
-                    putUdaClientSSLProtocol(0);
-                }
-            }
+            putUdaClientSSLProtocol(opened_for.tls ? 1 : 0);
 #endif
 
             // Resolve the Host and the IP protocol to be used (Hints not used)
@@ -580,12 +746,16 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
             for (int i = 0; i < max_socket_attempts; i++) {
                 while ((rc = connect(client_socket, result->ai_addr, result->ai_addrlen)) && errno == EINTR) {}
                 if (rc == 0) {
-                    int port = environment->server_port2;                // Swap data so that accessor function reports correctly
-                    environment->server_port2 = environment->server_port;
-                    environment->server_port = port;
-                    std::string name = environment->server_host2;
-                    strcpy(environment->server_host2, environment->server_host);
-                    strcpy(environment->server_host, name.c_str());
+                    const std::lock_guard<std::mutex> lock(host_lockable());
+                    if (!environment->server_reconnect) {    // Not if a server has been set meanwhile: that is the next one
+                        int port = environment->server_port2;                // Swap data so that accessor function reports correctly
+                        environment->server_port2 = environment->server_port;
+                        environment->server_port = port;
+                        std::string name = environment->server_host2;
+                        strcpy(environment->server_host2, environment->server_host);
+                        strcpy(environment->server_host, name.c_str());
+                        std::swap(host_request, host_request2);
+                    }
                     break;
                 }
                 delay = max_socket_delay > 0 ? (unsigned int)(rand() % max_socket_delay) : 0;
@@ -634,14 +804,14 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // Add New Socket to the Socket's List
     int socketId = -1;
-    if (addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, environment->server_host, environment->server_port,
-                  client_socket) != 0
+    if (addSocket(&client_socketlist, TYPE_UDA_SERVER, 1, &connect_host[0], connect_port, client_socket) != 0
         || (socketId = getSocketRecordId(&client_socketlist, client_socket)) < 0) {
         addIdamError(UDA_CODE_ERROR_TYPE, __func__, -1, "Unable to register the Socket Connection");
         close(client_socket);
         client_socket = -1;
         return -1;
     }
+    socket_requests[client_socket] = opened_for;
     SOCKETS* socket_record = &client_socketlist.sockets[socketId];
     socket_record->Input = client_input;
     socket_record->Output = client_output;
@@ -649,7 +819,6 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     socket_record->tv_server_start = *tv_server_start;
     socket_record->protocol_version = client_version;
     socket_record->server_version = 0;
-    environment->server_reconnect = 0;
     environment->server_change_socket = 0;
     environment->server_socket = client_socket;
 	environment->protocol_version=client_version;
@@ -660,7 +829,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
     // TLS hostname verification works even when no host-list entry exists (g_host == nullptr).
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    putClientHostname(environment->server_host);
+    putClientHostname(connect_host.c_str());
     putUdaClientSSLSocket(client_socket);
 #endif
 
@@ -690,6 +859,9 @@ void closeConnection(ClosedownType type)
 {
     // Stop cancelConnection() using a descriptor before it can be closed and reused.
     canceller.retract();
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    silence_tls_session();
+#endif
     // The environment must not keep naming a socket that is closed. A pending switch to another open
     // connection (server_socket differs from the one being closed) is left alone.
     ENVIRONMENT* environment = getIdamClientEnvironment();

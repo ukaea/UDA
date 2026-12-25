@@ -74,6 +74,7 @@ set( HEADER_FILES
   connection.h
   generateErrors.h
   getEnvironment.h
+  hostRequest.h
   localErrors.h
   makeClientRequestBlock.h
   startup.h
@@ -201,7 +202,8 @@ if( BUILD_SHARED_LIBS )
 endif()
 
 # The installed (public) headers, listed explicitly so that an internal header is never
-# installed by accident. Not installed: cancelInternal.h, localErrors.h, interruptCancel.h (the C API is in udaGetAPI.h).
+# installed by accident. Not installed: cancelInternal.h, hostRequest.h, localErrors.h,
+# interruptCancel.h (the C API is in udaGetAPI.h).
 set( INSTALL_HEADER_FILES
   accAPI.h
   clientAPI.h

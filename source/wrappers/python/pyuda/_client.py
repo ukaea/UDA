@@ -345,11 +345,13 @@ class Client(with_metaclass(ClientMeta, object)):
         # empty entry means the caller's current directory. It is not reordered: a directory moved ahead of the
         # standard library could let a file there shadow a stdlib module in the helper but not here.
         path = [entry or os.getcwd() for entry in sys.path]
+        # Not `server` and `port`: once connected, the name no longer says that TLS was asked for
+        server, port = cpyuda.get_server_for_new_process()
         # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
         # environment, which native code in the process may have changed without os.environ seeing it.
         try:
             proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
-                                     str(cls.server), str(cls.port)],
+                                     server, str(port)],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, env=dict(os.environ))
         except OSError as ex:

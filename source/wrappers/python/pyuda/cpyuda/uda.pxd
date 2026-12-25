@@ -13,6 +13,15 @@ cdef extern from "client/udaClient.h":
 
     ctypedef struct CLIENT_FLAGS
 
+# Exported by the client library for this wrapper only: not in an installed header
+cdef extern from *:
+    """
+    #include <clientserver/export.h>
+    #include <stddef.h>
+    extern "C" LIBRARY_API int udaServerForNewProcess(char* host, size_t host_size, int* port);
+    """
+    int udaServerForNewProcess(char* host, size_t host_size, int* port);
+
 cdef extern from "client/udaGetAPI.h":
     int idamGetAPI(const char* data_object, const char* data_source) nogil;
     int idamGetBatchAPI(const char** signals, const char** sources, int count, int* handles) nogil;
