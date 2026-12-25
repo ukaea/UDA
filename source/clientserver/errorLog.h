@@ -46,7 +46,8 @@ LIBRARY_API void udaMoveErrorsFromStack(UDA_ERROR_STACK* source);
 /**
  * Move this library's error stack onto server_block->idamerrorstack, then set the server block's error code and
  * message from its first record (the root cause). A failed request (request_err != 0) that recorded no error gets
- * a fallback record carrying request_err, so the response header and the error records always agree.
+ * a fallback record carrying request_err, so the response header and the error records always agree. A first record
+ * with code 0 gets the code request_err, or 999 if that is 0 too: the client could not tell it from a success.
  */
 LIBRARY_API void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err);
 
