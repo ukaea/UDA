@@ -642,17 +642,16 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
         srand((unsigned int)ps);                                                // Seed the random number generator with the process id
         unsigned int delay = max_socket_delay > 0 ? (unsigned int)(rand() % max_socket_delay) : 0; // random delay
         sleep(delay);
-        errno = 0;                                                           // wait period
         for (int i = 0; i < max_socket_attempts; i++) {                             // try again
             while ((rc = connect(client_socket, result->ai_addr, result->ai_addrlen)) && errno == EINTR) {}
 
-            if (rc == 0 && errno == 0) break;
+            if (rc == 0) break;    // Not errno: it keeps the error of an earlier attempt
 
             delay = max_socket_delay > 0 ? (unsigned int)(rand() % max_socket_delay) : 0;
             sleep(delay);                            // wait period
         }
 
-        if (rc != 0 || errno != 0) {
+        if (rc != 0) {
             UDA_LOG(UDA_LOG_DEBUG, "Connect errno = %d\n", errno);
             UDA_LOG(UDA_LOG_DEBUG, "Connect rc = %d\n", rc);
             UDA_LOG(UDA_LOG_DEBUG, "Unable to connect to primary host: %s on port %s\n", hostname, serviceport);
@@ -782,6 +781,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
             if (result) freeaddrinfo(result);
             return -1;
         }
+        errno = 0;    // A success leaves the error of an earlier attempt, which a later failure would be logged with
     }
 
     if (result) freeaddrinfo(result);

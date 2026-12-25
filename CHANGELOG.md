@@ -323,6 +323,10 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 **Second host.** The change to `UDA_HOST2` could fail with an error on some systems (seen on Rocky 8) when that is a host
 name. All releases from 2.2.4 to 2.10.0 are affected. The fix is in the client.
 
+**Connections made at a later attempt.** A connection that the client made after the server had refused an earlier attempt was
+taken for a failure on Linux: the request failed, or went to the second host (`UDA_HOST2`) if one was set. The connection is
+now used.
+
 **TLS: a client that asked for TLS keeps using it for every connection.**
 - When TLS is asked for by an `SSL://` host name or by an entry of the host list, this now holds for every connection the
   client opens to that host, until a host is set again. pyuda's `Client.test_connection` keeps to it too. The fix is in the

@@ -73,3 +73,11 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
   set_tests_properties( TestPutBatch PROPERTIES TIMEOUT 120
     ENVIRONMENT "TEST_SERVER=$<TARGET_FILE:server-exe>;TEST_PLUGIN=$<TARGET_FILE:testplugin_plugin>" )
 endif()
+
+# A connection made at a later attempt. The test has its own connect(), which only the static library is sure to call
+if( NOT WIN32 AND TARGET client-static )
+  add_executable( test_connect_retry connect_retry.test.cpp )
+  target_include_directories( test_connect_retry PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_connect_retry PRIVATE client-static Catch2::Catch2WithMain )
+  add_test( NAME TestConnectRetry COMMAND test_connect_retry )
+endif()
