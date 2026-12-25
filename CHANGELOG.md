@@ -11,8 +11,21 @@ A patch release: no protocol, plugin interface or ABI change. Some of the fixes 
 ### Returned values that change: check earlier results
 
 Earlier releases returned these values wrongly without an error. These fixes are in the server, so they take effect when
-it is upgraded, except those for uncertainties, which are in the client, and those for `char` data, which are in both. See
-also "Native `long` data" under "Client users".
+it is upgraded, except those for uncertainties and for puts and several servers, which are in the client, and those for
+`char` data, which are in both. See also "Native `long` data" under "Client users".
+
+**Puts in a program that uses several servers: a get could return the data of the previous server.**
+- When a program without TLS had read from one server, set another, and made a put (`idamPutAPI`, `idamPutListAPI`, or the
+  put functions of the wrappers), the put went to the new server, but the following gets went to the previous one, without an
+  error. If that server had gone, the first get failed. They now go to the server that was set last. Requests with
+  `idamClientAPI`, `idamClientFileAPI` and `idamClientMDS`, which the Fortran and IDL wrappers use, had the same effect.
+  Earlier releases have this fault too.
+- `putIdamServerSocket()`, which goes back to a connection that is still open, was ignored by gets: they stayed with the
+  connection that the last get of the thread had used. They now follow it, as puts do. If the connection is not open, the next
+  get now fails with an error, once.
+- These calls now wait for a request in another thread to end, and a thread goes on with the server that it used last, as for
+  gets. They can still be called between `udaLockThread()` and `udaUnlockThread()`.
+- Check the results of programs that use more than one server and also put data. The fix is in the client: upgrade it.
 
 **Calibrations and time offsets applied by the server: returned values change.**
 

@@ -34,6 +34,7 @@
 #include "udaClient.h"
 #include "connection.h"
 #include "hostRequest.h"
+#include "threadLock.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -47,6 +48,16 @@ static std::vector<DATA_BLOCK> data_blocks = {};
 // State variable sets should be collected and managed for each individual thread!
 
 static int idamThreadLastHandle = -1;
+
+// The next request is to use this open connection
+static void selectConnection(int socket)
+{
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    if (environment->server_socket != socket) {      // Change to a different socket
+        environment->server_socket = socket;         // UDA server service socket number (Must be Open)
+        environment->server_change_socket = 1;       // Connect to an Existing Server
+    }
+}
 
 #ifndef NOPTHREADS
 
@@ -70,6 +81,9 @@ typedef HANDLE thread_t;
 
 static HANDLE lock;
 #endif
+
+// Whether this thread has the lock
+static thread_local bool lock_held = false;
 
 // STATE management
 
@@ -117,6 +131,7 @@ void udaLockThread()
 #else
     WaitForSingleObject(lock, INFINITE);
 #endif
+    lock_held = true;
 
     // Identify the Current Thread
 
@@ -158,7 +173,7 @@ void udaLockThread()
         // the connection that is open, or a new one is made if none is. Nor if TLS has been asked for since, by any
         // thread, and this is another server or a connection without it.
         if (mayReturnToConnection(idamState[id].socket)) {
-            putIdamServerSocket(idamState[id].socket);
+            selectConnection(idamState[id].socket);
         }
         //putIdamClientEnvironment(&idamState[id].environment);
         // The blocks hold real connection state (protocol versions) only once this thread has been through a
@@ -195,6 +210,7 @@ void udaUnlockThread()
         idamState[id].client_block.clientFlags = client_flags->flags;
         idamState[id].lastHandle = getIdamThreadLastHandle();
     }
+    lock_held = false;
 #ifdef __GNUC__
     pthread_mutex_unlock(&lock);
 #else
@@ -232,7 +248,13 @@ void udaFreeThread()
     udaUnlockThread();
 }
 
+bool uda::client::threadHoldsLock()
+{
+    return lock_held;
+}
+
 #else
+bool uda::client::threadHoldsLock() { return false; }
 void udaLockThread() {}
 void udaUnlockThread() {}
 void udaFreeThread() {}
@@ -761,11 +783,9 @@ Select the server connection required.
 */
 void putIdamServerSocket(int socket)
 {
-    ENVIRONMENT* environment = getIdamClientEnvironment();
-    if (environment->server_socket != socket) {      // Change to a different socket
-        environment->server_socket = socket;         // UDA server service socket number (Must be Open)
-        environment->server_change_socket = 1;       // Connect to an Existing Server
-    }
+    // The thread goes back to the connection recorded when the lock is released: without the lock, to its previous one
+    const uda::client::ThreadLock thread_lock;
+    selectConnection(socket);
 }
 
 //--------------------------------------------------------------

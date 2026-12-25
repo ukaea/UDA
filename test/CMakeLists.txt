@@ -190,6 +190,18 @@ if( NOT WIN32 AND ENABLE_TLS AND TARGET server-exe AND TARGET client-shared AND 
   endif()
 endif()
 
+if( NOT WIN32 AND TARGET server-exe AND TARGET client-shared AND TARGET testplugin_plugin )
+  # A put goes to the server that was set last, and so does the next request of its thread.
+  find_package( Python3 COMPONENTS Interpreter QUIET )
+  if( Python3_Interpreter_FOUND )
+    enable_testing()
+    add_test( NAME PutConnection
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tls_switch/put_connection.py
+      $<TARGET_FILE:server-exe> $<TARGET_FILE:client-shared> $<TARGET_FILE:testplugin_plugin> $<BOOL:${ENABLE_TLS}> )
+    set_tests_properties( PutConnection PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 )
+  endif()
+endif()
+
 if( NOT WIN32 AND TARGET server-exe )
   # A client of protocol version 6 or older gets one warning that it is not supported in the server log per connection.
   find_package( Python3 COMPONENTS Interpreter QUIET )

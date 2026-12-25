@@ -17,6 +17,7 @@
 
 #include "localErrors.h"
 #include "makeClientRequestBlock.h"
+#include "threadLock.h"
 #include "udaClient.h"
 
 // Create a list of data blocks to be sent to the server
@@ -33,7 +34,7 @@
 
 int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBlockList)
 {
-
+    const uda::client::ThreadLock thread_lock;
     int err = 0;
     REQUEST_BLOCK request_block;
     PUTDATA_BLOCK_LIST emptyPutDataBlockList;
@@ -121,6 +122,7 @@ int idamPutListAPI(const char* putInstruction, PUTDATA_BLOCK_LIST* inPutDataBloc
 
 int idamPutAPI(const char* putInstruction, PUTDATA_BLOCK* inPutData)
 {
+    const uda::client::ThreadLock thread_lock;
     int err = 0;
     REQUEST_BLOCK request_block;
     PUTDATA_BLOCK emptyPutDataBlock;
