@@ -285,6 +285,13 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   get, or for each call of `idamGetBatchAPI`, so a long session kept growing. It now releases it. The metadata returned do
   not change. For the fat client, see the known issues.
 
+**TLS connections: the environment is no longer changed.**
+- A client or server that uses TLS set the environment variable `UDA_SSL_INITIALISED` when it connected and removed it when
+  it closed the connection. In a program with several threads this could crash another thread that was reading the
+  environment, and programs started meanwhile inherited the variable. On Windows, closing a TLS connection could end the
+  program. This also applies to the Windows pyuda wheels, but only to connections that use TLS. The variable is no longer
+  set or read: remove it if you set it yourself.
+
 **Error of a request the client refuses.**
 - When a single get fails before it is sent, for example because the file name is too long, `getIdamErrorMsg` and
   `getIdamErrorCode` now report that failure. They reported the error of the previous reply, or none. The same applies to

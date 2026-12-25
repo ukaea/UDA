@@ -35,16 +35,6 @@
 
 #define VERIFY_DEPTH 4
 
-/*
-Note on initialisation:
-UDA Servers using plugins that connect to other UDA servers through the standard client API library
-need to block initialisation of the SSL library by the client. Initialisation must be done once only.
-As all information passed between plugins and servers is through the interface structure, the state
-of initialisation by the server must be passed within the interface. This state information is local
-and should not be passed to subsequent servers. An alternative and simpler mechanism is for the server
-to assign a value to an environment variable, and for the client to test this environment variable.
-*/
-
 struct SslDeleter    { void operator()(SSL* p)     const noexcept { if (p) SSL_free(p); } };
 struct SslCtxDeleter { void operator()(SSL_CTX* p) const noexcept { if (p) SSL_CTX_free(p); } };
 using SslPtr    = std::unique_ptr<SSL,     SslDeleter>;
@@ -54,7 +44,6 @@ struct ServerSslState {
     bool      ssl_disabled = true;
     int       ssl_socket   = -1;
     bool      ssl_ok       = false;
-    bool      ssl_init     = false;
     SslPtr    ssl;
     SslCtxPtr ctx;
 };
@@ -74,7 +63,6 @@ using uda::authentication::RefusalRecord;
 using uda::authentication::RefusalStage;
 using uda::authentication::TlsRefusalFields;
 
-static void initUdaServerSSL();
 static SslCtxPtr create_server_context();
 static void load_server_certificate(SSL_CTX* ctx);
 static void configure_server_tls_server_only(SSL_CTX* ctx);
@@ -105,25 +93,6 @@ void reportServerSSLErrorCode(int rc)
     }
 }
 
-void initUdaServerSSL()
-{
-    if (g_state.ssl_init) return;
-    if (getenv("UDA_SSL_INITIALISED")) {
-        g_state.ssl_init = true;
-        UDA_LOG(UDA_LOG_DEBUG, "Prior SSL initialisation\n");
-        return;
-    }
-    // OpenSSL >= 1.1.0 initialises itself; this only loads the error strings for diagnostics.
-    OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
-#ifdef _WIN32
-    _putenv_s("UDA_SSL_INITIALISED", "1");
-#else
-    setenv("UDA_SSL_INITIALISED", "1", 0);
-#endif
-    g_state.ssl_init = true;
-    UDA_LOG(UDA_LOG_DEBUG, "SSL initialised\n");
-}
-
 void closeUdaServerSSL()
 {
     if (g_state.ssl_disabled) {
@@ -131,11 +100,6 @@ void closeUdaServerSSL()
     }
     // After a handshake timeout there is nobody to say goodbye to, and nothing may be sent
     if (g_state.ssl && !uda::server::handshakeDeadlineExpired()) SSL_shutdown(g_state.ssl.get());
-#ifdef _WIN32
-    _putenv_s("UDA_SSL_INITIALISED", NULL);
-#else
-    unsetenv("UDA_SSL_INITIALISED");
-#endif
     g_state = ServerSslState{};
     UDA_LOG(UDA_LOG_DEBUG, "SSL closed\n");
 }
@@ -552,7 +516,8 @@ int startUdaServerSSL()
         }
 
         AUTH_LOG(UDA_LOG_INFO, "Auth: Server TLS enabled\n");
-        initUdaServerSSL();
+        // OpenSSL >= 1.1.0 initialises itself, once, however often it is asked: this only loads the error strings.
+        OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 
         g_state.ctx = create_server_context();
 

@@ -7,10 +7,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <memory>
+#include <set>
 
 #include <arpa/inet.h>
 #include <stdexcept>
@@ -43,6 +46,8 @@
 #include "clientserver/socketIO.h"
 #include "server/createXDRStream.h"
 #include "server/handshake_deadline.h"
+
+extern char** environ;
 #endif
 
 // -------------------------------------------------------------------------
@@ -777,7 +782,6 @@ TEST_CASE("readUdaServerSSL returns buffered plaintext without waiting for the s
     EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
     EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
     EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
-    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
 
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
 
@@ -816,6 +820,80 @@ TEST_CASE("readUdaServerSSL returns buffered plaintext without waiting for the s
     REQUIRE(elapsed < 1000);    // every piece after the first is already decrypted
 }
 
+namespace {
+
+std::set<std::string> environment_now()
+{
+    std::set<std::string> variables;
+    for (char** variable = environ; *variable != nullptr; ++variable) variables.insert(*variable);
+    return variables;
+}
+
+// The names only: a failure is printed in the test log, and the values can be secrets
+std::set<std::string> changed_variables(const std::set<std::string>& before)
+{
+    const auto now = environment_now();
+    std::vector<std::string> changed;
+    std::set_symmetric_difference(before.begin(), before.end(), now.begin(), now.end(), std::back_inserter(changed));
+    std::set<std::string> names;
+    for (const auto& variable : changed) names.insert(variable.substr(0, variable.find('=')));
+    return names;
+}
+
+} // namespace
+
+// Neither side may write the environment: setenv() races with getenv() in other threads of the application, and child
+// processes inherit what it sets. UDA_SSL_INITIALISED was written before 2.10.1; one that is still set has no effect.
+TEST_CASE("TLS opens, closes and opens again without changing the environment", "[tls][env]")
+{
+    const auto& f = fixture();
+    TempFile ca(f.ca_pem), cert(f.server_cert_pem), key(f.server_key_pem);
+    EnvGuard e_client_mode("UDA_CLIENT_TLS_MODE", "server");
+    EnvGuard e_ca("UDA_CLIENT_TLS_CA_CERT", ca.path.c_str());
+    EnvGuard e_verify("UDA_CLIENT_TLS_VERIFY_HOSTNAME", nullptr);
+    EnvGuard e_token("UDA_AUTH_TOKEN", nullptr);
+    EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
+    EnvGuard e_cert("UDA_SERVER_TLS_CERT", cert.path.c_str());
+    EnvGuard e_key("UDA_SERVER_TLS_KEY", key.path.c_str());
+
+    for (const char* preset : {static_cast<const char*>(nullptr), "1"}) {
+        EnvGuard e_init("UDA_SSL_INITIALISED", preset);
+        const auto before = environment_now();
+
+        for (int session = 0; session < 2; ++session) {
+            INFO("UDA_SSL_INITIALISED " << (preset ? preset : "unset") << ", session " << session);
+            int fd[2];
+            REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+
+            // The two sides keep separate state, so one process can be both
+            putUdaServerSSLSocket(fd[0]);
+            int server_rc = -1;
+            std::thread server([&server_rc] { server_rc = startUdaServerSSL(); });
+            putClientHost(nullptr);
+            putClientHostname("test-server.example.com");
+            putUdaClientSSLSocket(fd[1]);
+            const int init_rc = initUdaClientSSL();
+            const int client_rc = init_rc == 0 ? startUdaClientSSL() : init_rc;
+            if (client_rc != 0) shutdown(fd[1], SHUT_RDWR);     // so that the server does not wait for its deadline
+            server.join();
+            CHECK(client_rc == 0);
+            CHECK(server_rc == 0);
+            CHECK_FALSE(getUdaClientSSLDisabled());
+            CHECK_FALSE(getUdaServerSSLDisabled());
+            CHECK(changed_variables(before) == std::set<std::string>{});
+
+            closeUdaClientSSL();
+            closeUdaServerSSL();
+            CHECK(getUdaClientSSLDisabled());
+            CHECK(getUdaServerSSLDisabled());
+            CHECK(changed_variables(before) == std::set<std::string>{});
+            close(fd[0]);
+            close(fd[1]);
+        }
+    }
+    putClientHostname("");
+}
+
 // After the handshake too, a client that stops part of the way through a record is not waited for beyond the idle limit.
 // The socket itself stays blocking, for the writes.
 TEST_CASE("readUdaServerSSL applies the idle limit to the rest of a record", "[tls][socket_io]")
@@ -828,7 +906,6 @@ TEST_CASE("readUdaServerSSL applies the idle limit to the rest of a record", "[t
     EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
     EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
     EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
-    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
 
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
 
@@ -933,7 +1010,6 @@ TEST_CASE("An error left in OpenSSL's queue does not fail the server's reads and
     EnvGuard e_mode("UDA_SERVER_TLS_MODE", "server");
     EnvGuard e_cert("UDA_SERVER_TLS_CERT", session.cert_path.c_str());
     EnvGuard e_key("UDA_SERVER_TLS_KEY", session.key_path.c_str());
-    EnvGuard e_init("UDA_SSL_INITIALISED", nullptr);
 
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, session.fd) == 0);
 
