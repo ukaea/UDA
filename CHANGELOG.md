@@ -248,6 +248,10 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - `reform` removes every dimension of length 1 when there are several.
 - Memory handling is more robust in these cases.
 
+**Subsets of a result that is not complete.**
+- A subset of an array that a plugin did not supply is refused with an error, and the connection goes on. This covers the
+  data, the values of a dimension, and a result with a rank but no dimensions.
+
 **`SS::SUBSET`: memory of refused requests.**
 - The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the
   client property `get_asis`, so a long session with many of them kept growing. It now releases it.

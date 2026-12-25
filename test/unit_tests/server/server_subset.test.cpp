@@ -1395,6 +1395,155 @@ TEST_CASE("the text of SS::SUBSET fills its fields up to the terminator", "[ss_f
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Results of a plugin that did not supply an array
+
+namespace {
+
+SUBSET operation_on(int dim_id, const char* operation, long start = 2, long end = 5, long stride = 1)
+{
+    SUBSET subset = make_subset(dim_id, start, end, stride);
+    std::strcpy(subset.operation[0], operation);
+    return subset;
+}
+
+} // namespace
+
+TEST_CASE("a subset of a dimension without its values is refused", "[missing_array]")
+{
+    for (const char* operation : {":", "#", ">", "!=", "~="}) {
+        for (int dim_id : {0, 1}) {
+            for (long stride : {1L, -1L}) {
+                CAPTURE(operation, dim_id, stride);
+                OwnedBlock block;
+                make_rank2(block.db, 10, 10);
+                std::free(block.db.dims[dim_id].dim);
+                block.db.dims[dim_id].dim = nullptr;
+                CHECK(serverSubsetData(&block.db, make_action(operation_on(dim_id, operation, 2, 5, stride)), nullptr) != 0);
+                CHECK(block.db.data_n == 100);
+                CHECK(block.db.dims[dim_id].dim_n == 10);
+            }
+        }
+    }
+}
+
+TEST_CASE("a subset of data without values is refused", "[missing_array]")
+{
+    for (int count : {0, 100}) {
+        for (const char* operation : {":", "#", ">", "!="}) {
+            for (int dim_id : {0, 1}) {
+                CAPTURE(count, operation, dim_id);
+                OwnedBlock block;
+                make_rank2(block.db, 10, 10);
+                std::free(block.db.data);
+                block.db.data = nullptr;
+                block.db.data_n = count;
+                CHECK(serverSubsetData(&block.db, make_action(operation_on(dim_id, operation)), nullptr) != 0);
+                CHECK(block.db.dims[dim_id].dim_n == 10);
+            }
+        }
+    }
+}
+
+TEST_CASE("a subset of a rank without dimensions is refused", "[missing_array]")
+{
+    OwnedBlock block;
+    make_rank1(block.db, 10, false);
+    std::free(block.db.dims[0].dim);
+    std::free(block.db.dims);
+    block.db.dims = nullptr;
+    CHECK(serverSubsetData(&block.db, make_action(operation_on(0, ":")), nullptr) != 0);
+}
+
+TEST_CASE("a subset of a compressed dimension without the arrays of its model is refused", "[missing_array]")
+{
+    for (int method : {1, 2, 3}) {
+        for (int missing : {0, 1, 2}) {
+            if ((method == 2 && missing != 0) || (method == 3 && missing == 2)) {
+                continue;       // the method does not use the array
+            }
+            CAPTURE(method, missing);
+            OwnedBlock block;
+            make_rank1(block.db, 10, false);
+            DIMS& dim = block.db.dims[0];
+            std::free(dim.dim);
+            dim.dim = nullptr;
+            dim.compressed = 1;
+            dim.method = method;
+            dim.udoms = method == 1 ? 1 : 10;
+            std::vector<double> offs(10), ints(10);
+            int sams = 10;
+            dim.offs = missing == 0 ? nullptr : (char*)offs.data();
+            dim.ints = missing == 1 ? nullptr : (char*)ints.data();
+            dim.sams = missing == 2 ? nullptr : &sams;
+            CHECK(serverSubsetData(&block.db, make_action(operation_on(0, ":")), nullptr) != 0);
+        }
+    }
+}
+
+TEST_CASE("a function that changes data without values is refused", "[missing_array]")
+{
+    for (const char* function : {"abs()", "const(value=1)", "rotateRZ()", "minimum()", "maximum()"}) {
+        CAPTURE(function);
+        OwnedBlock block;
+        make_rank2(block.db, 10, 10);
+        std::free(block.db.data);
+        block.db.data = nullptr;
+        if (std::strcmp(function, "rotateRZ()") == 0) {
+            block.db.dims = (DIMS*)std::realloc((void*)block.db.dims, 3 * sizeof(DIMS));
+            initDimBlock(&block.db.dims[2]);
+            block.db.dims[2].dim_n = 1;
+            block.db.rank = 3;
+            block.db.order = 0;
+        }
+        SUBSET subset = operation_on(0, "*");
+        std::strcpy(subset.function, function);
+        CHECK(serverSubsetData(&block.db, make_action(subset), nullptr) != 0);
+    }
+}
+
+TEST_CASE("arrays that are not needed can be missing from a subset", "[missing_array]")
+{
+    OwnedBlock block;
+    SECTION("errors that have a type, with and without data")
+    {
+        for (int count : {10, 0}) {
+            CAPTURE(count);
+            OwnedBlock errors;
+            make_rank1(errors.db, 10, false);
+            errors.db.error_type = errors.db.dims[0].error_type = UDA_TYPE_DOUBLE;
+            errors.db.errasymmetry = errors.db.dims[0].errasymmetry = 1;
+            if (count == 0) {
+                errors.db.data_n = errors.db.dims[0].dim_n = 0;
+            }
+            CHECK(serverSubsetData(&errors.db, make_action(operation_on(0, ":", 0, count / 2)), nullptr) == 0);
+            CHECK(errors.db.data_n == count / 2);
+            CHECK(errors.db.errhi == nullptr);
+            CHECK(errors.db.dims[0].errhi == nullptr);
+        }
+    }
+    SECTION("an empty selection")
+    {
+        make_rank1(block.db, 10, false);
+        std::free(block.db.data);
+        std::free(block.db.dims[0].dim);
+        block.db.data = nullptr;
+        block.db.dims[0].dim = nullptr;
+        CHECK(serverSubsetData(&block.db, make_action(operation_on(0, ":", 4, 4)), nullptr) == 0);
+        CHECK(block.db.data_n == 0);
+    }
+    SECTION("data of which another dimension has no points")
+    {
+        make_rank2(block.db, 10, 10);
+        std::free(block.db.data);
+        block.db.data = nullptr;
+        block.db.data_n = 0;
+        block.db.dims[1].dim_n = 0;
+        CHECK(serverSubsetData(&block.db, make_action(operation_on(0, ":")), nullptr) == 0);
+        CHECK(block.db.dims[0].dim_n == 3);
+    }
+}
+
 TEST_CASE("text of SS::SUBSET that does not fit its field is refused", "[ss_fields]")
 {
     const size_t over = UDA_SXML_MAX_STRING;

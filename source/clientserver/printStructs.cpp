@@ -142,12 +142,12 @@ void udaPrintDataBlock(const UDA_DIAGNOSTICS* diag, DATA_BLOCK str)
         k = str.data_n;
     }
 
-    if (str.data_type == UDA_TYPE_FLOAT) {
+    if (str.data_type == UDA_TYPE_FLOAT && str.data != nullptr) {
         for (int j = 0; j < k; j++) {
             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "data[%d]: %f\n", j, *((float*)str.data + j));
         }
     }
-    if (str.data_type == UDA_TYPE_DOUBLE) {
+    if (str.data_type == UDA_TYPE_DOUBLE && str.data != nullptr) {
         for (int j = 0; j < k; j++) {
             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "data[%d]: %f\n", j, *((double*)str.data + j));
         }
@@ -217,7 +217,10 @@ void udaPrintDataBlock(const UDA_DIAGNOSTICS* diag, DATA_BLOCK str)
             }
         } else {
             UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "udoms: %d\n", str.dims[i].udoms);
-            switch (str.dims[i].method) {
+            const DIMS& dim = str.dims[i];
+            const bool complete = dim.offs != nullptr && (dim.method == 2 || dim.ints != nullptr) &&
+                                  (dim.method != 1 || dim.sams != nullptr);
+            switch (complete ? dim.method : 0) {
                 case 1:
                     if (str.dims[i].data_type == UDA_TYPE_FLOAT) {
                         k = 10;

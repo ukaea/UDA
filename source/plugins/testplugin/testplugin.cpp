@@ -183,6 +183,7 @@ static int do_call_legacy_raise(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_legacy_log(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_subset_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
+static int do_missingarraytest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* missing);
 static int do_emptytest(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_authtoken(IDAM_PLUGIN_INTERFACE* plugin_interface);
 
@@ -399,6 +400,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_baddimtest(plugin_interface, 3); // method 3 without its offs/ints arrays: invalid model (44)
     } else if (STR_IEQUALS(request->function, "baddimmethodtest")) {
         err = do_baddimtest(plugin_interface, 99); // unknown method (45)
+    } else if (strncasecmp(request->function, "missingarraytest_", strlen("missingarraytest_")) == 0) {
+        err = do_missingarraytest(plugin_interface, request->function + strlen("missingarraytest_"));
     } else if (STR_IEQUALS(request->function, "nulldimstest")) {
         err = do_nulldimstest(plugin_interface, 2);
     } else if (STR_IEQUALS(request->function, "nulldims1test")) {
@@ -4629,6 +4632,49 @@ static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char
     } else if (STR_IEQUALS(kind, "dimension")) {
         dim->error_model = model;
         dim->error_param_n = count;
+    }
+    return 0;
+}
+
+// A faulty plugin: three doubles 0, 1, 2 with a dimension "time" of the same, of which one array is missing: data, values
+// or dims (or none, for comparison). With offs1, offs2, offs3 or ints3 it is one of a compressed dimension of that method
+static int do_missingarraytest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* missing)
+{
+    DATA_BLOCK* data_block = plugin_interface->data_block;
+    initDataBlock(data_block);
+    auto array = [=](const char* name) -> char* {
+        if (STR_IEQUALS(name, missing)) {
+            return nullptr;
+        }
+        auto values = (double*)malloc(3 * sizeof(double));
+        for (int i = 0; i < 3; ++i) {
+            values[i] = i;
+        }
+        return (char*)values;
+    };
+    data_block->data_type = UDA_TYPE_DOUBLE;
+    data_block->data_n = 3;
+    data_block->data = array("data");
+    data_block->rank = 1;
+    data_block->order = 0;
+    if (!STR_IEQUALS(missing, "dims")) {
+        data_block->dims = (DIMS*)malloc(sizeof(DIMS));
+        initDimBlock(data_block->dims);
+        strcpy(data_block->dims[0].dim_label, "time");
+        data_block->dims[0].data_type = UDA_TYPE_DOUBLE;
+        data_block->dims[0].dim_n = 3;
+        const bool compressed = strncasecmp(missing, "offs", 4) == 0 || strncasecmp(missing, "ints", 4) == 0;
+        if (compressed) {
+            const int method = missing[4] - '0';
+            data_block->dims[0].compressed = 1;
+            data_block->dims[0].method = method;
+            data_block->dims[0].udoms = 3;
+            data_block->dims[0].sams = method == 1 ? (int*)calloc(3, sizeof(int)) : nullptr;
+            data_block->dims[0].offs = strncasecmp(missing, "offs", 4) == 0 ? nullptr : array("offs");
+            data_block->dims[0].ints = strncasecmp(missing, "ints", 4) == 0 ? nullptr : array("ints");
+        } else {
+            data_block->dims[0].dim = array("values");
+        }
     }
     return 0;
 }
