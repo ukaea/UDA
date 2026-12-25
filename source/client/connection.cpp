@@ -715,7 +715,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
             setHints(&hints, hostname);
 
             errno = 0;
-            if ((rc = getaddrinfo(hostname, serviceport, &hints, &result)) != 0 || errno != 0) {
+            // Not errno: a successful call can leave it set, as glibc 2.28 does for the first name that it looks up
+            if ((rc = getaddrinfo(hostname, serviceport, &hints, &result)) != 0) {
                 addIdamError(UDA_SYSTEM_ERROR_TYPE, __func__, rc, (char*)gai_strerror(rc));
                 if (rc == EAI_SYSTEM || errno != 0) addIdamError(UDA_SYSTEM_ERROR_TYPE, __func__, errno, "");
                 if (result) freeaddrinfo(result);

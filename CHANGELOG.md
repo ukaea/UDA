@@ -305,6 +305,9 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - If the target is too long for a path (1023 characters), the path of the link is sent as it is. The target was cut, or not
   used.
 
+**Second host.** The change to `UDA_HOST2` could fail with an error on some systems (seen on Rocky 8) when that is a host
+name. All releases from 2.2.4 to 2.10.0 are affected. The fix is in the client.
+
 **TLS: a client that asked for TLS keeps using it for every connection.**
 - When TLS is asked for by an `SSL://` host name or by an entry of the host list, this now holds for every connection the
   client opens to that host, until a host is set again. pyuda's `Client.test_connection` keeps to it too. The fix is in the
