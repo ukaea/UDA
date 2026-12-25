@@ -174,3 +174,27 @@ def test_tcp_connection_open_and_closed_ports(endpoint):
         pyuda.Client.server, pyuda.Client.port = '127.0.0.1', listener.getsockname()[1]
         assert pyuda.Client.test_tcp_connection(timeout=5) is True
     assert pyuda.Client.test_tcp_connection(timeout=5) is False
+
+
+@pytest.mark.parametrize("given, reported, expected", [
+    ("SSL://uda.example.org", "uda.example.org", "SSL://uda.example.org"),    # after a connection
+    ("SSL://uda.example.org", "SSL://uda.example.org", "SSL://uda.example.org"),
+    ("uda.example.org", "uda.example.org", "uda.example.org"),
+    ("SSL://uda.example.org", "other.example.org", "other.example.org"),      # set by other means since
+])
+def test_helper_process_is_given_the_tls_request(monkeypatch, given, reported, expected):
+    """The name reported after a connection has no SSL:// prefix, but the helper process must ask for TLS too"""
+    started = []
+
+    def popen(arguments, **_):
+        started.append(arguments)
+        raise OSError("not started in this test")
+    client = sys.modules[pyuda.Client.__module__]
+    monkeypatch.setattr(client.cpyuda, "set_server_host_name", lambda name: None)
+    monkeypatch.setattr(client.cpyuda, "get_server_host_name", lambda: reported)
+    monkeypatch.setattr(client.ClientMeta, "_server_as_set", None)
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    pyuda.Client.server = given
+    with pytest.warns(UserWarning):
+        assert pyuda.Client.test_connection() is False
+    assert started[0][-2] == expected
