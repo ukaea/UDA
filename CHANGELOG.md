@@ -21,7 +21,8 @@ it is upgraded, except those for uncertainties and for puts and several servers,
   `idamClientAPI`, `idamClientFileAPI` and `idamClientMDS`, which the Fortran and IDL wrappers use, had the same effect.
   Earlier releases have this fault too.
 - `putIdamServerSocket()`, which goes back to a connection that is still open, was ignored by gets: they stayed with the
-  connection that the last get of the thread had used. They now follow it, as puts do.
+  connection that the last get of the thread had used. They now follow it, as puts do. If the connection is not open, the next
+  get now fails with an error, once.
 - These calls now wait for a request in another thread to end, and a thread goes on with the server that it used last, as for
   gets. They can still be called between `udaLockThread()` and `udaUnlockThread()`.
 - Check the results of programs that use more than one server and also put data. The fix is in the client: upgrade it.

@@ -43,7 +43,7 @@ def client(library, ports):
     uda.putIdamServer.argtypes = [ctypes.c_char_p, ctypes.c_int]
     uda.getIdamErrorMsg.restype = ctypes.c_char_p
     port = dict(zip("AB", (int(p) for p in ports.split(","))))
-    sockets = {}
+    sockets = {"none": 12345}
     values = (ctypes.c_int * 3)(1, 2, 3)
 
     def block():
@@ -84,6 +84,15 @@ def client(library, ports):
             if kind == "set":
                 uda.putIdamServer(b"127.0.0.1", port[argument])
                 answers.put({"error": 0})
+            elif kind == "select and get":    # one after the other, while another thread makes requests of its own
+                barrier.wait()
+                failed = []
+                for name, number in argument:
+                    uda.putIdamServerSocket(sockets[name])
+                    answer = request("get", number)
+                    if answer["error"] != 0:
+                        failed.append(answer)
+                answers.put(failed[0] if failed else {"error": 0})
             elif kind in ("lock", "unlock"):
                 (uda.udaLockThread if kind == "lock" else uda.udaUnlockThread)()
                 answers.put({"error": 0})
@@ -269,7 +278,36 @@ def select(kind):
             session.request(kind, server)
             session.request("get", server)
             session.request("put", server)
+        session.orders(("main", "lock", None))
+        session.orders(("main", "select", "B"))
+        session.request("put", "B")
+        session.orders(("main", "unlock", None))
+        session.request("get", "B")
     return steps
+
+
+def select_none(session, tls):
+    session.set("A")
+    session.request("get", "A")
+    session.orders(("main", "select", "none"))
+    number = session.number("A")
+    session.unlogged.add(number)
+    answer = session.orders(("main", "get", number))[0]
+    assert "does not exist" in answer["message"], answer
+    session.request("get", "A")
+
+
+def select_in_two_threads(session, tls):
+    if tls:
+        return
+    for server in "AB":
+        session.set(server)
+        session.request("get", server)
+        session.orders(("main", "note", server))
+    together = [(thread, "select and get", [(server, session.number(server)) for _ in range(100)])
+                for thread, server in (("one", "A"), ("two", "B"))]
+    for answer in session.orders(*together):
+        assert answer["error"] == 0, answer
 
 
 CASES = {
@@ -285,6 +323,8 @@ CASES = {
     "puts while the program holds the lock": with_the_lock,
     "a connection chosen by its socket, then a put": select("put"),
     "a connection chosen by its socket, then a get": select("get"),
+    "a connection chosen by its socket that is not open": select_none,
+    "connections chosen by their sockets in two threads": select_in_two_threads,
 }
 
 

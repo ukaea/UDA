@@ -113,20 +113,6 @@ int getThreadId(thread_t id)
     return -1;
 }
 
-// The connection that this thread goes back to at its next request (udaLockThread). A thread that has made none goes back to
-// none, and is not registered yet.
-static void setThreadConnection(int socket)
-{
-#ifdef __GNUC__
-    const int id = getThreadId(pthread_self());
-#else
-    const int id = getThreadId(GetCurrentThread());
-#endif
-    if (id >= 0) {
-        idamState[id].socket = socket;
-    }
-}
-
 // Lock the thread and set the previous STATE  
 void udaLockThread()
 {
@@ -269,7 +255,6 @@ bool uda::client::threadHoldsLock()
 
 #else
 bool uda::client::threadHoldsLock() { return false; }
-static void setThreadConnection(int) {}
 void udaLockThread() {}
 void udaUnlockThread() {}
 void udaFreeThread() {}
@@ -798,7 +783,8 @@ Select the server connection required.
 */
 void putIdamServerSocket(int socket)
 {
-    setThreadConnection(socket);
+    // The thread goes back to the connection recorded when the lock is released: without the lock, to its previous one
+    const uda::client::ThreadLock thread_lock;
     selectConnection(socket);
 }
 
