@@ -166,3 +166,9 @@ add_executable( test_structured_fields structured_fields.test.cpp )
 target_include_directories( test_structured_fields PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
 target_link_libraries( test_structured_fields PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestStructuredFields COMMAND test_structured_fields )
+
+# The arguments of a function in a request, and the values that the source gives for them
+add_executable( test_request_arguments request_arguments.test.cpp )
+target_include_directories( test_request_arguments PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_request_arguments PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestRequestArguments COMMAND test_request_arguments )

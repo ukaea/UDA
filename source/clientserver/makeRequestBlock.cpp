@@ -1472,6 +1472,11 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
             if (strlen(buffer) >= 3 && (
                     (buffer[0] == '\'' && buffer[2] == '\'') || (buffer[0] == '"' && buffer[2] == '"'))) {
                 proposal = buffer[1];        // proposal delimiter
+                if (proposal == substitute) {    // Has a meaning of its own below
+                    free(buffer);
+                    free(copy);
+                    return -1;
+                }
                 lstr = (int)(p - copy);
                 if (lstr == 0) {            // delimiter name value pair coincident with start of list
                     delimiter = proposal;        // new delimiter
@@ -1571,15 +1576,11 @@ int udaNameValuePairs(const UDA_DIAGNOSTICS* diag, const char* pairList, NAMEVAL
 
     if (isListDelim) {
         for (int i = 0; i < nameValueList->pairCount; i++) {
-            if ((p = strchr(nameValueList->nameValue[i].value, substitute)) != nullptr) {
-                do {
-                    p[0] = delimiter;
-                } while ((p = strchr(nameValueList->nameValue[i].value, substitute)) != nullptr);
+            for (p = nameValueList->nameValue[i].value; (p = strchr(p, substitute)) != nullptr; p++) {
+                p[0] = delimiter;
             }
-            if ((p = strchr(nameValueList->nameValue[i].pair, substitute)) != nullptr) {
-                do {
-                    p[0] = delimiter;
-                } while ((p = strchr(nameValueList->nameValue[i].pair, substitute)) != nullptr);
+            for (p = nameValueList->nameValue[i].pair; (p = strchr(p, substitute)) != nullptr; p++) {
+                p[0] = delimiter;
             }
         }
     }
