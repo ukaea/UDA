@@ -56,3 +56,14 @@ TEST_CASE("a fat client batch survives an item that fails before its dimensions 
         CHECK(std::string(getIdamErrorMsg(rc)).find("simulated read failure") != std::string::npos);
     }
 }
+
+TEST_CASE("a fat client request fails when its plugin records an error with code 0", "[fatclient][batch]")
+{
+    const char* const zero_code = "TESTPLUGIN::zero_code_error_test()";
+    std::vector<int> handles;
+    for (const int rc : {idamGetAPI(zero_code, ""), batch({good, zero_code}, handles), batch({zero_code, good}, handles)}) {
+        CHECK(rc == -999);
+    }
+    CHECK(getIdamErrorCode(-999) == 999);
+    CHECK(std::string(getIdamErrorMsg(-999)).find("Error recorded with code 0") != std::string::npos);
+}

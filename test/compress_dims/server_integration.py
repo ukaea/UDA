@@ -6,6 +6,9 @@ dimensions allocated, gets its own error to the client and leaves the server run
 
 With `silentbatch` it checks that a batch whose item fails without recording an error fails, wherever the item is.
 
+With `zerocode` it checks that an error recorded with code 0 is reported with another code, and that the connection still
+serves the next request.
+
 With `errormodel` it checks that an error model with too many parameters fails its own request only, with an error that
 says so, and that the number is sent as none where there is no error model or no data.
 
@@ -101,6 +104,34 @@ def silent_batch_client(library, port):
         assert uda.getIdamErrorCode(rc) == 9876, uda.getIdamErrorCode(rc)
         rc, handles = batch(good, good)            # the same server process is still serving this connection
         assert rc == 0 and all(uda.getIdamErrorCode(handle) == 0 for handle in handles), (rc, handles)
+
+
+def zero_code_client(library, port):
+    uda = ctypes.CDLL(library, mode=ctypes.RTLD_GLOBAL)
+    uda.idamGetAPIWithHost.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    uda.idamGetBatchAPIWithHost.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p),
+                                            ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+    uda.getIdamErrorCode.argtypes = [ctypes.c_int]
+    uda.getIdamErrorMsg.argtypes = [ctypes.c_int]
+    uda.getIdamErrorMsg.restype = ctypes.c_char_p
+    good, structure = b"TESTPLUGIN::array1dtest()", b"TESTPLUGIN::test4()"
+    plain_zero, structure_zero = b"TESTPLUGIN::zero_code_error_test()", b"TESTPLUGIN::zero_code_structure_test()"
+
+    def get(*requests):
+        if len(requests) == 1:
+            return uda.idamGetAPIWithHost(requests[0], b"", b"127.0.0.1", int(port))
+        count = len(requests)
+        return uda.idamGetBatchAPIWithHost((ctypes.c_char_p * count)(*requests), (ctypes.c_char_p * count)(*([b""] * count)),
+                                           count, (ctypes.c_int * count)(), b"127.0.0.1", int(port))
+
+    for requests in ((plain_zero,), (structure_zero,), (good, plain_zero), (structure, structure_zero), (structure_zero, structure)):
+        rc = get(*requests)
+        assert rc == -999, f"{requests}: rc {rc}"
+        assert uda.getIdamErrorCode(rc) == 999, uda.getIdamErrorCode(rc)
+        assert b"Error recorded with code 0" in uda.getIdamErrorMsg(rc), uda.getIdamErrorMsg(rc)
+        for _ in range(2):              # the same server process is still serving this connection
+            rc = get(structure)
+            assert rc >= 0 and uda.getIdamErrorCode(rc) == 0, (requests, rc, uda.getIdamErrorMsg(rc))
 
 
 class BatchError(ctypes.Structure):        # UDA_BATCH_ERROR (client/udaGetAPI.h)
@@ -359,6 +390,8 @@ def client(library, port, mode):
         return wide_dims_client(library, port)
     if mode == "silentbatch":
         return silent_batch_client(library, port)
+    if mode == "zerocode":
+        return zero_code_client(library, port)
     if mode == "errormodel":
         return error_model_client(library, port)
     if mode == "metadata":
@@ -446,4 +479,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--client":
         client(*sys.argv[2:])
     else:
-        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"], ["errormodel"], ["metadata"]) else ("0", "1"))
+        integration(*sys.argv[1:4], modes=(sys.argv[4],) if sys.argv[4:] in (["nulldims"], ["widedims"], ["silentbatch"], ["zerocode"], ["errormodel"], ["metadata"]) else ("0", "1"))

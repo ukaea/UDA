@@ -1337,6 +1337,12 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
                     }
                 }
             }
+            if (err == 0) {
+                // Only an older server reports a failure with code 0, and it then sends the data all the same: close the
+                // connection, so that the next request does not read them as its reply
+                serverside = 0;
+                err = ERROR_CONDITION_UNKNOWN;
+            }
             break;
         }
 

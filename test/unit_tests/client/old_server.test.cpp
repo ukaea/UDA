@@ -107,13 +107,29 @@ void serve(int connection, int version)
         while (xdrrec_skiprecord(&in)) {
             REQUEST_BLOCK requests{};
             if (message(&in, UDA_PROTOCOL_CLIENT_BLOCK, XDR_RECEIVE, &client, version) != 0 ||
-                message(&in, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, &requests, version) != 0 ||
-                message(&out, UDA_PROTOCOL_SERVER_BLOCK, XDR_SEND, &server, version) != 0) {
+                message(&in, UDA_PROTOCOL_REQUEST_BLOCK, XDR_RECEIVE, &requests, version) != 0) {
+                break;
+            }
+            // An older server that finds an error with code 0 reports it, and then sends the data all the same
+            const bool zero_code = strcmp(requests.requests[0].signal, "zero code") == 0;
+            UDA_ERROR_STACK& errors = server.idamerrorstack;
+            errors.nerrors = zero_code ? 1 : 0;
+            if (zero_code) {
+                errors.idamerror[0] = UDA_ERROR{};
+                errors.idamerror[0].type = UDA_CODE_ERROR_TYPE;
+                strcpy(errors.idamerror[0].location, "plugin");
+                strcpy(errors.idamerror[0].msg, "error with code 0");
+            }
+            if (message(&out, UDA_PROTOCOL_SERVER_BLOCK, XDR_SEND, &server, version) != 0) {
                 break;
             }
             send_results(&out, requests, version);
             if (!xdrrec_endofrecord(&out, 1)) {
                 break;
+            }
+            for (int i = 0; zero_code && i < 3; ++i) {      // structured data follow in records of their own
+                send_results(&out, requests, version);
+                xdrrec_endofrecord(&out, 1);
             }
         }
     }
@@ -218,4 +234,16 @@ TEST_CASE("a batch refuses an uncertain LONG dimension from an older server", "[
         CHECK(server.get_batch(signals, handles) < 0);
         check_refused();
     }
+}
+
+TEST_CASE("an error with code 0 from an older server does not break the next request", "[client]")
+{
+    Server server;
+    CHECK(server.get("positive") >= 0);
+    CHECK(server.get("zero code") == ERROR_CONDITION_UNKNOWN);
+    CHECK(std::string(getIdamServerErrorStackRecordMsg(0)) == "error with code 0");
+
+    const int next = server.get("positive");
+    REQUIRE(next >= 0);
+    CHECK(coordinate(next) == 5);
 }

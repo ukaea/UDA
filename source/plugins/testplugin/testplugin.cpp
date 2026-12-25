@@ -176,6 +176,7 @@ static int do_call_plugin_test_slice(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_test_stride(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
+static int do_zero_code_structure_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_detailed_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
 static int do_call_plugin_silent_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface);
@@ -414,6 +415,8 @@ extern int testplugin(IDAM_PLUGIN_INTERFACE* plugin_interface)
         err = do_silent_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "zero_code_error_test")) {
         err = do_zero_code_error_test(plugin_interface);
+    } else if (STR_IEQUALS(request->function, "zero_code_structure_test")) {
+        err = do_zero_code_structure_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "detailed_error_test")) {
         err = do_detailed_error_test(plugin_interface);
     } else if (STR_IEQUALS(request->function, "call_plugin_error_test")) {
@@ -4735,6 +4738,13 @@ int do_zero_code_error_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
 {
     udaPluginAddError(plugin_interface, UDA_CODE_ERROR_TYPE, __func__, 0, "Error recorded with code 0");
     return 0;
+}
+
+// The same with structured data, which the server must then not send
+int do_zero_code_structure_test(IDAM_PLUGIN_INTERFACE* plugin_interface)
+{
+    const int err = do_test4(plugin_interface);
+    return err != 0 ? err : do_zero_code_error_test(plugin_interface);
 }
 
 // Fails with a detailed error record

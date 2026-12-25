@@ -189,7 +189,11 @@ void udaMoveErrorsToServerBlock(SERVER_BLOCK* server_block, int request_err)
     }
 
     if (server_block->idamerrorstack.nerrors > 0) {
-        const UDA_ERROR* root_cause = &server_block->idamerrorstack.idamerror[0];
+        UDA_ERROR* root_cause = &server_block->idamerrorstack.idamerror[0];
+        if (root_cause->code == 0) {
+            // Clients take the outcome from this code, and the server decides by it whether to send the data
+            root_cause->code = request_err != 0 ? request_err : 999;
+        }
         server_block->error = root_cause->code;
         strcpy(server_block->msg, root_cause->msg);
     }

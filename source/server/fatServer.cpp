@@ -261,8 +261,7 @@ int fatClientReturn(SERVER_BLOCK* server_block, DATA_BLOCK_LIST* data_blocks, DA
     // Gather Server Error State
 
     // Update Server State with Error Stack
-    concatUdaError(&server_block->idamerrorstack);
-    closeUdaError();
+    udaMoveErrorsToServerBlock(server_block, 0);
 
     int err = 0;
 
