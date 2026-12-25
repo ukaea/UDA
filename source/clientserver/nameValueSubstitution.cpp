@@ -205,6 +205,7 @@ void embedded_value_substitution(NAMEVALUELIST* nameValueList)
 {
     int m;
     NAMEVALUELIST newNameValueList;
+    initNameValueList(&newNameValueList);
 
     if (nameValueList->pairCount == 0) return;
 
@@ -220,7 +221,7 @@ void embedded_value_substitution(NAMEVALUELIST* nameValueList)
         char* p = strchr(nameValueList->nameValue[i].value, '$');    // Is there a placeholder?
         if (!p) continue;
 
-        initNameValueList(&newNameValueList);
+        freeNameValueList(&newNameValueList);    // That of the previous value
 
         UDA_LOG(UDA_LOG_DEBUG, "Extracting Name Value Pairs from [%d]: %s\n", i, nameValueList->nameValue[i].value);
 
