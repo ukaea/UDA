@@ -23,8 +23,7 @@ it is upgraded, except those for uncertainties and for puts and several servers,
 - `putIdamServerSocket()`, which goes back to a connection that is still open, was ignored by gets: they stayed with the
   connection that the last get of the thread had used. They now follow it, as puts do.
 - These calls now wait for a request in another thread to end, and a thread goes on with the server that it used last, as for
-  gets. A program that calls one between `udaLockThread()` and `udaUnlockThread()` must no longer do so: it would wait for
-  itself, as with `idamGetAPI`.
+  gets. They can still be called between `udaLockThread()` and `udaUnlockThread()`.
 - Check the results of programs that use more than one server and also put data. The fix is in the client: upgrade it.
 
 **Calibrations and time offsets applied by the server: returned values change.**

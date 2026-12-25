@@ -84,6 +84,9 @@ def client(library, ports):
             if kind == "set":
                 uda.putIdamServer(b"127.0.0.1", port[argument])
                 answers.put({"error": 0})
+            elif kind in ("lock", "unlock"):
+                (uda.udaLockThread if kind == "lock" else uda.udaUnlockThread)()
+                answers.put({"error": 0})
             elif kind == "note":    # the connection of the last request
                 sockets[argument] = uda.getIdamServerSocket()
                 answers.put({"error": 0})
@@ -228,6 +231,21 @@ def after_a_get(kind, ended=False):
     return steps
 
 
+def with_the_lock(session, tls):
+    """The program holds the lock itself. A call that waits for it never returns: the client is then ended (watchdog)."""
+    for kind in ("put", "put list", "unsent put", "client", "client file"):
+        session.set("A")
+        session.request("get", "A")
+        session.orders(("main", "lock", None))
+        session.set("B")
+        session.request(kind, "B")
+        session.request("put", "B")
+        session.orders(("main", "unlock", None))
+        session.request("get", "B")
+        session.request("get", "B", "other")    # the lock is free again
+        session.request("put", "B")
+
+
 def put_first(session, tls):
     session.set("A")
     session.request("put", "A")
@@ -264,6 +282,7 @@ CASES = {
     "idamClientFileAPI, then a get": after_a_get("client file"),
     "a put before any get": put_first,
     "a put in one thread, a get in another": two_threads,
+    "puts while the program holds the lock": with_the_lock,
     "a connection chosen by its socket, then a put": select("put"),
     "a connection chosen by its socket, then a get": select("get"),
 }

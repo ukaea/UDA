@@ -34,6 +34,7 @@
 #include "udaClient.h"
 #include "connection.h"
 #include "hostRequest.h"
+#include "threadLock.h"
 
 #ifdef __APPLE__
 #  include <cstdlib>
@@ -80,6 +81,9 @@ typedef HANDLE thread_t;
 
 static HANDLE lock;
 #endif
+
+// Whether this thread has the lock
+static thread_local bool lock_held = false;
 
 // STATE management
 
@@ -141,6 +145,7 @@ void udaLockThread()
 #else
     WaitForSingleObject(lock, INFINITE);
 #endif
+    lock_held = true;
 
     // Identify the Current Thread
 
@@ -219,6 +224,7 @@ void udaUnlockThread()
         idamState[id].client_block.clientFlags = client_flags->flags;
         idamState[id].lastHandle = getIdamThreadLastHandle();
     }
+    lock_held = false;
 #ifdef __GNUC__
     pthread_mutex_unlock(&lock);
 #else
@@ -256,7 +262,13 @@ void udaFreeThread()
     udaUnlockThread();
 }
 
+bool uda::client::threadHoldsLock()
+{
+    return lock_held;
+}
+
 #else
+bool uda::client::threadHoldsLock() { return false; }
 static void setThreadConnection(int) {}
 void udaLockThread() {}
 void udaUnlockThread() {}
