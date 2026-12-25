@@ -1217,7 +1217,7 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     if (values_needed(data_block, 0) != data_block->data_n) {   // each value has its place in the result
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs exactly as many values as the dimensions of the data have");
     }
-    const bool has_errors = data_block->error_type != UDA_TYPE_UNKNOWN &&
+    const bool has_errors = data_block->data_n != 0 && data_block->error_type != UDA_TYPE_UNKNOWN &&
                             (data_block->errhi != nullptr || data_block->errlo != nullptr);
     const bool byte_errors = data_block->error_type == UDA_TYPE_CHAR || data_block->error_type == UDA_TYPE_UNSIGNED_CHAR;
     const size_t error_size = byte_errors ? 1 : number_size(data_block->error_type);
