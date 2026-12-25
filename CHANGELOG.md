@@ -196,10 +196,14 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   unless another model passes the client's check and gives exactly the same values.
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
-- **An error that a plugin records with code 0 is sent with another code.** The code is the plugin's own return value if
-  that is not 0, or else 999, so `getIdamErrorCode` no longer gives 0 for the failure, and the get returns minus that code
-  in place of -16000 (-14000 from the fat client). Such a request failed before too, even when the plugin returned 0 and
-  valid data. A plugin that records errors to pass on information must use the log instead.
+- **An error that a plugin records with code 0 is sent with another code**: the plugin's own return value if that is
+  positive, or else 999. The request failed before too, even when the plugin returned 0 and valid data, but
+  `getIdamErrorCode` gave 0. What a client returns for the failure changes to minus the new code, for example -999:
+  - a get and `idamGetBatchAPI` returned -16000 (-14000 in the fat client);
+  - `idamGetBatchAPIEx` with `UDA_BATCH_RAISE` returned -2 and did not say which request failed. It now does. With
+    `UDA_BATCH_COLLECT` nothing changes.
+
+  A plugin should record its errors with a code other than 0, and use the log for what is not an error.
 - **A plugin's result with an invalid error model is refused.** See "Validation of error models" below.
 - **Native `long` values that 32 bits cannot carry are sent under another type, and an uncertain `long` in a put from an
   older client is refused.** See "Native `long` data" below, also for a server that reads from an older one.
@@ -287,6 +291,7 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 **Failures reported without an error code.**
 - C++ wrapper: `Client::get` returned an empty `Result`, without an exception, when a request failed with error code 0. It
   happened when a plugin recorded an error with code 0, and when the client could not open its log files. It now throws.
+  `Client::get_batch` already did.
 - After a plugin recorded an error with code 0 for a request that returned structured data, the next request on that
   connection failed. The server no longer sends the data of a failed request. A new client also closes the connection
   after such a reply from an older server, and reconnects for the next request.
