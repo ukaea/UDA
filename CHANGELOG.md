@@ -520,6 +520,11 @@ macOS any value could arrive wrong.
   and the field and those after it are sent with wrong values. In the plugin, take each offset from `offsetof`, or put the
   8-byte fields first in the structure. `long long` is not affected.
 - `getIdamSystemConfig()` always returns null, also when the property `get_meta` is set. This is so in earlier releases too.
+- Several threads and several servers without TLS: if one thread sets the server and another thread makes the next request,
+  the thread that set it can go on with the connection it used before. It then gets its data from the previous server,
+  without an error. This is so in earlier releases too. Set the server before the threads start, or let the thread that
+  sets it make the next request, before any other thread does. With one thread, or when TLS is asked for, this does not
+  occur.
 - A plugin that reports success but leaves out the data, the values of a dimension, or all the dimensions of a result with a
   rank above 0 ends the server process of that connection when the result is read without a subset. The client gets an error
   that no data arrived. This is so in 2.10.0 too. In the plugin, supply every array that the result declares, or report an
