@@ -203,6 +203,9 @@ Data that the server calibrates in no way are not affected. To read a signal wit
   - `idamGetBatchAPIEx` with `UDA_BATCH_RAISE` returned -2 and did not say which request failed. It now does. With
     `UDA_BATCH_COLLECT` nothing changes.
 
+  C++ programs get an exception from `Client::get` once the server is upgraded, also with a client that is already
+  installed. They got an empty `Result`.
+
   A plugin should record its errors with a code other than 0, and use the log for what is not an error.
 - **A plugin's result with an invalid error model is refused.** See "Validation of error models" below.
 - **Native `long` values that 32 bits cannot carry are sent under another type, and an uncertain `long` in a put from an
