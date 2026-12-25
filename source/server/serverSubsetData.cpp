@@ -1219,7 +1219,8 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     }
     const bool has_errors = data_block->error_type != UDA_TYPE_UNKNOWN &&
                             (data_block->errhi != nullptr || data_block->errlo != nullptr);
-    const size_t error_size = number_size(data_block->error_type);
+    const bool byte_errors = data_block->error_type == UDA_TYPE_CHAR || data_block->error_type == UDA_TYPE_UNSIGNED_CHAR;
+    const size_t error_size = byte_errors ? 1 : number_size(data_block->error_type);
     if (has_errors && error_size == 0) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs errors of a numeric type");
     }
@@ -1233,6 +1234,10 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     // array[nz][nr][nt] -> [nr][nz][nt], or array[nt][nz][nr] -> [nt][nr][nz]
     DIMS& r = data_block->dims[order == 0 ? 1 : 0];
     DIMS& z = data_block->dims[order == 0 ? 2 : 1];
+    if (data_block->data_n == 0) {      // no values to move
+        std::swap(r, z);
+        return 0;
+    }
     const size_t nr = r.dim_n;
     const size_t nz = z.dim_n;
     const size_t outer = order == 0 ? 1 : data_block->dims[2].dim_n;

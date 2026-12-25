@@ -152,7 +152,7 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - This function exchanges two dimensions of data with three. A metadata plugin can ask for it in the subset that it gives with
   a signal; `SS::SUBSET` and composite signals refuse such data. It left the errors of the data in their old places, so they
   belonged to other values. The errors now move with their values. The data and the dimensions were right, and do not change.
-- Errors of a type that is not numeric are refused with an error, as they cannot be moved.
+- Errors that are strings, structures or complex numbers are refused with an error.
 
 ### Server administrators
 
