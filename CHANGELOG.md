@@ -251,8 +251,13 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 **Subsets of a result that is not complete.**
 - A subset of an array that a plugin did not supply is refused with an error, and the connection goes on. This covers the
   data, the values of a dimension, and a result with a rank but no dimensions.
-- A subset is refused with an error when the data are shorter than their dimensions. So are the functions `minimum`,
-  `maximum` and `rotateRZ`. More values than the dimensions need are accepted, as before.
+- A subset is refused with an error when the data are shorter than their dimensions, that is, when the lengths of the
+  dimensions multiply to more than the number of values. So are the functions `minimum` and `maximum`. More values than the
+  dimensions need are accepted, as before.
+- The function `rotateRZ` is refused with an error unless the number of values is exactly what the dimensions need.
+- **Such requests could succeed before, and are now errors.** The values that they returned cannot be relied on. The fault is in
+  the plugin: for each result it must supply the arrays that it declares, and set `data_n` to the product of the `dim_n` of
+  all dimensions.
 
 **`SS::SUBSET`: memory of refused requests.**
 - The server did not release a small amount of memory for each `SS::SUBSET` request that it refused, or that was made with the

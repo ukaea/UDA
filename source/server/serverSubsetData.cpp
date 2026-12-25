@@ -182,24 +182,25 @@ static int check_dim_values(const UDA_DIAGNOSTICS* diag, const DIMS* dim, int di
     return 0;
 }
 
-// Do the dimensions need more values than there are? A dimension without points is counted as one of length `least`.
-static bool shorter_than_dims(const DATA_BLOCK* data_block, int least)
+// The number of values that the dimensions need: exact up to the number that there are, and above that only some larger
+// number. A dimension without points is counted as one of length `least`.
+static long long values_needed(const DATA_BLOCK* data_block, int least)
 {
     long long needed = 1;
     for (unsigned int i = 0; i < data_block->rank; i++) {
         const int length = std::max(data_block->dims[i].dim_n, least);
         if (length == 0) {
-            return false;
+            return 0;
         }
         if (needed <= data_block->data_n) {     // once there are too many it is enough to look for a length of 0
             needed *= length;
         }
     }
-    return needed > data_block->data_n;
+    return needed;
 }
 
 #define THROW_IF_SHORTER_THAN_DIMS(DIAG, DATA_BLOCK, LEAST) \
-    if (shorter_than_dims(DATA_BLOCK, LEAST)) { \
+    if (values_needed(DATA_BLOCK, LEAST) > (DATA_BLOCK)->data_n) { \
         UDA_DIAG_THROW_ERROR(DIAG, 999, "Unable to subset the data: there are fewer values than its dimensions need"); \
     }
 
@@ -1184,7 +1185,9 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     if (type != UDA_TYPE_DOUBLE) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ is configured for type DOUBLE only");
     }
-    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 0)
+    if (values_needed(data_block, 0) != data_block->data_n) {   // each value has its place in the result
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs exactly as many values as the dimensions of the data have");
+    }
     int nt, nr, nz, count;
     count = data_block->data_n;
     auto newData = (double*)malloc(count * sizeof(double));
