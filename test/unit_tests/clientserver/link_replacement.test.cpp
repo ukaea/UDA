@@ -104,7 +104,13 @@ TEST_CASE("a variable in the file name is used to find the link", "[path][link]"
 
     CHECK(replaced(dir / "$UDA_LINKTEST_NAME") == "/data/file.nc");
     CHECK(replaced(dir / "l$UDA_LINKTEST_PART-") == dir / "l$UDA_LINKTEST_PART-");
-    CHECK(replaced(dir / "link$UDA_LINKTEST_UNSET") == "/data/file.nc");
+    // Not the link of another name: the path is left for the server, which may know the variable
+    CHECK(replaced(dir / "link$UDA_LINKTEST_UNSET") == dir / "link$UDA_LINKTEST_UNSET");
+    // One pass: what a value contains is taken as it is
+    setenv("UDA_LINKTEST_NESTED", "$UDA_LINKTEST_NAME", 1);
+    setenv("UDA_LINKTEST_WILD", "l*", 1);
+    CHECK(replaced(dir / "$UDA_LINKTEST_NESTED") == dir / "$UDA_LINKTEST_NESTED");
+    CHECK(replaced(dir / "$UDA_LINKTEST_WILD") == dir / "$UDA_LINKTEST_WILD");
     CHECK(replaced(dir / "$UDA_LINKTEST_OTHER") == dir / "$UDA_LINKTEST_OTHER");    // left for the server
     CHECK(replaced(dir / "link$") == dir / "link$");
 }

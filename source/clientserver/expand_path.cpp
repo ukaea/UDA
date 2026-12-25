@@ -275,8 +275,8 @@ int pathReplacement(char* path, const ENVIRONMENT* environment)
 #ifndef SERVERBUILD
 
 #  ifndef _WIN32
-// The path with each $NAME in its last component replaced by the value of that variable, or by nothing if it is not set.
-// The components before it are a directory that is already resolved.
+// The path with each $NAME in its last component replaced by the value of that variable, or an empty string if one is not
+// set: the server may know it. The components before the last are a directory that is already resolved.
 static std::string expandFileName(const std::string& path)
 {
     const auto isNameChar = [](char c) { return isalnum(static_cast<unsigned char>(c)) || c == '_'; };
@@ -294,7 +294,10 @@ static std::string expandFileName(const std::string& path)
             ++pos;
         }
         const char* value = getenv(path.substr(start, pos - start).c_str());
-        expanded += value != nullptr ? value : "";
+        if (value == nullptr) {
+            return "";
+        }
+        expanded += value;
     }
     return expanded;
 }

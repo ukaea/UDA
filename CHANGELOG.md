@@ -278,7 +278,8 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - The client finds the target of a symbolic link itself and no longer runs a command for it. A link is now also resolved when
   its directory has a space or another special character in its name; its path was sent as it is.
 - As before, only an absolute target replaces the path, and `$NAME` in a file name is replaced from the environment to find
-  the link. A value with a wildcard or a space is now taken as it is.
+  the link. A wildcard in the value is now taken literally. If the variable is not set, the path goes to the server as it
+  is; it could be replaced by the target of a link with another name.
 - A target that is too long for a path (1023 characters) is refused with error 18001. It was cut, or not used.
 
 **Batch requests: a silent failure is now an error.**
