@@ -7,7 +7,9 @@ record (0x16); a plain one starts with the length of an XDR record.
 usage: reconnect.py <uda_server> <client library> <testplugin library>
 Exit status 77 (skipped) when the openssl command is not available to make the test certificates.
 """
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import itertools
 import json
 import os
 from pathlib import Path
@@ -279,10 +281,52 @@ def open_plain_connection_is_not_used(site):
     return [end], (seen, [0, 1, 1]), (end.kinds, ["plain", "tls"])
 
 
+def every_way_to_ask(site):
+    """Each way to ask for TLS, for the first and the second host, after a failure and after a session that expired"""
+    ways = {"prefix": (TLS_HOST, None), "listed by name": (HOST, HOST), "listed by alias": ("secure", HOST),
+            "listed with the prefix": (HOST, TLS_HOST)}
+
+    def run(case):
+        way, position, event = case
+        name, listed = ways[way]
+        end = site.tls(RECORD if event == "failure" else SERVE)
+        hosts = site.root / ("-".join(case).replace(" ", "-") + ".cfg")
+        # The port and the certificates come from the list too, when there is an entry
+        hosts.write_text("" if listed is None else
+                         f"hostName {listed}\nhostAlias secure\nport {end.port}\n"
+                         f"certificate {site.root / 'cli.pem'}\nprivateKey {site.root / 'cli.key'}\n"
+                         f"CA-Certificate {site.root / 'ca.pem'}\n")
+        holder, closed = closed_port()
+        with holder:
+            port = end.port if listed is None else closed
+            where = {"UDA_HOST": name, "UDA_PORT": port}
+            if position == "second host":
+                where = {"UDA_HOST": "localhost", "UDA_PORT": closed, "UDA_HOST2": name, "UDA_PORT2": port}
+            steps = [("get",), ("get",), ("get",)] if event == "failure" else [("get",), EXPIRED, ("get",)]
+            seen = site.run(steps, certificates=listed is None, UDA_CLIENT_HOSTS_CONFIG=hosts, **where)
+        wanted = [1, 1, 1] if event == "failure" else [0, 0]
+        return end, ((case, seen, end.kinds), (case, wanted, ["tls"] * len(wanted)))
+
+    cases = itertools.product(ways, ("first host", "second host"), ("failure", "expiry"))
+    with ThreadPoolExecutor(8) as pool:    # most of the time is spent waiting
+        ends, checks = zip(*pool.map(run, cases))
+    return [ends, *checks]
+
+
+def listed_plain_host(site):
+    """The alias and the port of an entry without TLS hold after a session has ended too"""
+    end = site.plain()
+    hosts = site.root / "plain-hosts.cfg"
+    hosts.write_text(f"hostName localhost\nhostAlias open\nport {end.port}\n")
+    seen = site.run([("host", "open"), ("get",), EXPIRED, ("get",), ("host", "open"), ("get",)],
+                    UDA_CLIENT_HOSTS_CONFIG=hosts, UDA_CLIENT_TLS_MODE="off")
+    return [end], (seen, [0, 0, 0]), (end.kinds, ["plain"] * 3)
+
+
 SCENARIOS = [expired, expired_plain_listener, host_from_environment, failed_first_connection, closed_by_the_client,
              only_the_port_changes, host_list, host_list_with_two_entries, listed_host_after_a_failure,
              listed_host_set_again, second_host, hosts_change_places, set_again_without, back_and_forth,
-             open_plain_connection_is_not_used]
+             open_plain_connection_is_not_used, every_way_to_ask, listed_plain_host]
 
 
 def main(server, library, plugin, *names):
