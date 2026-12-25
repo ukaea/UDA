@@ -289,6 +289,10 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - Memory handling is more robust when the server calibrates a dimension that a plugin supplied in a compressed form. The
   values can change too: see "Calibrations and time offsets applied by the server" above.
 
+**`UDA_PRIVATE_PATH_TARGET`: paths that do not fit.**
+- A file path that is too long once its start has been replaced by `UDA_PRIVATE_PATH_SUBSTITUTE` is refused with error 18001. Memory
+  handling is more robust. Paths that fit are replaced as before.
+
 ### Client users
 
 **Batch requests: a silent failure is now an error.**

@@ -6,6 +6,7 @@ connection, as under inetd).
   - a path outside the downloadable directories is refused, and the refusal does not contain the expanded path
   - the same refusal for the path of a request for a file format (FORMAT::$VAR/..., a plugin registered as a file
     format): that route expands the path in the request builder, not in a plugin
+  - a path that would not fit once the server has replaced its start (UDA_PRIVATE_PATH_TARGET) gets an error
 
 Usage: server_integration.py <server> <client-library> <bytes-plugin-library>"""
 import ctypes
@@ -87,6 +88,19 @@ def client(library, port, scenario):
         # the same server process still answers
         handle = get("BYTES::read(path=$UDA_TEST_DATA/sub/file.bin)")
         assert handle >= 0, error_text()
+    elif scenario == "replaced":
+        # the path itself fits
+        path = "/" + "/".join(["p" * 99] * 10) + "/x.dat"
+        assert len(path) < 1024
+        handle = get("signal", "UDAFILE::" + path)
+        assert handle < 0, "an over-long path was accepted"
+        messages, codes = error_text()
+        assert any("too long after replacing" in m for m in messages), messages
+        assert not any("pppppppp" in m or "ssssssss" in m for m in messages), "the error carries the path"
+        assert 18001 in codes, codes
+        # the same server process still answers
+        handle = get("BYTES::read(path=$UDA_TEST_DATA/sub/file.bin)")
+        assert handle >= 0, error_text()
     elif scenario == "refused":
         handle = get("BYTES::read(path=$UDA_TEST_OUTSIDE/secret.bin)")
         assert handle < 0, "a file outside the downloadable directories was served"
@@ -134,10 +148,12 @@ def integration(server, library, plugin):
         def logs():
             return "\n".join(path.read_text(errors="replace") for path in root.glob("*.log"))
 
-        for scenario in ("read", "toolong", "fileformat", "refused"):
+        for scenario in ("read", "toolong", "fileformat", "replaced", "refused"):
             for path in root.glob("*.log"):
                 path.unlink()
             env = dict(server_env)
+            if scenario == "replaced":
+                env.update(UDA_PRIVATE_PATH_TARGET="*", UDA_PRIVATE_PATH_SUBSTITUTE="/" + "s" * 900)
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(1)

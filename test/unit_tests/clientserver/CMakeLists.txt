@@ -85,6 +85,12 @@ target_include_directories( test_expand_environment PRIVATE ${CMAKE_SOURCE_DIR}/
 target_link_libraries( test_expand_environment PRIVATE client-static Catch2::Catch2WithMain )
 add_test( NAME TestExpandEnvironment COMMAND test_expand_environment )
 
+# Replacement of the start of a path, in an array of fixed length
+add_executable( test_path_replacement path_replacement.test.cpp )
+target_include_directories( test_path_replacement PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+target_link_libraries( test_path_replacement PRIVATE client-static Catch2::Catch2WithMain )
+add_test( NAME TestPathReplacement COMMAND test_path_replacement )
+
 # A string as long as the array it is decoded into is refused, not stored one byte past the end
 add_executable( test_xdr_string_limit xdr_string_limit.test.cpp )
 target_include_directories( test_xdr_string_limit PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )

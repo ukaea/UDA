@@ -130,8 +130,8 @@ The number of wildcards must match
 
 If there are more wildcards in the substitute string than in the target string, an error will occur.
 
-@param path The path to be tested for targeted name element replacement.
-@returns An integer Error Code: If non zero, a problem occurred.
+@param path The path to be tested for targeted name element replacement: an array of STRING_LENGTH characters.
+@returns An integer Error Code: If non zero, a problem occurred, and the path is as it was.
 */
 int pathReplacement(char* path, const ENVIRONMENT* environment)
 {
@@ -161,9 +161,6 @@ int pathReplacement(char* path, const ENVIRONMENT* environment)
     if (environment->private_path_target[0] == '\0') {
         return 0;    // No replacement
     }
-
-    std::string work;
-    work.resize(strlen(path));
 
     UDA_LOG(UDA_LOG_DEBUG, "pathReplacement: Testing for File Path Replacement\n");
     UDA_LOG(UDA_LOG_DEBUG, "%s\n", path);
@@ -217,29 +214,36 @@ int pathReplacement(char* path, const ENVIRONMENT* environment)
 
                 if (match) {
                     // Make the substitution, ignoring wildcards
-                    strcpy(work.data(), &path[lpath]);
+                    std::string replaced;
                     if (sub_tokens.empty()) {
-                        strcpy(path, substitutes[i].c_str());
+                        replaced = substitutes[i];
                     } else {
                         size_t kstart = 0;
-                        path[0] = '\0';
                         for (size_t j = 0; j < substitutes.size(); j++) {
-                            strcat(path, PATH_SEPARATOR);
+                            replaced += PATH_SEPARATOR;
                             if (substitutes[j][0] == '*') {
                                 // Substitute actual path element
                                 for (size_t k = kstart; k < target_tokens.size(); k++) {
                                     if (target_tokens[k][0] == '*') {
                                         kstart = k + 1;
-                                        strcat(path, path_tokens[k].c_str());
+                                        replaced += path_tokens[k];
                                         break;
                                     }
                                 }
+                            } else if (j < sub_tokens.size()) {
+                                replaced += sub_tokens[j];
                             } else {
-                                strcat(path, sub_tokens[j].c_str());
+                                UDA_THROW_ERROR(999, "The substitute * can only be used with one other substitute path before it. Correct the Environment Variables.");
                             }
                         }
                     }
-                    strcat(path, work.c_str());
+                    if (lpath < strlen(path)) {     // else there is no separator, and nothing after it
+                        replaced += &path[lpath];
+                    }
+                    if (replaced.size() >= STRING_LENGTH) {
+                        UDA_THROW_ERROR(SOURCE_ARG_TOO_LONG, "The file path is too long after replacing its start with the private path substitute");
+                    }
+                    strcpy(path, replaced.c_str());
                     break;
                 }
 
@@ -248,12 +252,9 @@ int pathReplacement(char* path, const ENVIRONMENT* environment)
                     UDA_THROW_ERROR(999, "No wildcards are permitted in the substitute path unless matched by one in the target path.");
                 }
 
-                size_t lpath = targets[i].size();
                 if (targets[i] == path) {
-                    // Test for straight replacement
-                    strcpy(work.data(), &path[lpath]);
+                    // Test for straight replacement: the substitute is part of a string of this length
                     strcpy(path, substitutes[i].c_str());
-                    strcat(path, work.c_str());
                     break;
                 }
             }
