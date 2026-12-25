@@ -148,6 +148,12 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - Data and dimensions without errors give errors of 0 from the client library for these types too: string data, for which
   `getIdamError()` returned an array that was never set, and dimensions of type `char`, for which the errors were 32.
 
+**Errors of data that the function `rotateRZ` reorders: returned values change.**
+- This function exchanges two dimensions of data with three. A metadata plugin can ask for it in the subset that it gives with
+  a signal; `SS::SUBSET` and composite signals refuse such data. It left the errors of the data in their old places, so they
+  belonged to other values. The errors now move with their values. The data and the dimensions were right, and do not change.
+- Errors of a type that is not numeric are refused with an error, as they cannot be moved.
+
 ### Server administrators
 
 - **The server no longer opens a file or runs a program to find a file's format.** The format comes from the

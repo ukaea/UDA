@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <vector>
 #include <string>
+#include <utility>
 #if defined(__GNUC__)
 #  include <strings.h>
 #else
@@ -1171,6 +1172,34 @@ int apply_order(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_blo
     return 0;
 }
 
+// Changes array[outer][rows][columns][inner], of elements of the given size, into array[outer][columns][rows][inner]
+static int exchange_middle(const UDA_DIAGNOSTICS* diag, char** array, size_t outer, size_t rows, size_t columns, size_t inner,
+                           size_t size)
+{
+    const size_t run = inner * size;
+    const size_t bytes = outer * rows * columns * run;
+    if (*array == nullptr || bytes == 0) {
+        return 0;
+    }
+    auto exchanged = (char*)malloc(bytes);
+    if (exchanged == nullptr) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "rotateRZ: unable to allocate memory");
+    }
+    char* to = exchanged;
+    for (size_t k = 0; k < outer; k++) {
+        const char* from = *array + k * rows * columns * run;
+        for (size_t i = 0; i < columns; i++) {
+            for (size_t j = 0; j < rows; j++) {
+                memcpy(to, from + (j * columns + i) * run, run);
+                to += run;
+            }
+        }
+    }
+    free(*array);
+    *array = exchanged;
+    return 0;
+}
+
 int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_block)
 {
     UDA_DIAG_LOG(diag, UDA_LOG_DEBUG, "%s\n", subset.function);
@@ -1188,73 +1217,41 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     if (values_needed(data_block, 0) != data_block->data_n) {   // each value has its place in the result
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs exactly as many values as the dimensions of the data have");
     }
-    int nt, nr, nz, count;
-    count = data_block->data_n;
-    auto newData = (double*)malloc(count * sizeof(double));
-    unsigned int offset = 0;
-    auto old = (double*)data_block->data;
-    if (order == 0) {        // array[nz][nr][nt] -> [nr][nz][nt]
-        nt = data_block->dims[0].dim_n;
-        nr = data_block->dims[1].dim_n;
-        nz = data_block->dims[2].dim_n;
-
-        auto data = (double***)malloc(nz * sizeof(double**));
-        for (int j = 0; j < nz; j++) {
-            data[j] = (double**)malloc(nr * sizeof(double*));
-            for (int i = 0; i < nr; i++) {
-                data[j][i] = (double*)malloc(nt * sizeof(double));
-                for (int k = 0; k < nt; k++)data[j][i][k] = old[offset++];
-            }
-        }
-        offset = 0;
-        for (int i = 0; i < nr; i++)
-            for (int j = 0; j < nz; j++)
-                for (int k = 0; k < nt; k++)
-                    newData[offset++] = data[j][i][k];
-        for (int j = 0; j < nz; j++) {
-            for (int i = 0; i < nr; i++) free(data[j][i]);
-            free(data[j]);
-        }
-        free(data);
-
-        DIMS d1 = data_block->dims[1];
-        DIMS d2 = data_block->dims[2];
-        data_block->dims[1] = d2;
-        data_block->dims[2] = d1;
-    } else if (order == 1) {        // array[nz][nt][nr]
+    const bool has_errors = data_block->error_type != UDA_TYPE_UNKNOWN &&
+                            (data_block->errhi != nullptr || data_block->errlo != nullptr);
+    const size_t error_size = number_size(data_block->error_type);
+    if (has_errors && error_size == 0) {
+        UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ needs errors of a numeric type");
+    }
+    if (order == 1) {        // array[nz][nt][nr]
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ only operates on arrays with shape [nz][nr][nt] or [nt][nz][nr]");
-    } else if (order == 2) {        // array[nt][nz][nr] -> [nt][nr][nz]
-        nr = data_block->dims[0].dim_n;
-        nz = data_block->dims[1].dim_n;
-        nt = data_block->dims[2].dim_n;
-
-        auto data = (double***)malloc(nt * sizeof(double**));
-        for (int k = 0; k < nt; k++) {
-            data[k] = (double**)malloc(nz * sizeof(double*));
-            for (int j = 0; j < nz; j++) {
-                data[k][j] = (double*)malloc(nr * sizeof(double));
-                for (int i = 0; i < nr; i++)data[k][j][i] = old[offset++];
-            }
-        }
-        offset = 0;
-        for (int k = 0; k < nt; k++)
-            for (int i = 0; i < nr; i++)
-                for (int j = 0; j < nz; j++)
-                    newData[offset++] = data[k][j][i];
-        for (int k = 0; k < nt; k++) {
-            for (int j = 0; j < nz; j++)free(data[k][j]);
-            free(data[k]);
-        }
-        free(data);
-        DIMS d0 = data_block->dims[0];
-        DIMS d1 = data_block->dims[1];
-        data_block->dims[0] = d1;
-        data_block->dims[1] = d0;
-    } else {
+    }
+    if (order != 0 && order != 2) {
         UDA_DIAG_THROW_ERROR(diag, 999, "rotateRZ: Incorrect ORDER value found!");
     }
-    free(data_block->data);
-    data_block->data = (char*)newData;
+
+    // array[nz][nr][nt] -> [nr][nz][nt], or array[nt][nz][nr] -> [nt][nr][nz]
+    DIMS& r = data_block->dims[order == 0 ? 1 : 0];
+    DIMS& z = data_block->dims[order == 0 ? 2 : 1];
+    const size_t nr = r.dim_n;
+    const size_t nz = z.dim_n;
+    const size_t outer = order == 0 ? 1 : data_block->dims[2].dim_n;
+    const size_t inner = order == 0 ? data_block->dims[0].dim_n : 1;
+
+    if (int err = exchange_middle(diag, &data_block->data, outer, nz, nr, inner, sizeof(double))) {
+        return err;
+    }
+    if (has_errors) {
+        if (int err = exchange_middle(diag, &data_block->errhi, outer, nz, nr, inner, error_size)) {
+            return err;
+        }
+        if (data_block->errasymmetry) {     // otherwise the lower errors are not used
+            if (int err = exchange_middle(diag, &data_block->errlo, outer, nz, nr, inner, error_size)) {
+                return err;
+            }
+        }
+    }
+    std::swap(r, z);
     return 0;
 }
 

@@ -1644,6 +1644,55 @@ TEST_CASE("rotateRZ returns every value, and needs as many as its dimensions hav
     }
 }
 
+TEST_CASE("rotateRZ moves the errors with their values", "[rotate_errors]")
+{
+    const int length[3] = {4, 3, 2};
+    for (int order : {0, 2}) {
+        for (bool asymmetric : {false, true}) {
+            CAPTURE(order, asymmetric);
+            OwnedBlock block;
+            DATA_BLOCK& db = block.db;
+            make_rank2(db, length[0], length[1]);
+            set_data(db, 24);
+            db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+            initDimBlock(&db.dims[2]);
+            db.dims[2].dim_n = length[2];
+            db.rank = 3;
+            db.order = order;
+            db.error_type = UDA_TYPE_FLOAT;         // not the type of the data
+            db.errasymmetry = asymmetric;
+            db.errhi = (char*)make_array<float>(24);
+            db.errlo = asymmetric ? (char*)make_array<float>(24) : nullptr;
+            for (int i = 0; i < 24; ++i) {
+                const auto value = (float)((double*)db.data)[i];
+                ((float*)db.errhi)[i] = value + 100;
+                if (asymmetric) {
+                    ((float*)db.errlo)[i] = value + 200;
+                }
+            }
+            const V before = data_values(db);
+            SUBSET subset = operation_on(0, "*");
+            std::strcpy(subset.function, "rotateRZ()");
+
+            db.error_type = UDA_TYPE_STRING;        // errors that cannot be moved: refused, with nothing changed
+            CHECK(serverSubsetData(&db, make_action(subset), nullptr) != 0);
+            CHECK(data_values(db) == before);
+            db.error_type = UDA_TYPE_FLOAT;
+
+            REQUIRE(serverSubsetData(&db, make_action(subset), nullptr) == 0);
+            CHECK(data_values(db) != before);
+            for (int i = 0; i < 24; ++i) {
+                CAPTURE(i);
+                const auto value = (float)((double*)db.data)[i];
+                CHECK(((float*)db.errhi)[i] == value + 100);
+                if (asymmetric) {
+                    CHECK(((float*)db.errlo)[i] == value + 200);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("the functions set every value that they return, also of data longer than their dimensions", "[short_data]")
 {
     // three columns and two rows, of ten values -0, -1, -2 ...
