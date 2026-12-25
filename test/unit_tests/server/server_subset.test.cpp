@@ -1644,6 +1644,193 @@ TEST_CASE("rotateRZ returns every value, and needs as many as its dimensions hav
     }
 }
 
+TEST_CASE("rotateRZ moves the errors with their values", "[rotate_errors]")
+{
+    const int length[3] = {4, 3, 2};
+    for (int order : {0, 2}) {
+        for (bool asymmetric : {false, true}) {
+            CAPTURE(order, asymmetric);
+            OwnedBlock block;
+            DATA_BLOCK& db = block.db;
+            make_rank2(db, length[0], length[1]);
+            set_data(db, 24);
+            db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+            initDimBlock(&db.dims[2]);
+            db.dims[2].dim_n = length[2];
+            db.rank = 3;
+            db.order = order;
+            db.error_type = UDA_TYPE_FLOAT;         // not the type of the data
+            db.errasymmetry = asymmetric;
+            db.errhi = (char*)make_array<float>(24);
+            db.errlo = asymmetric ? (char*)make_array<float>(24) : nullptr;
+            for (int i = 0; i < 24; ++i) {
+                const auto value = (float)((double*)db.data)[i];
+                ((float*)db.errhi)[i] = value + 100;
+                if (asymmetric) {
+                    ((float*)db.errlo)[i] = value + 200;
+                }
+            }
+            const V before = data_values(db);
+            SUBSET subset = operation_on(0, "*");
+            std::strcpy(subset.function, "rotateRZ()");
+
+            db.error_type = UDA_TYPE_STRING;        // errors that cannot be moved: refused, with nothing changed
+            CHECK(serverSubsetData(&db, make_action(subset), nullptr) != 0);
+            CHECK(data_values(db) == before);
+            db.error_type = UDA_TYPE_FLOAT;
+
+            REQUIRE(serverSubsetData(&db, make_action(subset), nullptr) == 0);
+            CHECK(data_values(db) != before);
+            for (int i = 0; i < 24; ++i) {
+                CAPTURE(i);
+                const auto value = (float)((double*)db.data)[i];
+                CHECK(((float*)db.errhi)[i] == value + 100);
+                if (asymmetric) {
+                    CHECK(((float*)db.errlo)[i] == value + 200);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("rotateRZ moves errors of one byte too", "[rotate_errors]")
+{
+    const int length[3] = {4, 3, 2};
+    for (int order : {0, 2}) {
+        for (int type : {UDA_TYPE_CHAR, UDA_TYPE_UNSIGNED_CHAR}) {
+            CAPTURE(order, type);
+            OwnedBlock block;
+            DATA_BLOCK& db = block.db;
+            make_rank2(db, length[0], length[1]);
+            set_data(db, 24);
+            db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+            initDimBlock(&db.dims[2]);
+            db.dims[2].dim_n = length[2];
+            db.rank = 3;
+            db.order = order;
+            db.error_type = type;
+            db.errasymmetry = 1;
+            db.errhi = make_array<char>(24);
+            db.errlo = make_array<char>(24);
+            for (int i = 0; i < 24; ++i) {
+                const auto value = (int)((double*)db.data)[i];
+                db.errhi[i] = (char)(value + 30);
+                db.errlo[i] = (char)(value + 60);
+            }
+            const V before = data_values(db);
+            SUBSET subset = operation_on(0, "*");
+            std::strcpy(subset.function, "rotateRZ()");
+            REQUIRE(serverSubsetData(&db, make_action(subset), nullptr) == 0);
+            CHECK(data_values(db) != before);
+            for (int i = 0; i < 24; ++i) {
+                CAPTURE(i);
+                const auto value = (int)((double*)db.data)[i];
+                CHECK(db.errhi[i] == (char)(value + 30));
+                CHECK(db.errlo[i] == (char)(value + 60));
+            }
+        }
+    }
+}
+
+TEST_CASE("rotateRZ of a result without values exchanges the dimensions only", "[rotate_errors]")
+{
+    const struct { int order; int length[3]; } cases[] = {{0, {4, 0, 2}}, {2, {4, 0, 2}}, {0, {4, -1, -1}}, {2, {-1, -1, 2}}};
+    for (const auto& item : cases) {
+        CAPTURE(item.order, item.length[0], item.length[1], item.length[2]);
+        OwnedBlock block;
+        DATA_BLOCK& db = block.db;
+        make_rank2(db, 1, 1);
+        db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+        initDimBlock(&db.dims[2]);
+        for (int i = 0; i < 3; ++i) {
+            db.dims[i].dim_n = item.length[i];
+        }
+        db.rank = 3;
+        db.order = item.order;
+        db.data_n = 0;
+        REQUIRE(db.data != nullptr);
+        SUBSET subset = operation_on(0, "*");
+        std::strcpy(subset.function, "rotateRZ()");
+        CHECK(apply_functions(nullptr, subset, &db) == 0);
+        const int first = item.order == 0 ? 1 : 0;
+        CHECK(db.dims[first].dim_n == item.length[first + 1]);
+        CHECK(db.dims[first + 1].dim_n == item.length[first]);
+    }
+}
+
+TEST_CASE("rotateRZ moves errors of one byte, and refuses complex ones", "[rotate_errors]")
+{
+    for (int type : {UDA_TYPE_CHAR, UDA_TYPE_UNSIGNED_CHAR, UDA_TYPE_COMPLEX, UDA_TYPE_DCOMPLEX}) {
+        CAPTURE(type);
+        OwnedBlock block;
+        DATA_BLOCK& db = block.db;
+        make_rank2(db, 4, 3);
+        set_data(db, 24);
+        db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+        initDimBlock(&db.dims[2]);
+        db.dims[2].dim_n = 2;
+        db.rank = 3;
+        db.order = 0;
+        db.error_type = type;
+        db.errasymmetry = 1;
+        db.errhi = (char*)std::calloc(24, sizeof(DCOMPLEX));
+        db.errlo = (char*)std::calloc(24, sizeof(DCOMPLEX));
+        for (int i = 0; i < 24; ++i) {
+            db.errhi[i] = (char)((double*)db.data)[i];
+            db.errlo[i] = (char)(db.errhi[i] + 100);
+        }
+        const V before = data_values(db);
+        SUBSET subset = operation_on(0, "*");
+        std::strcpy(subset.function, "rotateRZ()");
+        const int err = serverSubsetData(&db, make_action(subset), nullptr);
+        if (type == UDA_TYPE_COMPLEX || type == UDA_TYPE_DCOMPLEX) {
+            CHECK(err != 0);
+            CHECK(data_values(db) == before);
+            continue;
+        }
+        REQUIRE(err == 0);
+        CHECK(data_values(db) != before);
+        for (int i = 0; i < 24; ++i) {
+            CAPTURE(i);
+            CHECK(db.errhi[i] == (char)((double*)db.data)[i]);
+            CHECK(db.errlo[i] == (char)(db.errhi[i] + 100));
+        }
+    }
+}
+
+// Run with AddressSanitizer to see what is read
+TEST_CASE("rotateRZ of a result without data does not use the arrays", "[rotate_errors]")
+{
+    for (int order : {0, 2}) {
+        for (int bad = 0; bad < 3; ++bad) {
+            for (int length : {0, -1, -3}) {
+                CAPTURE(order, bad, length);
+                OwnedBlock block;
+                DATA_BLOCK& db = block.db;
+                make_rank2(db, 4, 3);
+                set_data(db, 1);
+                db.dims = (DIMS*)std::realloc((void*)db.dims, 3 * sizeof(DIMS));
+                initDimBlock(&db.dims[2]);
+                db.dims[2].dim_n = 2;
+                db.dims[bad].dim_n = length;
+                db.rank = 3;
+                db.order = order;
+                db.data_n = 0;
+                db.error_type = UDA_TYPE_STRING;        // which no value has
+                db.errhi = (char*)std::calloc(1, 1);
+                const int first = order == 0 ? 1 : 0;
+                const int lengths[2] = {db.dims[first].dim_n, db.dims[first + 1].dim_n};
+                SUBSET subset = operation_on(0, "*");
+                std::strcpy(subset.function, "rotateRZ()");
+                CHECK(serverSubsetData(&db, make_action(subset), nullptr) == 0);
+                CHECK(db.data_n == 0);
+                CHECK(db.dims[first].dim_n == lengths[1]);
+                CHECK(db.dims[first + 1].dim_n == lengths[0]);
+            }
+        }
+    }
+}
+
 TEST_CASE("the functions set every value that they return, also of data longer than their dimensions", "[short_data]")
 {
     // three columns and two rows, of ten values -0, -1, -2 ...
