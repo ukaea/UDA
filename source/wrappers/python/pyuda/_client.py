@@ -346,8 +346,7 @@ class Client(with_metaclass(ClientMeta, object)):
         # standard library could let a file there shadow a stdlib module in the helper but not here.
         path = [entry or os.getcwd() for entry in sys.path]
         # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
-        # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
-        # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
+        # environment, which native code in the process may have changed without os.environ seeing it.
         try:
             proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
                                      str(cls.server), str(cls.port)],

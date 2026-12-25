@@ -44,7 +44,6 @@ struct ClientSslState {
     int         ssl_protocol        = 0;
     int         ssl_socket          = -1;
     bool        ssl_ok              = false;
-    bool        ssl_init            = false;
     SslPtr      ssl;
     SslCtxPtr   ctx;
     const HostData* host            = nullptr;

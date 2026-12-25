@@ -70,29 +70,6 @@ void putUdaClientSSLSocket(int s)
     g_state.ssl_socket = s;
 }
 
-static void init_ssl_library()
-{
-    if (g_state.ssl_init) {
-        return;
-    }
-    if (getenv("UDA_SSL_INITIALISED")) {
-        g_state.ssl_init = true;
-        UDA_LOG(UDA_LOG_DEBUG, "Prior SSL initialisation\n");
-        return;
-    }
-    // OpenSSL >= 1.1.0 initialises itself; this only loads the error strings for diagnostics.
-    OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
-#ifdef _WIN32
-    if (getenv("UDA_SSL_INITIALISED") == nullptr) {
-        _putenv_s("UDA_SSL_INITIALISED", "1");
-    }
-#else
-    setenv("UDA_SSL_INITIALISED", "1", 0);
-#endif
-    g_state.ssl_init = true;
-    UDA_LOG(UDA_LOG_DEBUG, "SSL initialised\n");
-}
-
 void closeUdaClientSSL()
 {
     if (g_state.ssl_disabled) {
@@ -103,11 +80,6 @@ void closeUdaClientSSL()
         uda::authentication::SigpipeGuard sigpipe_guard;
         SSL_shutdown(g_state.ssl.get());
     }
-#ifdef _WIN32
-    _putenv_s("UDA_SSL_INITIALISED", nullptr);
-#else
-    unsetenv("UDA_SSL_INITIALISED");
-#endif
     g_state = ClientSslState{};
     UDA_LOG(UDA_LOG_DEBUG, "SSL closed\n");
 }
@@ -494,7 +466,8 @@ int initUdaClientSSL()
         }
 
         AUTH_LOG(UDA_LOG_INFO, "Auth: Client TLS enabled\n");
-        init_ssl_library();
+        // OpenSSL >= 1.1.0 initialises itself, once, however often it is asked: this only loads the error strings.
+        OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 
         g_state.ctx = create_client_context();
 
