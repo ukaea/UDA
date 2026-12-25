@@ -64,12 +64,13 @@ def null_dims_client(library, port):
         check_good()
 
     # A subset of a result that lacks an array is refused, and the same server process goes on
-    no_values, no_data, no_dims, no_model = (
+    no_values, no_data, no_dims, no_model, too_short = (
         b"subset dimension 0: it has points but no values", b"subset the data", b"without its dimensions",
-        b"Unable to uncompress the dimension before subsetting")
+        b"Unable to uncompress the dimension before subsetting", b"fewer values than its dimensions need")
     for missing, selection, expected in ((b"values", b"[1:3]", no_values), (b"values", b"[2]", no_values),
                                          (b"values", b"[::-1]", no_values), (b"data", b"[1:3]", no_data),
-                                         (b"data", b"[2]", no_data), (b"dims", b"[1:3]", no_dims),
+                                         (b"data", b"[2]", no_data), (b"dims", b"[1:3]", no_dims), (b"short", b"[1:3]", too_short),
+                                         (b"short", b"[2]", too_short), (b"short", b"[::-1]", too_short),
                                          *((name, b"[1:3]", no_model) for name in (b"offs1", b"offs2", b"offs3", b"ints3"))):
         request = b"TESTPLUGIN::missingarraytest_" + missing + b"()" + selection
         for signal in (request, b'SS::SUBSET("' + request[:-len(selection)] + b'", ' + selection + b')'):

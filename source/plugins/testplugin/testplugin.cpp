@@ -4637,7 +4637,7 @@ static int do_errormodeltest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char
 }
 
 // A faulty plugin: three doubles 0, 1, 2 with a dimension "time" of the same, of which one array is missing: data, values
-// or dims (or none, for comparison). With offs1, offs2, offs3 or ints3 it is one of a compressed dimension of that method
+// or dims (or none, for comparison), or with short only two data values. With offs1, offs2, offs3 or ints3 it is one of a compressed dimension of that method
 static int do_missingarraytest(IDAM_PLUGIN_INTERFACE* plugin_interface, const char* missing)
 {
     DATA_BLOCK* data_block = plugin_interface->data_block;
@@ -4653,7 +4653,7 @@ static int do_missingarraytest(IDAM_PLUGIN_INTERFACE* plugin_interface, const ch
         return (char*)values;
     };
     data_block->data_type = UDA_TYPE_DOUBLE;
-    data_block->data_n = 3;
+    data_block->data_n = STR_IEQUALS(missing, "short") ? 2 : 3;
     data_block->data = array("data");
     data_block->rank = 1;
     data_block->order = 0;

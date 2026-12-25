@@ -182,6 +182,27 @@ static int check_dim_values(const UDA_DIAGNOSTICS* diag, const DIMS* dim, int di
     return 0;
 }
 
+// Do the dimensions need more values than there are? A dimension without points is counted as one of length `least`.
+static bool shorter_than_dims(const DATA_BLOCK* data_block, int least)
+{
+    long long needed = 1;
+    for (unsigned int i = 0; i < data_block->rank; i++) {
+        const int length = std::max(data_block->dims[i].dim_n, least);
+        if (length == 0) {
+            return false;
+        }
+        if (needed <= data_block->data_n) {     // once there are too many it is enough to look for a length of 0
+            needed *= length;
+        }
+    }
+    return needed > data_block->data_n;
+}
+
+#define THROW_IF_SHORTER_THAN_DIMS(DIAG, DATA_BLOCK, LEAST) \
+    if (shorter_than_dims(DATA_BLOCK, LEAST)) { \
+        UDA_DIAG_THROW_ERROR(DIAG, 999, "Unable to subset the data: there are fewer values than its dimensions need"); \
+    }
+
 int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset, DATA_BLOCK* data_block, LOGMALLOCLIST*)
 {
     int n_bound = subset.nbound;                        // the Number of operations in the set
@@ -425,6 +446,9 @@ int process_subset_operation(const UDA_DIAGNOSTICS* diag, int ii, SUBSET subset,
             if (data_block->data == nullptr && (data_block->rank == 1 || data_block->dims[1 - dim_id].dim_n > 0)) {
                 UDA_DIAG_THROW_ERROR(diag, 999, "Unable to subset the data: there are points but no values");
             }
+            if (number_size(data_block->data_type) != 0) {      // any other type is refused below
+                THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 0)
+            }
         }
 
         //----------------------------------------------------------------------------------------------------------------------------
@@ -634,6 +658,7 @@ int apply_minimum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank > 2) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
     }
+    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 1)     // the first value is used whatever the lengths
     drop_error_values(data_block);
 
     switch (data_block->data_type) {
@@ -826,6 +851,7 @@ int apply_maximum(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data_b
     if (data_block->rank > 2) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The minimum and maximum are only for data with one or two dimensions");
     }
+    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 1)     // the first value is used whatever the lengths
     drop_error_values(data_block);
 
     switch (data_block->data_type) {
@@ -1158,6 +1184,7 @@ int apply_rotate_rz(const UDA_DIAGNOSTICS* diag, SUBSET subset, DATA_BLOCK* data
     if (type != UDA_TYPE_DOUBLE) {
         UDA_DIAG_THROW_ERROR(diag, 999, "The function rotateRZ is configured for type DOUBLE only");
     }
+    THROW_IF_SHORTER_THAN_DIMS(diag, data_block, 0)
     int nt, nr, nz, count;
     count = data_block->data_n;
     auto newData = (double*)malloc(count * sizeof(double));
