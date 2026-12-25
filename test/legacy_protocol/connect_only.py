@@ -1,6 +1,6 @@
 """A client that connects with protocol version 6 or older gets one warning in the server log that it is not supported.
-The handshake still completes with a server block, and the server ends normally when no request follows; requests, which do
-not work, are not tested here. A newer client gets no warning.
+The handshake still completes with a server block, and the server ends normally when no request follows; requests, which are
+all refused, are in session_end.py. A newer client gets no warning.
 
 The client is a script that sends only the CLIENT_BLOCK of the handshake, reads the reply, closes its sending side and
 reads until the server closes: a server that writes to a client that has gone is ended by SIGPIPE. Each connection
@@ -35,10 +35,8 @@ def client_block(version, user):
     return struct.pack(">I", 0x80000000 | len(body)) + body
 
 
-def connect(server, root, version, user=b"olduser"):
-    """Returns the version in the server block that came back, and the server's log"""
-    logdir = root / f"v{version}-{len(user)}"
-    logdir.mkdir()
+def start(server, logdir):
+    """A server process with a connection of its own: the process and the client's socket"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("UDA_") and k != "LD_PRELOAD"}
     env.update(UDA_LOG=str(logdir) + "/", UDA_LOG_LEVEL="WARN", UDA_LANDLOCK="false", UDA_SERVER_TLS_MODE="off")
     with socket.socket() as listener:
@@ -49,6 +47,14 @@ def connect(server, root, version, user=b"olduser"):
     process = subprocess.Popen([server], env=env, stdin=connection, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     connection.close()
+    return process, peer
+
+
+def connect(server, root, version, user=b"olduser"):
+    """Returns the version in the server block that came back, and the server's log"""
+    logdir = root / f"v{version}-{len(user)}"
+    logdir.mkdir()
+    process, peer = start(server, logdir)
     try:
         with peer:
             peer.settimeout(20 * SCALE)

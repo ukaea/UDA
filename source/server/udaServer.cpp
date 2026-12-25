@@ -1672,6 +1672,7 @@ int handshakeClient(CLIENT_BLOCK* client_block, SERVER_BLOCK* server_block, int*
     if (client_block->version <= legacy_server_version) {
         UDA_LOG(UDA_LOG_DEBUG, "Diverting to the Legacy Server\n");
         UDA_LOG(UDA_LOG_DEBUG, "Client protocol %d\n", client_block->version);
+        *server_closedown = 1; // the legacy server returns when the session is over: nothing more is read
         return legacyServer(*client_block, &pluginList, log_malloc_list, nullptr, &socket_list, protocol_version,
                             server_input, server_output, 0, malloc_source);
     }
