@@ -204,8 +204,9 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - **A failed item in a batch request is no longer hidden.** See "Batch requests" below: the fix is in the server, so
   clients see it only when their server is upgraded.
 - **An error that a plugin records with code 0 is sent with another code**: the plugin's own return value if that is
-  positive, or else 999. The request failed before too, even when the plugin returned 0 and valid data, but
-  `getIdamErrorCode` gave 0. What a client returns for the failure changes to minus the new code, for example -999:
+  positive, or else 999 (in an `idamGetBatchAPI` call where the plugin returned 0, the code of a later item that also
+  failed). The request failed before too, even when the plugin returned 0 and valid data, but `getIdamErrorCode` gave 0.
+  What a client returns for the failure changes to minus the new code, for example -999:
   - a get and `idamGetBatchAPI` returned -16000 (-14000 in the fat client);
   - `idamGetBatchAPIEx` with `UDA_BATCH_RAISE` returned -2 and did not say which request failed. It now does. With
     `UDA_BATCH_COLLECT` nothing changes.
