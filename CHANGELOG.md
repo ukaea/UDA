@@ -295,6 +295,15 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 
 ### Client users
 
+**Symbolic links in file paths.**
+- The client finds the target of a symbolic link itself and no longer runs a command for it. A link is now also resolved when
+  its directory has a space or another special character in its name; its path was sent as it is.
+- As before, only an absolute target replaces the path, and `$NAME` in a file name is replaced from the environment to find
+  the link. A wildcard in the value is now taken literally. If the variable is not set, the path goes to the server as it
+  is; it could be replaced by the target of a link with another name.
+- If the target is too long for a path (1023 characters), the path of the link is sent as it is. The target was cut, or not
+  used.
+
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an
   item failed without recording an error message and a later item succeeded. The call now fails with an error, as it

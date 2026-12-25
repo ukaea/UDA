@@ -23,7 +23,9 @@
 #  include <Windows.h>
 #endif
 
+#include <cctype>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include <logging/logging.h>
@@ -50,7 +52,6 @@ void expandFilePath(char *path) {
 #else
 
 #include <boost/algorithm/string.hpp>
-#include <fmt/format.h>
 
 #define MAXPATHSUBS         10
 #define MAXPATHSUBSLENGTH   256
@@ -274,6 +275,35 @@ int pathReplacement(char* path, const ENVIRONMENT* environment)
 
 #ifndef SERVERBUILD
 
+#  ifndef _WIN32
+// The path with each $NAME in its last component replaced by the value of that variable, or an empty string if one is not
+// set: the server may know it. The components before the last are a directory that is already resolved.
+static std::string expandFileName(const std::string& path)
+{
+    const auto isNameChar = [](char c) { return isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+
+    size_t pos = path.rfind('/') + 1;       // 0 if there is none
+    std::string expanded = path.substr(0, pos);
+    while (pos < path.size()) {
+        const char next = pos + 1 < path.size() ? path[pos + 1] : '\0';
+        if (path[pos] != '$' || !isNameChar(next) || isdigit(static_cast<unsigned char>(next))) {
+            expanded += path[pos++];
+            continue;
+        }
+        const size_t start = ++pos;
+        while (pos < path.size() && isNameChar(path[pos])) {
+            ++pos;
+        }
+        const char* value = getenv(path.substr(start, pos - start).c_str());
+        if (value == nullptr) {
+            return "";
+        }
+        expanded += value;
+    }
+    return expanded;
+}
+#  endif
+
 int linkReplacement(char* path)
 {
 
@@ -285,46 +315,25 @@ int linkReplacement(char* path)
     return path != nullptr; // No check for windows
 #  else
 
-    int err;
-    FILE* ph = nullptr;
-    char* p;
-
-    //------------------------------------------------------------------------------------
-    //! Dereference path links using a command pipe: Ignore any errors
-    //
-    // If the user has embedded linux commands within the source string, they will be exposed here
-    // within the client's environment - not the server's.
-
-    std::string cmd = fmt::format("ls -l {} 2>&1;", path);
-
-    errno = 0;
-    if ((ph = popen(cmd.c_str(), "r")) == nullptr) {
-        if (errno != 0) addIdamError(UDA_SYSTEM_ERROR_TYPE, "linkReplacement", errno, "");
-        err = 1;
-        addIdamError(UDA_CODE_ERROR_TYPE, "linkReplacement", err, "Unable to Dereference Symbolic links");
-        path[0] = '\0';
-        return err;
+    char target[STRING_LENGTH];
+    ssize_t length = readlink(path, target, sizeof(target));
+    if (length < 0) {
+        length = readlink(expandFileName(path).c_str(), target, sizeof(target));
     }
+    errno = 0;      // A path that is no link, or does not exist here, is not an error: the server may know it
 
-    char buffer[STRING_LENGTH];
-    if (!feof(ph)) {
-        if (fgets(buffer, STRING_LENGTH - 1, ph) == nullptr) {
-            UDA_THROW_ERROR(999, "failed to read line from command");
-        }
+    // Accept only an absolute path
+    if (length <= 0 || target[0] != '/') {
+        return 0;
     }
-    pclose(ph);
-
-    //------------------------------------------------------------------------------------
-    //! Extract the Dereferenced path. Accept only if it is Not a Relative path
-
-    if ((p = strstr(buffer, " -> ")) != nullptr) {
-        if (p[4] == '/') {
-            strcpy(path, p + 4);
-            convertNonPrintable2(path);
-            TrimString(path);
-            //expandFilePath(path);
-        }
+    if (length == static_cast<ssize_t>(sizeof(target))) {
+        UDA_THROW_ERROR(SOURCE_ARG_TOO_LONG, "The file path is too long after following a symbolic link");
     }
+    target[length] = '\0';
+
+    strcpy(path, target);
+    convertNonPrintable2(path);
+    TrimString(path);
 
     return 0;
 
