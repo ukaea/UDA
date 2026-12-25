@@ -448,7 +448,7 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
             // Extract Name Value pairs
 
             if ((p = strchr(work, '(')) != nullptr && strchr(p, ')') != nullptr) {
-                strcpy(work, &p[1]);
+                memmove(work, &p[1], strlen(&p[1]) + 1);    // Within the same text
                 p = strrchr(work, ')');
                 p[0] = '\0';
                 LeftTrimString(work);
@@ -660,7 +660,7 @@ int udaMakeRequestData(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, PLUGI
                         strcat(work2, token);
                         strcat(work2, "/");
                     }
-                    if (work2[0] == '/') strcpy(work2, &work2[1]);    // Drop Trailing /
+                    if (work2[0] == '/') memmove(work2, &work2[1], strlen(work2));    // Drop Trailing /
                     reverseString(work2, request->server);
                     token = test + ldelim;                // Preserve Leading /
                     if (token[0] != '/' && request->server[0] == '/') {
@@ -1002,7 +1002,7 @@ int extract_archive(const UDA_DIAGNOSTICS* diag, REQUEST_DATA* request, int redu
             // If a plugin is prefixed by the local archive name then discard the archive name
             if (reduceSignal && !strcasecmp(request->archive, environment->api_archive)) {
                 request->archive[0] = '\0';
-                strcpy(request->signal, &test[ldelim]);
+                memmove(request->signal, &test[ldelim], strlen(&test[ldelim]) + 1);    // Within the same text
                 return extract_archive(diag, request, reduceSignal, environment);
             }
 
