@@ -287,6 +287,11 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - The host list is read again for each new session, so the port and the certificates of an entry apply to every one. If one
   host has several entries, the client stays with the one whose alias was given.
 - After `closeAllConnections()` on a TLS connection, a request to a server without TLS works.
+- After `closeAllConnections()`, the client no longer uses the number of the closed socket, which by then can belong to a
+  file that the program has opened.
+- When a program with several threads asks for TLS, all its threads use the server that was set last, and its other
+  connections are closed, also if the connection with TLS fails. Between servers without TLS nothing changes: each thread
+  goes on with the server that it used last.
 
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an

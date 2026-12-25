@@ -3,10 +3,13 @@
 Run with pytest and PyUDA installed; the live tests need PYUDA_TEST_SERVER and PYUDA_TEST_PORT.
 """
 
+import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -176,25 +179,66 @@ def test_tcp_connection_open_and_closed_ports(endpoint):
     assert pyuda.Client.test_tcp_connection(timeout=5) is False
 
 
-@pytest.mark.parametrize("given, reported, expected", [
-    ("SSL://uda.example.org", "uda.example.org", "SSL://uda.example.org"),    # after a connection
-    ("SSL://uda.example.org", "SSL://uda.example.org", "SSL://uda.example.org"),
-    ("uda.example.org", "uda.example.org", "uda.example.org"),
-    ("SSL://uda.example.org", "other.example.org", "other.example.org"),      # set by other means since
-])
-def test_helper_process_is_given_the_tls_request(monkeypatch, given, reported, expected):
-    """The name reported after a connection has no SSL:// prefix, but the helper process must ask for TLS too"""
-    started = []
+# A get, then test_connection. The listener below closes every connection, so both fail: what counts is how they start
+TLS_CLIENT = """
+import json, os, sys
+sys.path[:] = json.loads(sys.argv[1])
+import pyuda
+if sys.argv[2]:
+    pyuda.Client.server = sys.argv[2]
+try:
+    pyuda.Client().get("help::help()", "")
+except pyuda.UDAException:
+    pass
+print(json.dumps([pyuda.Client.server, pyuda.Client.test_connection(timeout=60)]))
+"""
 
-    def popen(arguments, **_):
-        started.append(arguments)
-        raise OSError("not started in this test")
-    client = sys.modules[pyuda.Client.__module__]
-    monkeypatch.setattr(client.cpyuda, "set_server_host_name", lambda name: None)
-    monkeypatch.setattr(client.cpyuda, "get_server_host_name", lambda: reported)
-    monkeypatch.setattr(client.ClientMeta, "_server_as_set", None)
-    monkeypatch.setattr(client.subprocess, "Popen", popen)
-    pyuda.Client.server = given
-    with pytest.warns(UserWarning):
-        assert pyuda.Client.test_connection() is False
-    assert started[0][-2] == expected
+
+@pytest.mark.parametrize("server, entries, variables", [
+    ("SSL://127.0.0.1", "", {}),
+    ("", "", {"UDA_HOST": "SSL://127.0.0.1"}),
+    ("", "", {"UDA_HOST": "localhost", "UDA_PORT": "{closed}", "UDA_HOST2": "SSL://127.0.0.1", "UDA_PORT2": "{port}"}),
+    ("SSL://other", "hostName 127.0.0.1\nhostAlias other\nport {port}\n", {}),
+    ("secure", "hostName 127.0.0.1\nhostAlias open\nport {port}\nhostName SSL://127.0.0.1\nhostAlias secure\nport {port}\n",
+     {}),
+], ids=["prefix", "environment", "second host", "prefix and alias", "alias of the second entry for a host"])
+def test_connection_asks_for_tls_when_the_client_does(tmp_path, server, entries, variables):
+    if shutil.which("openssl") is None:
+        pytest.skip("the openssl command makes the test certificate")
+    certificate, key, hosts = (str(tmp_path / name) for name in ("c.pem", "k.pem", "hosts.cfg"))
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate,
+                    "-days", "2", "-subj", "/CN=test"], check=True, capture_output=True)
+    os.chmod(key, 0o600)
+    kinds = []
+    with socket.socket() as listener, socket.socket() as unused:
+        for sock in (listener, unused):
+            sock.bind(("127.0.0.1", 0))
+        listener.listen(8)
+
+        def accept():
+            while True:
+                try:
+                    connection = listener.accept()[0]
+                except OSError:
+                    return
+                with connection:
+                    connection.settimeout(20)
+                    kinds.append("tls" if connection.recv(1) == b"\x16" else "plain")
+        threading.Thread(target=accept, daemon=True).start()
+        ports = {"port": listener.getsockname()[1], "closed": unused.getsockname()[1]}
+        with open(hosts, "w") as out:
+            out.write(entries.format(**ports))
+        env = {name: value for name, value in os.environ.items() if not name.startswith("UDA_")}
+        env.update(UDA_PORT=str(ports["port"]), UDA_MAX_SOCKET_DELAY="0", UDA_MAX_SOCKET_ATTEMPTS="1",
+                   UDA_CLIENT_HOSTS_CONFIG=hosts, UDA_LOG=str(tmp_path) + "/", UDA_CLIENT_TLS_CERT=certificate,
+                   UDA_CLIENT_TLS_KEY=key, UDA_CLIENT_TLS_CA_CERT=certificate)
+        env.update({name: value.format(**ports) for name, value in variables.items()})
+        path = json.dumps([entry or os.getcwd() for entry in sys.path])
+        done = subprocess.run([sys.executable, "-c", TLS_CLIENT, path, server], env=env, timeout=120,
+                              capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    name, answer = json.loads(done.stdout.splitlines()[-1])
+    if name.startswith("SSL://"):
+        pytest.skip("this client is built without TLS")
+    assert answer is False
+    assert kinds == ["tls", "tls"]

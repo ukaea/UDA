@@ -880,7 +880,14 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             // createConnection(): that is where the target host-list entry and any SSL://
             // prefix are recorded, and the TLS mode is resolved from them.
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: initialising TLS context\n");
-            if ((err = initUdaClientSSL()) != 0) {
+            err = initUdaClientSSL();
+            // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
+            // one kept from before) can no longer be used through them, also if this one fails.
+            // A plain connection (TLS disabled for it) leaves the others alone: they stay usable by socket number.
+            if (err != 0 || !getUdaClientSSLDisabled()) {
+                closeOtherConnections();
+            }
+            if (err != 0) {
                 break;
             }
             // The XDR streams were created before the TLS mode was known, and they bind
@@ -897,12 +904,6 @@ static int idamClient(REQUEST_BLOCK* request_block, int* indices, BatchCall* bat
             AUTH_LOG(UDA_LOG_DEBUG, "Auth: initiating TLS handshake\n");
             if ((err = startUdaClientSSL()) != 0) {
                 break;
-            }
-            // The TLS state and XDR streams now belong to this connection alone: any other open connection (a plain
-            // one kept from before) can no longer be used through them.
-            // A plain connection (TLS disabled for it) leaves the others alone: they stay usable by socket number.
-            if (!getUdaClientSSLDisabled()) {
-                closeOtherConnections();
             }
         }
 #  elif !defined(FATCLIENT)

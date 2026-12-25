@@ -20,6 +20,9 @@
 #include <authentication/sigpipeGuard.h>
 #include <map>
 #include <mutex>
+#ifndef _WIN32
+#  include <pthread.h>
+#endif
 #include <utility>
 #include <vector>
 #include <string>
@@ -93,7 +96,21 @@ struct HostRequest {
 
 // The functions that set a host do not take the client's lock, so another thread can call them while a connection is
 // opened. This lock keeps the host name in the environment and what was asked for with it together.
+// It is held for copies and for reading the host list, never while waiting for the network.
 std::mutex host_mutex;
+
+std::mutex& host_lockable()
+{
+#ifndef _WIN32
+    // A child of fork() must not find it locked by a thread that it does not have
+    static std::once_flag once;
+    std::call_once(once, [] {
+        pthread_atfork([] { host_mutex.lock(); }, [] { host_mutex.unlock(); }, [] { host_mutex.unlock(); });
+    });
+#endif
+    return host_mutex;
+}
+
 HostRequest host_request;  // For ENVIRONMENT::server_host
 HostRequest host_request2; // For ENVIRONMENT::server_host2
 std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
@@ -139,7 +156,7 @@ const HostData* find_host(HostRequest& request, const char* host)
 // Whether the next connection to the host in the environment is to use TLS because of its name
 bool asks_for_tls(const char* host)
 {
-    const std::lock_guard<std::mutex> lock(host_mutex);
+    const std::lock_guard<std::mutex> lock(host_lockable());
     if (has_tls_prefix(host)) {
         return true;
     }
@@ -156,20 +173,73 @@ bool same_session_kind(int socket, bool tls)
     const auto opened_for = socket_requests.find(socket);
     return (opened_for != socket_requests.end() && opened_for->second.tls) == tls;
 }
+
+// The current socket is closed, or about to be, by other means than the end of its TLS session. Its number may be in use
+// for a file of the application by the time the TLS state is released: nothing more is written to it.
+void silence_tls_session()
+{
+    if (SSL* session = getUdaClientSSL()) {
+        SSL_set_quiet_shutdown(session, 1);
+    }
+}
 #endif
 
 } // namespace
 
-void setHost(const char* host, bool reconnect)
+void setHost(const char* host, const int* port)
 {
     ENVIRONMENT* environment = getIdamClientEnvironment();
-    const std::lock_guard<std::mutex> lock(host_mutex);
+    const std::lock_guard<std::mutex> lock(host_lockable());
     const std::string name = host; // It may be the environment's own string, from getIdamServerHost()
-    if (reconnect || host_request.prefix || name != environment->server_host) {
+    if (port != nullptr || host_request.prefix || name != environment->server_host) {
         environment->server_reconnect = 1;
     }
     strcpy(environment->server_host, name.c_str());
+    if (port != nullptr) {
+        environment->server_port = *port;
+    }
     host_request = HostRequest{};
+}
+
+bool mayReturnToConnection(int socket)
+{
+    if (!isOpenSocket(socket)) {
+        return false;
+    }
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    const bool tls_asked = asks_for_tls(getIdamClientEnvironment()->server_host);
+    if (tls_asked || !same_session_kind(socket, false)) {
+        const SOCKETS& record = client_socketlist.sockets[getSocketRecordId(&client_socketlist, socket)];
+        const ENVIRONMENT* environment = getIdamClientEnvironment();
+        return record.port == environment->server_port && strcasecmp(record.host, environment->server_host) == 0 &&
+               same_session_kind(socket, tls_asked);
+    }
+#endif
+    return true;
+}
+
+int udaServerForNewProcess(char* host, size_t host_size, int* port)
+{
+    if (host == nullptr || port == nullptr) {
+        return -1;
+    }
+    const ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    std::string name = environment->server_host; // As it was given, if it has been set since the last connection
+    if (host_request.host == name) {
+        name = host_request.alias.empty() ? host_request.host : host_request.alias;
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+        if (host_request.tls) {
+            name = "SSL://" + name; // Also if the host list asked for it: the other process may not find that entry
+        }
+#endif
+    }
+    if (name.size() >= host_size) {
+        return -1;
+    }
+    memcpy(host, name.c_str(), name.size() + 1);
+    *port = environment->server_port;
+    return 0;
 }
 
 int connectionOpen()
@@ -336,7 +406,7 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
         environment->server_port = client_socketlist.sockets[newsocketId].port;
-        const std::lock_guard<std::mutex> lock(host_mutex);
+        const std::lock_guard<std::mutex> lock(host_lockable());
         strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
         const auto opened_for = socket_requests.find(client_socket);
         host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
@@ -454,10 +524,8 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     // A connection closed by closeAllConnections() leaves its TLS state behind, which would be taken for that of the new
-    // one. Its socket is closed, and the descriptor may be in use for something else: send nothing on it.
-    if (SSL* closed_session = getUdaClientSSL()) {
-        SSL_set_quiet_shutdown(closed_session, 1);
-    }
+    // one
+    silence_tls_session();
     closeUdaClientSSL();
     putUdaClientSSLSocket(client_socket);
 #endif
@@ -477,7 +545,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
 
     // The name, port and request of this connection. Those in the environment can be set again while it is opened: that is
     // then for the next one, for which server_reconnect stays set
-    std::unique_lock<std::mutex> host_lock(host_mutex);
+    std::unique_lock<std::mutex> host_lock(host_lockable());
     environment->server_reconnect = 0;
     settle_request(host_request, environment->server_host);
     std::string connect_host = environment->server_host;
@@ -678,7 +746,7 @@ int createConnection(XDR* client_input, XDR* client_output, time_t *tv_server_st
             for (int i = 0; i < max_socket_attempts; i++) {
                 while ((rc = connect(client_socket, result->ai_addr, result->ai_addrlen)) && errno == EINTR) {}
                 if (rc == 0) {
-                    const std::lock_guard<std::mutex> lock(host_mutex);
+                    const std::lock_guard<std::mutex> lock(host_lockable());
                     if (!environment->server_reconnect) {    // Not if a server has been set meanwhile: that is the next one
                         int port = environment->server_port2;                // Swap data so that accessor function reports correctly
                         environment->server_port2 = environment->server_port;
@@ -791,6 +859,9 @@ void closeConnection(ClosedownType type)
 {
     // Stop cancelConnection() using a descriptor before it can be closed and reused.
     canceller.retract();
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    silence_tls_session();
+#endif
     // The environment must not keep naming a socket that is closed. A pending switch to another open
     // connection (server_socket differs from the one being closed) is left alone.
     ENVIRONMENT* environment = getIdamClientEnvironment();

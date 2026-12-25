@@ -89,16 +89,6 @@ class ClientMeta(type):
     @server.setter
     def server(cls, value):
         cpyuda.set_server_host_name(value)
-        ClientMeta._server_as_set = value
-
-    # The name last given to `server`. After a connection, `server` has it without an SSL:// prefix
-    _server_as_set = None
-
-    def _server_for_new_process(cls):
-        """The server name with which another process asks for TLS if this one does"""
-        name = cls.server
-        given = ClientMeta._server_as_set or os.environ.get("UDA_HOST", "")
-        return given if given.lower() == "ssl://" + name.lower() else name
 
 
 class Client(with_metaclass(ClientMeta, object)):
@@ -355,12 +345,14 @@ class Client(with_metaclass(ClientMeta, object)):
         # empty entry means the caller's current directory. It is not reordered: a directory moved ahead of the
         # standard library could let a file there shadow a stdlib module in the helper but not here.
         path = [entry or os.getcwd() for entry in sys.path]
+        # Not `server` and `port`: once connected, the name no longer says that TLS was asked for
+        server, port = cpyuda.get_server_for_new_process()
         # env is passed explicitly as a copy of os.environ. Left to default, the child would inherit the process's C
         # environment, where the native client has setenv()'d variables such as UDA_SSL_INITIALISED; a child that
         # inherited that would believe SSL was already initialised and skip it. os.environ does not see those.
         try:
             proc = subprocess.Popen([sys.executable, "-I", "-c", _TEST_CONNECTION_SCRIPT, json.dumps(path),
-                                     str(cls._server_for_new_process()), str(cls.port)],
+                                     server, str(port)],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, env=dict(os.environ))
         except OSError as ex:

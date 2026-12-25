@@ -44,7 +44,8 @@ return to a server later, set the name you set before, not the one read back.
 A client that cannot connect retries: it waits a random time of up to `UDA_MAX_SOCKET_DELAY` seconds
 (default 10) and tries again, up to `UDA_MAX_SOCKET_ATTEMPTS` more times (default 3); with
 `UDA_MAX_SOCKET_DELAY=0` it does not wait. If it then still cannot connect, and `UDA_HOST2` is set and
-different from `UDA_HOST`, it tries that host, on `UDA_PORT2`. A request to an address where nothing
+different from `UDA_HOST`, it tries that host, on `UDA_PORT2`. TLS is asked for separately for each of
+the two: with `SSL://` on `UDA_HOST` only, the connection to the second host does not use TLS. A request to an address where nothing
 is listening therefore takes a while to fail.
 
 ## Server lifetime

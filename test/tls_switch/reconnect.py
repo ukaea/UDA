@@ -39,10 +39,20 @@ def client(library, steps):
     uda.getIdamErrorCode.argtypes = [ctypes.c_int]
     uda.getIdamServerHost.restype = ctypes.c_char_p
     results = []
+    other_thread = ThreadPoolExecutor(1)
+
+    def get():
+        handle = uda.idamGetAPI(REQUEST.encode(), b"")
+        return 0 if handle >= 0 and uda.getIdamErrorCode(handle) == 0 else 1
     for step, *arguments in json.loads(steps):
         if step == "get":
-            handle = uda.idamGetAPI(REQUEST.encode(), b"")
-            results.append(0 if handle >= 0 and uda.getIdamErrorCode(handle) == 0 else 1)
+            results.append(get())
+        elif step == "get in the other thread":
+            results.append(other_thread.submit(get).result())
+        elif step == "open files":    # they take the numbers of closed sockets
+            files = [os.open(f"{arguments[0]}-{i}", os.O_RDWR | os.O_CREAT) for i in range(16)]
+        elif step == "bytes in the files":
+            results.append(sum(os.fstat(file).st_size for file in files))
         elif step == "host":
             uda.putIdamServerHost(arguments[0].encode())
         elif step == "port":
@@ -359,11 +369,53 @@ def set_during_the_change_to_the_second_host(site):
     return [second, new], (seen, [0, 0]), (second.kinds, ["plain"]), (new.kinds, ["tls"])
 
 
+def closed_socket_is_not_written_to(site):
+    """The number of a socket that closeAllConnections() has closed may be that of a file of the program by the next get"""
+    ends, checks = [], []
+    for name, make, kind in ((TLS_HOST, site.tls, "tls"), (HOST, site.plain, "plain")):
+        for then in ([EXPIRED], [], ["other host"], ["other host", EXPIRED]):
+            end, other = make(), site.plain()
+            ends += [end, other]
+            steps = [("server", "localhost", other.port) if step == "other host" else step for step in then]
+            seen = site.run([("server", name, end.port), ("get",), ("close",), ("open files", str(site.root / f"file-{len(ends)}")),
+                             *steps, ("get",), ("bytes in the files",)])
+            moved = "other host" in then
+            checks.append(((kind, then, seen, end.kinds, other.kinds),
+                           (kind, then, [0, 0, 0], [kind] * (1 if moved else 2), ["plain"] if moved else [])))
+    return [ends, *checks]
+
+
+def no_return_to_the_previous_server(site):
+    """After TLS is asked for, no request of any thread is answered by the server before it, also if the new one fails"""
+    ends, checks = [], []
+    here, there = ("get",), ("get in the other thread",)
+    for before, after in (([here], [here, here]), ([here, there], [there, here, here]), ([there, here], [here, there, here])):
+        for action, result in ((RECORD, 1), (SERVE, 0)):
+            old, new = site.plain(), site.tls(action)
+            ends += [old, new]
+            seen = site.run([("server", HOST, old.port), *before, ("server", TLS_HOST, new.port), *after])
+            case = (action, before, after)
+            checks.append(((case, seen, len(old.kinds), set(new.kinds)),
+                           (case, [0] * len(before) + [result] * len(after), 1, {"tls"})))
+    return [ends, *checks]
+
+
+def threads_keep_their_plain_servers(site):
+    """Without TLS, two threads that have each used a server of their own go on with it, on the same connections"""
+    first, second = site.plain(), site.plain()
+    here, there = [("get",), ("name",)], [("get in the other thread",), ("name",)]
+    seen = site.run([("server", HOST, first.port), *here, ("server", "localhost", second.port), *there, *here, *there, *here])
+    return ([first, second], (seen, [0, HOST, 0, "localhost", 0, HOST, 0, "localhost", 0, HOST]), (first.kinds, ["plain"]),
+            (second.kinds, ["plain"]))
+
+
 SCENARIOS = [expired, expired_plain_listener, host_from_environment, failed_first_connection, closed_by_the_client,
              only_the_port_changes, host_list, host_list_with_two_entries, listed_host_after_a_failure,
              listed_host_set_again, second_host, hosts_change_places, set_again_without, back_and_forth,
              open_plain_connection_is_not_used, every_way_to_ask, listed_plain_host,
-             set_by_another_thread, set_during_the_change_to_the_second_host]
+             set_by_another_thread, set_during_the_change_to_the_second_host,
+             closed_socket_is_not_written_to, no_return_to_the_previous_server,
+             threads_keep_their_plain_servers]
 
 
 def main(server, library, plugin, *names):
