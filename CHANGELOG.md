@@ -278,9 +278,12 @@ Data that the server calibrates in no way are not affected. To read a signal wit
 - When TLS is asked for by an `SSL://` host name or by an entry of the host list, this now holds for every connection the
   client opens to that host, until a host is set again. pyuda's `Client.test_connection` keeps to it too. The fix is in the
   client: upgrade it.
-- Setting the host again without the prefix means a connection without TLS, from the next request on. The accessors
-  (`getIdamServerHost()`, `pyuda.Client.server`) return the name without the prefix once the client has tried to connect,
-  as before, so do not use them to save a host and set it again later: keep the name you set, or set `UDA_CLIENT_TLS_MODE`.
+- Setting the host again without the prefix means a connection without TLS, from the next request on, unless the host list
+  or `UDA_CLIENT_TLS_MODE` asks for it.
+- **Saving the host and setting it again later loses the request for TLS.** Once the client has tried to connect,
+  `getIdamServerHost()`, `Client::serverHostName()` and `pyuda.Client.server` return the name without the prefix, as
+  before, so `pyuda.Client.server = saved` then connects without TLS. Set the host with its `SSL://` prefix each time, or
+  set `UDA_CLIENT_TLS_MODE` to `mutual` (what the prefix means) or `server`, which applies to every host.
 - The host list is read again for each new session, so the port and the certificates of an entry apply to every one. If one
   host has several entries, the client stays with the one whose alias was given.
 - After `closeAllConnections()` on a TLS connection, a request to a server without TLS works.
