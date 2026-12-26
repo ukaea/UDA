@@ -74,6 +74,17 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
     ENVIRONMENT "TEST_SERVER=$<TARGET_FILE:server-exe>;TEST_PLUGIN=$<TARGET_FILE:testplugin_plugin>" )
 endif()
 
+# A server set by one thread during the request of another
+if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
+  add_executable( test_server_race server_race.test.cpp )
+  target_include_directories( test_server_race PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_server_race PRIVATE client-static Catch2::Catch2WithMain )
+  add_dependencies( test_server_race server-exe testplugin_plugin )
+  add_test( NAME TestServerRace COMMAND test_server_race )
+  set_tests_properties( TestServerRace PROPERTIES TIMEOUT 120
+    ENVIRONMENT "TEST_SERVER=$<TARGET_FILE:server-exe>;TEST_PLUGIN=$<TARGET_FILE:testplugin_plugin>" )
+endif()
+
 # A connection made at a later attempt. The test has its own connect(), which only the static library is sure to call
 if( NOT WIN32 AND TARGET client-static )
   add_executable( test_connect_retry connect_retry.test.cpp )

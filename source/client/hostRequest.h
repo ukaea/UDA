@@ -15,6 +15,9 @@
 // for. Another thread may be opening a connection meanwhile.
 UDA_CLIENT_INTERNAL void setHost(const char* host, const int* port);
 
+// Set only the port. The next request uses another connection if it is another port.
+UDA_CLIENT_INTERNAL void setPort(int port);
+
 // Whether a thread may go on with the connection it used last: if it is still open and, when it uses TLS or TLS is asked
 // for now, if it is what is asked for now. Between servers without TLS, each thread keeps its own connection.
 UDA_CLIENT_INTERNAL bool mayReturnToConnection(int socket);

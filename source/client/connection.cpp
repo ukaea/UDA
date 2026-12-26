@@ -113,6 +113,7 @@ std::mutex& host_lockable()
 
 HostRequest host_request;  // For ENVIRONMENT::server_host
 HostRequest host_request2; // For ENVIRONMENT::server_host2
+unsigned long server_settings = 0; // Counts the times that a host or port has been set. Under the same lock
 std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
@@ -153,10 +154,9 @@ const HostData* find_host(HostRequest& request, const char* host)
 }
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-// Whether the next connection to the host in the environment is to use TLS because of its name
+// Whether the next connection to the host in the environment is to use TLS because of its name. The caller has the host lock
 bool asks_for_tls(const char* host)
 {
-    const std::lock_guard<std::mutex> lock(host_lockable());
     if (has_tls_prefix(host)) {
         return true;
     }
@@ -184,6 +184,26 @@ void silence_tls_session()
 }
 #endif
 
+// The server in the environment, copied all at once: another thread can set one at any time
+struct RequestedServer {
+    std::string host;
+    int port;
+    bool reconnect;
+    bool tls;
+    unsigned long setting; // As counted by server_settings
+};
+
+RequestedServer requested_server()
+{
+    const ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    bool tls = false;
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
+    tls = asks_for_tls(environment->server_host);
+#endif
+    return {environment->server_host, environment->server_port, environment->server_reconnect != 0, tls, server_settings};
+}
+
 } // namespace
 
 void setHost(const char* host, const int* port)
@@ -199,6 +219,18 @@ void setHost(const char* host, const int* port)
         environment->server_port = *port;
     }
     host_request = HostRequest{};
+    ++server_settings;
+}
+
+void setPort(int port)
+{
+    ENVIRONMENT* environment = getIdamClientEnvironment();
+    const std::lock_guard<std::mutex> lock(host_lockable());
+    if (environment->server_port != port) {
+        environment->server_reconnect = 1;
+    }
+    environment->server_port = port;
+    ++server_settings;
 }
 
 bool mayReturnToConnection(int socket)
@@ -207,12 +239,11 @@ bool mayReturnToConnection(int socket)
         return false;
     }
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    const bool tls_asked = asks_for_tls(getIdamClientEnvironment()->server_host);
-    if (tls_asked || !same_session_kind(socket, false)) {
+    const RequestedServer server = requested_server();
+    if (server.tls || !same_session_kind(socket, false)) {
         const SOCKETS& record = client_socketlist.sockets[getSocketRecordId(&client_socketlist, socket)];
-        const ENVIRONMENT* environment = getIdamClientEnvironment();
-        return record.port == environment->server_port && strcasecmp(record.host, environment->server_host) == 0 &&
-               same_session_kind(socket, tls_asked);
+        return record.port == server.port && strcasecmp(record.host, server.host.c_str()) == 0 &&
+               same_session_kind(socket, server.tls);
     }
 #endif
     return true;
@@ -328,18 +359,17 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 
     int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
 
-#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-    const bool tls_asked = asks_for_tls(environment->server_host);
+    const RequestedServer server = requested_server();
 
+#if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
     // A TLS connection cannot be parked and resumed. The TLS state (the SSL object) and the XDR streams are
     // process-wide, not per socket, and opening the next connection replaces them, so restoring the descriptor alone
     // would send the request through the wrong connection's TLS session to the wrong server. Leave the current
     // connection properly (close_notify, then close the socket) before moving to a different endpoint; the code below
     // then opens a fresh connection with its own handshake.
-    if (environment->server_reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
+    if (server.reconnect && socketId >= 0 && client_socket >= 0 && !getUdaClientSSLDisabled()) {
         const SOCKETS& current = client_socketlist.sockets[socketId];
-        if (current.port != environment->server_port || strcmp(current.host, environment->server_host) != 0 ||
-            !same_session_kind(client_socket, tls_asked)) {
+        if (current.port != server.port || server.host != current.host || !same_session_kind(client_socket, server.tls)) {
             UDA_LOG(UDA_LOG_DEBUG, "TLS endpoint changed: closing the connection to %s:%d\n", current.host, current.port);
             if (*client_input != nullptr && (*client_input)->x_ops != nullptr) {
                 xdr_destroy(*client_input);
@@ -358,19 +388,17 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 
     // Instance a new server if the Client has changed the host and/or port number
 
-    if (environment->server_reconnect) {
+    if (server.reconnect) {
         // Only an open connection to the endpoint can be reused: closed records are skipped
-        int openId = findOpenSocketRecordId(&client_socketlist, TYPE_UDA_SERVER, environment->server_host,
-                                            environment->server_port);
+        int openId = findOpenSocketRecordId(&client_socketlist, TYPE_UDA_SERVER, server.host.c_str(), server.port);
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
-        if (openId >= 0 && !same_session_kind(client_socketlist.sockets[openId].fh, tls_asked)) {
+        if (openId >= 0 && !same_session_kind(client_socketlist.sockets[openId].fh, server.tls)) {
             openId = -1; // Above all, no plain connection when TLS is asked for
         }
 #endif
         if (openId >= 0) {
             environment->server_socket = client_socketlist.sockets[openId].fh;
             environment->server_change_socket = 1;
-            environment->server_reconnect = 0;
         } else {
             time(tv_server_start);                     // Start a New Server AGE timer
             client_socket = -1;                          // Flags no Socket is open
@@ -405,11 +433,17 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 
         environment->server_change_socket = 0;
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
-        environment->server_port = client_socketlist.sockets[newsocketId].port;
+        runGetStartHook(3);
         const std::lock_guard<std::mutex> lock(host_lockable());
-        strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
-        const auto opened_for = socket_requests.find(client_socket);
-        host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
+        if (server_settings == server.setting) {
+            environment->server_reconnect = 0;
+            environment->server_port = client_socketlist.sockets[newsocketId].port;
+            strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
+            const auto opened_for = socket_requests.find(client_socket);
+            host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
+        } else {
+            environment->server_reconnect = 1; // Another thread has set a server meanwhile: that is for the next request
+        }
 		environment->protocol_version = client_socketlist.sockets[newsocketId].protocol_version;
 		environment->server_version = client_socketlist.sockets[newsocketId].server_version;
     }

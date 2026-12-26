@@ -365,6 +365,7 @@ now used.
 - When a program with several threads asks for TLS, all its threads use the server that was set last, and its other
   connections are closed, also if the connection with TLS fails. Between servers without TLS nothing changes: each thread
   goes on with the server that it used last.
+- A server set while another thread makes a request is kept.
 
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an

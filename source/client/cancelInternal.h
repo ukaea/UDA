@@ -19,7 +19,8 @@ UDA_CLIENT_INTERNAL int cancelSentSinceGetStart();
 
 // For tests: called by the request thread of a get while it is cancellable, before it uses a session (stage 1, before the
 // request closes a session that a cancel aborted; stage 2, after the session it will use has been settled by
-// reconnect(), before it checks the age of that session).
+// reconnect(), before it checks the age of that session; stage 3, within reconnect(), when it has chosen an open connection
+// and before the environment names the server of that connection).
 typedef void (*GetStartHook)(int stage);
 UDA_CLIENT_INTERNAL void setGetStartHook(GetStartHook hook);
 UDA_CLIENT_INTERNAL void runGetStartHook(int stage);
