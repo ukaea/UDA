@@ -298,6 +298,46 @@ TEST_CASE("A server set during the request of another thread is kept", "[server_
     closeAllConnections();
 }
 
+TEST_CASE("A setting that changes nothing leaves each thread with its own server", "[server_race]")
+{
+    const bool host = GENERATE(false, true);
+    CAPTURE(host);
+    start_test();
+    Server first;
+    Server own;    // of this thread
+    std::atomic<int> requests{0};
+    std::atomic<bool> go_on{false};
+    int ports[2] = {};
+    int codes[3] = {-1, -1, -1};
+    std::thread other([&] {
+        putIdamServer("127.0.0.1", first.port);
+        codes[0] = request();
+        requests = 1;
+        wait_for([&] { return go_on.load(); }, std::chrono::seconds(30));
+        hold = true;
+        for (int i = 0; i < 2; ++i) {
+            codes[i + 1] = request();
+            ports[i] = getIdamServerPort();
+        }
+        hold = false;
+    });
+    wait_for([&] { return requests == 1; }, std::chrono::seconds(30));
+    putIdamServer("127.0.0.1", own.port);
+    const int code_of_own = request();
+    go_on = true;
+    wait_for([] { return held.load(); }, std::chrono::seconds(30));
+    CHECK(held);
+    host ? putIdamServerHost("127.0.0.1") : putIdamServerPort(own.port);
+    server_set = true;
+    other.join();
+    CHECK(code_of_own == 0);
+    for (const int code : codes) CHECK(code == 0);
+    for (const int port : ports) CHECK(port == first.port);
+    CHECK(request() == 0);
+    CHECK(getIdamServerPort() == own.port);
+    closeAllConnections();
+}
+
 #ifdef SSLAUTHENTICATION
 TEST_CASE("A thread does not go back to its connection without TLS once TLS is asked for", "[server_race]")
 {

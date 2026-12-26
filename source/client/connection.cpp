@@ -113,7 +113,7 @@ std::mutex& host_lockable()
 
 HostRequest host_request;  // For ENVIRONMENT::server_host
 HostRequest host_request2; // For ENVIRONMENT::server_host2
-unsigned long server_settings = 0; // Counts the times that a host or port has been set. Under the same lock
+unsigned long server_settings = 0; // Counts the times that another server has been set. Under the same lock
 std::map<int, HostRequest> socket_requests; // By descriptor: what each connection was opened for
 
 #if defined(SSLAUTHENTICATION) && !defined(FATCLIENT)
@@ -213,13 +213,13 @@ void setHost(const char* host, const int* port)
     const std::string name = host; // It may be the environment's own string, from getIdamServerHost()
     if (port != nullptr || host_request.prefix || name != environment->server_host) {
         environment->server_reconnect = 1;
+        ++server_settings;
     }
     strcpy(environment->server_host, name.c_str());
     if (port != nullptr) {
         environment->server_port = *port;
     }
     host_request = HostRequest{};
-    ++server_settings;
 }
 
 void setPort(int port)
@@ -228,9 +228,9 @@ void setPort(int port)
     const std::lock_guard<std::mutex> lock(host_lockable());
     if (environment->server_port != port) {
         environment->server_reconnect = 1;
+        ++server_settings;
     }
     environment->server_port = port;
-    ++server_settings;
 }
 
 bool mayReturnToConnection(int socket)
@@ -435,14 +435,12 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         environment->server_socket = client_socketlist.sockets[newsocketId].fh;
         runGetStartHook(3);
         const std::lock_guard<std::mutex> lock(host_lockable());
-        if (server_settings == server.setting) {
+        if (server_settings == server.setting) { // If not, another thread has set a server: that is for the next request
             environment->server_reconnect = 0;
             environment->server_port = client_socketlist.sockets[newsocketId].port;
             strcpy(environment->server_host, client_socketlist.sockets[newsocketId].host);
             const auto opened_for = socket_requests.find(client_socket);
             host_request = opened_for != socket_requests.end() ? opened_for->second : HostRequest{};
-        } else {
-            environment->server_reconnect = 1; // Another thread has set a server meanwhile: that is for the next request
         }
 		environment->protocol_version = client_socketlist.sockets[newsocketId].protocol_version;
 		environment->server_version = client_socketlist.sockets[newsocketId].server_version;
