@@ -1,6 +1,6 @@
-// One thread sets a server while another goes back to its open connection to a different server: the next request goes to
-// the server that was set, and with TLS if that was asked for. setGetStartHook() holds the requesting thread between its
-// choice of the open connection and the change of the environment, until the other thread has set its server.
+// One thread sets a server during the request of another to a different server: the next request goes to the server that was
+// set, and with TLS if that was asked for. The requesting thread is held until the other has set its server: by
+// setGetStartHook() between its choice of an open connection and the change of the environment, or in this program's connect().
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -12,6 +12,7 @@
 #include <clientserver/errorLog.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -20,6 +21,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -30,7 +32,8 @@
 
 namespace {
 
-thread_local bool hold = false;
+thread_local bool hold = false;            // at the next request that goes back to an open connection
+thread_local bool hold_connect = false;    // at the next connection
 std::atomic<bool> held{false};
 std::atomic<bool> server_set{false};
 
@@ -47,14 +50,38 @@ void wait_for(Condition condition, std::chrono::milliseconds limit)
 
 namespace {
 
-// Called by the client for each request, on the thread that makes it
-void hold_at_stage(int stage)
+void hold_if(bool& wanted)
 {
-    if (stage == 3 && hold) {
-        hold = false;
+    if (wanted) {
+        wanted = false;
         held = true;
         wait_for([] { return server_set.load(); }, std::chrono::seconds(30));
     }
+}
+
+// Called by the client for each request, on the thread that makes it
+void hold_at_stage(int stage)
+{
+    if (stage == 3) hold_if(hold);
+}
+
+// Sets a server while the other thread, which has begun a request, is held
+void set_server_when_held(const char* host, int port)
+{
+    wait_for([] { return held.load(); }, std::chrono::seconds(30));
+    CHECK(held);
+    putIdamServer(host, port);
+    server_set = true;
+}
+
+void start_test()
+{
+    setenv("UDA_MAX_SOCKET_ATTEMPTS", "1", 1);
+    setenv("UDA_MAX_SOCKET_DELAY", "0", 1);
+    closeAllConnections();
+    held = false;
+    server_set = false;
+    setGetStartHook(hold_at_stage);
 }
 
 const char* required(const char* name)
@@ -79,53 +106,83 @@ int listen_on_free_port(int& port)
     return listener;
 }
 
-// A real server without TLS, for one connection
-class PlainServer
+class Directory
 {
   public:
-    PlainServer()
+    Directory()
+    {
+        std::string name = (std::filesystem::temp_directory_path() / "uda_server_race_XXXXXX").string();
+        REQUIRE(mkdtemp(&name[0]) != nullptr);
+        path = name;
+    }
+    Directory(const Directory&) = delete;
+    Directory& operator=(const Directory&) = delete;
+    ~Directory()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    std::filesystem::path path;
+};
+
+// A real server, with one process for each connection. With TLS if it is given the directory of the certificates
+class Server
+{
+  public:
+    explicit Server(const Directory* certificates = nullptr)
     {
         const std::string server = required("TEST_SERVER");
         const std::filesystem::path plugin = required("TEST_PLUGIN");
-        std::string directory = (std::filesystem::temp_directory_path() / "uda_server_race_XXXXXX").string();
-        REQUIRE(mkdtemp(&directory[0]) != nullptr);
-        directory_ = directory;
-        const auto registry = directory_ / "plugins.conf";
+        const auto registry = directory_.path / "plugins.conf";
         std::ofstream(registry) << "TESTPLUGIN, function, testplugin, " << plugin.filename().string()
                                 << ", *, 2, 1, 1, test, TESTPLUGIN::test1()\n";
         const int listener = listen_on_free_port(port);
         pid_ = fork();
         REQUIRE(pid_ >= 0);
         if (pid_ == 0) {
+            setpgid(0, 0);
             alarm(60);
-            const int fd = accept(listener, nullptr, nullptr);
-            if (fd < 0) _exit(1);
+            signal(SIGCHLD, SIG_IGN);
+            int fd = -1;
+            do {
+                if (fd >= 0) close(fd);
+                fd = accept(listener, nullptr, nullptr);
+                if (fd < 0) _exit(1);
+            } while (fork() != 0);
+            signal(SIGCHLD, SIG_DFL);
+            alarm(60);
             dup2(fd, 0);
             dup2(fd, 1);
             dup2(open("/dev/null", O_WRONLY), 2);
-            setenv("UDA_LOG", directory_.c_str(), 1);
+            setenv("UDA_LOG", directory_.path.c_str(), 1);
             setenv("UDA_PLUGIN_CONFIG", registry.c_str(), 1);
             setenv("UDA_PLUGIN_DIR", plugin.parent_path().c_str(), 1);
             setenv("UDA_LANDLOCK", "off", 1);    // not a confinement test
-            setenv("UDA_SERVER_SSL_AUTHENTICATE", "OFF", 1);
+            if (certificates == nullptr) {
+                setenv("UDA_SERVER_SSL_AUTHENTICATE", "OFF", 1);
+            } else {
+                setenv("UDA_SERVER_TLS_MODE", "mutual", 1);
+                setenv("UDA_SERVER_TLS_CERT", (certificates->path / "test.pem").c_str(), 1);
+                setenv("UDA_SERVER_TLS_KEY", (certificates->path / "test.key").c_str(), 1);
+                setenv("UDA_SERVER_TLS_CA_CERT", (certificates->path / "ca.pem").c_str(), 1);
+            }
             execl(server.c_str(), server.c_str(), static_cast<char*>(nullptr));
             _exit(1);
         }
+        setpgid(pid_, pid_);
         close(listener);
     }
-    PlainServer(const PlainServer&) = delete;
-    PlainServer& operator=(const PlainServer&) = delete;
-    ~PlainServer()
+    Server(const Server&) = delete;
+    Server& operator=(const Server&) = delete;
+    ~Server()
     {
-        kill(pid_, SIGKILL);
+        kill(-pid_, SIGKILL);
         waitpid(pid_, nullptr, 0);
-        std::error_code ignored;
-        std::filesystem::remove_all(directory_, ignored);
     }
     int port = 0;
 
   private:
-    std::filesystem::path directory_;
+    Directory directory_;
     pid_t pid_ = -1;
 };
 
@@ -180,68 +237,121 @@ int request()
 
 } // namespace
 
-TEST_CASE("A server set while another thread goes back to its connection is kept", "[server_race]")
+extern "C" int connect(int fd, const struct sockaddr* address, socklen_t length)
+{
+    const int error = errno;    // the client reads it, and the real one leaves it alone when it succeeds
+    hold_if(hold_connect);
+    errno = error;
+    static const auto real = reinterpret_cast<int (*)(int, const struct sockaddr*, socklen_t)>(dlsym(RTLD_NEXT, "connect"));
+    return real(fd, address, length);
+}
+
+TEST_CASE("A server set during the request of another thread is kept", "[server_race]")
 {
 #ifdef SSLAUTHENTICATION
     const bool tls = GENERATE(false, true);
 #else
     const bool tls = false;
 #endif
-    const bool at_once = GENERATE(false, true);    // false: the server is set after the other thread's request
     const std::string host = tls ? "SSL://127.0.0.1" : "127.0.0.1";
     const std::string expected = tls ? "nothing without TLS" : "no TLS";
-    CAPTURE(host, at_once);
+    const std::string other_request =
+        GENERATE("sets the server of its open connection", "goes back to its open connection", "opens a connection");
+    const bool during = GENERATE(false, true);    // false: the server is set after the other thread's request
+    CAPTURE(host, other_request, during);
 
-    closeAllConnections();
-    PlainServer first;
-    Recorder second;
-    held = false;
-    server_set = false;
-    setGetStartHook(hold_at_stage);
-    putIdamServer("127.0.0.1", first.port);
-    REQUIRE(request() == 0);
-
-    std::atomic<int> other_thread{-1};
+    start_test();
+    Server first;
+    Server own;    // of this thread
+    Recorder next;
+    std::atomic<int> requests{0};
+    std::atomic<bool> go_on{false};
+    std::atomic<int> code_of_other{-1};
     std::thread other([&] {
-        putIdamServer("127.0.0.1", first.port);    // the next request looks for the open connection
-        hold = at_once;
-        other_thread = request();
-        hold = false;
+        putIdamServer("127.0.0.1", first.port);
+        if (other_request != "opens a connection") code_of_other = request();
+        requests = 1;
+        wait_for([&] { return go_on.load(); }, std::chrono::seconds(30));
+        if (other_request != "goes back to its open connection") putIdamServer("127.0.0.1", first.port);
+        (other_request == "opens a connection" ? hold_connect : hold) = during;
+        code_of_other = request();
+        hold = hold_connect = false;
+        requests = 2;
     });
-    if (at_once) {
-        wait_for([] { return held.load(); }, std::chrono::seconds(30));
-        CHECK(held);
-    } else {
-        other.join();
+    wait_for([&] { return requests == 1; }, std::chrono::seconds(30));
+    putIdamServer("127.0.0.1", own.port);
+    const int code_of_own = request();
+    go_on = true;
+    if (!during) {
+        wait_for([&] { return requests == 2; }, std::chrono::seconds(30));
+        held = true;
     }
-    putIdamServer(host.c_str(), second.port);
-    server_set = true;
-    if (other.joinable()) other.join();
-    CHECK(other_thread == 0);
+    set_server_when_held(host.c_str(), next.port);
+    other.join();
+    CHECK(code_of_own == 0);
+    CHECK(code_of_other == 0);
+    CHECK(getIdamServerPort() == next.port);
 
-    const int code = request();    // the second server closes the connection, so this request cannot succeed
-    INFO("the request of this thread ended with " << code << ", and the client names server " << getIdamServerHost() << ":"
-         << getIdamServerPort() << " (first " << first.port << ", second " << second.port << ")");
-    CHECK(second.finish() == expected);
+    const int code = request();    // the server that was set closes the connection, so this request cannot succeed
+    CHECK(next.finish() == expected);
     CHECK(code != 0);
-    setGetStartHook(nullptr);
     closeAllConnections();
 }
 
 #ifdef SSLAUTHENTICATION
 TEST_CASE("A thread does not go back to its connection without TLS once TLS is asked for", "[server_race]")
 {
-    closeAllConnections();
-    PlainServer first;
+    start_test();
+    Server first;
     Recorder second;
     putIdamServer("127.0.0.1", first.port);
     REQUIRE(request() == 0);
     putIdamServer("SSL://127.0.0.1", second.port);
-    int other_thread = 0;
-    std::thread([&] { other_thread = request(); }).join();    // makes the next request, to the server just set
-    CHECK(other_thread != 0);
+    int code_of_other = 0;
+    std::thread([&] { code_of_other = request(); }).join();    // makes the next request, to the server just set
+    CHECK(code_of_other != 0);
     CHECK(second.finish() == "nothing without TLS");
     CHECK(request() != 0);    // the first server would answer
     closeAllConnections();
+}
+
+TEST_CASE("A server set while another thread goes on with its TLS connection leaves TLS in order", "[server_race]")
+{
+    start_test();
+    Directory certificates;
+    std::ofstream(certificates.path / "san.cnf") << "subjectAltName=IP:127.0.0.1\n";
+    const std::string commands = "cd '" + certificates.path.string() + "' && { openssl req -x509 -newkey rsa:2048 -nodes "
+        "-keyout ca.key -out ca.pem -days 2 -subj /CN=uda-test-ca && openssl req -newkey rsa:2048 -nodes -keyout test.key "
+        "-out test.csr -subj /CN=test && openssl x509 -req -in test.csr -CA ca.pem -CAkey ca.key -CAcreateserial "
+        "-out test.pem -days 2 -extfile san.cnf; } >/dev/null 2>&1";
+    if (std::system("command -v openssl >/dev/null") != 0) SKIP("needs the openssl command");
+    REQUIRE(std::system(commands.c_str()) == 0);
+    std::ofstream(certificates.path / "hosts.cfg") << "hostName SSL://127.0.0.1\n";    // TLS by the host list
+    setenv("UDA_CLIENT_HOSTS_CONFIG", (certificates.path / "hosts.cfg").c_str(), 1);
+    setenv("UDA_CLIENT_TLS_CERT", (certificates.path / "test.pem").c_str(), 1);
+    setenv("UDA_CLIENT_TLS_KEY", (certificates.path / "test.key").c_str(), 1);
+    setenv("UDA_CLIENT_TLS_CA_CERT", (certificates.path / "ca.pem").c_str(), 1);
+
+    Server secure(&certificates);
+    Server plain;
+    std::atomic<int> code_of_other{-1};
+    putIdamServer("127.0.0.1", secure.port);
+    CHECK(request() == 0);
+    std::thread other([&] {
+        putIdamServer("127.0.0.1", secure.port);    // the same again: its connection is kept
+        hold = true;
+        code_of_other = request();
+        hold = false;
+    });
+    set_server_when_held("localhost", plain.port);
+    other.join();
+    CHECK(code_of_other == 0);
+    CHECK(getIdamServerPort() == plain.port);
+    CHECK(request() == 0);
+    putIdamServer("127.0.0.1", secure.port);
+    CHECK(request() == 0);    // over a new TLS connection: the server refuses any other
+
+    closeAllConnections();
+    for (const char* name : {"UDA_CLIENT_HOSTS_CONFIG", "UDA_CLIENT_TLS_CERT", "UDA_CLIENT_TLS_KEY", "UDA_CLIENT_TLS_CA_CERT"}) unsetenv(name);
 }
 #endif

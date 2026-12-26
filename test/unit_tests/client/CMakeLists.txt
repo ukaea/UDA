@@ -78,7 +78,7 @@ endif()
 if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
   add_executable( test_server_race server_race.test.cpp )
   target_include_directories( test_server_race PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
-  target_link_libraries( test_server_race PRIVATE client-static Catch2::Catch2WithMain )
+  target_link_libraries( test_server_race PRIVATE client-static Catch2::Catch2WithMain ${CMAKE_DL_LIBS} )
   add_dependencies( test_server_race server-exe testplugin_plugin )
   add_test( NAME TestServerRace COMMAND test_server_race )
   set_tests_properties( TestServerRace PROPERTIES TIMEOUT 120
