@@ -169,7 +169,7 @@ def _query_info():
     info = pyuda.Client.query_server_info()
     assert info['software_version']
     assert info['protocol_version'] > 0
-    assert info['server'] == os.environ['UDA_HOST']
+    assert info['server'] == os.environ['UDA_HOST'].replace('SSL://', '')    # the prefix is not part of the name
     assert info['port'] == int(os.environ['UDA_PORT'])
 
 

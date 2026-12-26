@@ -194,18 +194,9 @@ print(json.dumps([pyuda.Client.server, pyuda.Client.test_connection(timeout=60)]
 """
 
 
-@pytest.mark.parametrize("server, entries, variables", [
-    ("SSL://127.0.0.1", "", {}),
-    ("", "", {"UDA_HOST": "SSL://127.0.0.1"}),
-    ("", "", {"UDA_HOST": "localhost", "UDA_PORT": "{closed}", "UDA_HOST2": "SSL://127.0.0.1", "UDA_PORT2": "{port}"}),
-    ("SSL://other", "hostName 127.0.0.1\nhostAlias other\nport {port}\n", {}),
-    ("secure", "hostName 127.0.0.1\nhostAlias open\nport {port}\nhostName SSL://127.0.0.1\nhostAlias secure\nport {port}\n",
-     {}),
-], ids=["prefix", "environment", "second host", "prefix and alias", "alias of the second entry for a host"])
-def test_connection_asks_for_tls_when_the_client_does(tmp_path, server, entries, variables):
-    if shutil.which("openssl") is None:
-        pytest.skip("the openssl command makes the test certificate")
-    certificate, key, hosts = (str(tmp_path / name) for name in ("c.pem", "k.pem", "hosts.cfg"))
+def start_of_connections(directory, server, entries="", variables={}):
+    """What TLS_CLIENT printed, and how each of its connections started: with a TLS handshake or not"""
+    certificate, key, hosts = (str(directory / name) for name in ("c.pem", "k.pem", "hosts.cfg"))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate,
                     "-days", "2", "-subj", "/CN=test"], check=True, capture_output=True)
     os.chmod(key, 0o600)
@@ -230,7 +221,7 @@ def test_connection_asks_for_tls_when_the_client_does(tmp_path, server, entries,
             out.write(entries.format(**ports))
         env = {name: value for name, value in os.environ.items() if not name.startswith("UDA_")}
         env.update(UDA_PORT=str(ports["port"]), UDA_MAX_SOCKET_DELAY="0", UDA_MAX_SOCKET_ATTEMPTS="1",
-                   UDA_CLIENT_HOSTS_CONFIG=hosts, UDA_LOG=str(tmp_path) + "/", UDA_CLIENT_TLS_CERT=certificate,
+                   UDA_CLIENT_HOSTS_CONFIG=hosts, UDA_LOG=str(directory) + "/", UDA_CLIENT_TLS_CERT=certificate,
                    UDA_CLIENT_TLS_KEY=key, UDA_CLIENT_TLS_CA_CERT=certificate)
         env.update({name: value.format(**ports) for name, value in variables.items()})
         path = json.dumps([entry or os.getcwd() for entry in sys.path])
@@ -238,7 +229,31 @@ def test_connection_asks_for_tls_when_the_client_does(tmp_path, server, entries,
                               capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     name, answer = json.loads(done.stdout.splitlines()[-1])
-    if name.startswith("SSL://"):
+    return name, answer, kinds
+
+
+@pytest.fixture(scope="module")
+def tls_client(tmp_path_factory):
+    """Skips if the client is built without TLS: it then takes the prefix for a part of the name, and connects to nothing.
+
+    This is asked once, with the prefix alone, and not in each case: a client with TLS that does not use it must fail there.
+    """
+    if shutil.which("openssl") is None:
+        pytest.skip("the openssl command makes the test certificate")
+    name, _, kinds = start_of_connections(tmp_path_factory.mktemp("tls_client"), "SSL://127.0.0.1")
+    if name == "SSL://127.0.0.1" and not kinds:
         pytest.skip("this client is built without TLS")
+
+
+@pytest.mark.parametrize("server, entries, variables", [
+    ("SSL://127.0.0.1", "", {}),
+    ("", "", {"UDA_HOST": "SSL://127.0.0.1"}),
+    ("", "", {"UDA_HOST": "localhost", "UDA_PORT": "{closed}", "UDA_HOST2": "SSL://127.0.0.1", "UDA_PORT2": "{port}"}),
+    ("SSL://other", "hostName 127.0.0.1\nhostAlias other\nport {port}\n", {}),
+    ("secure", "hostName 127.0.0.1\nhostAlias open\nport {port}\nhostName SSL://127.0.0.1\nhostAlias secure\nport {port}\n",
+     {}),
+], ids=["prefix", "environment", "second host", "prefix and alias", "alias of the second entry for a host"])
+def test_connection_asks_for_tls_when_the_client_does(tls_client, tmp_path, server, entries, variables):
+    _, answer, kinds = start_of_connections(tmp_path, server, entries, variables)
     assert answer is False
     assert kinds == ["tls", "tls"]
