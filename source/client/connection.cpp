@@ -345,16 +345,6 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
 {
     int err = 0;
 
-    // Save current client and server timer settings, Socket and XDR handles
-
-    time_t tv_server_start0 = *tv_server_start;
-    int user_timeout0 = *user_timeout;
-    int clientSocket0 = client_socket;
-    XDR* clientInput0 = *client_input;
-    XDR* clientOutput0 = *client_output;
-	int proto_version=environment->protocol_version;
-	int server_version=environment->server_version;
-
     // Identify the current Socket connection in the Socket List
 
     int socketId = client_socket >= 0 ? getSocketRecordId(&client_socketlist, client_socket) : -1;
@@ -385,6 +375,18 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         }
     }
 #endif
+
+    // Save the state of the current connection, before that of the next is loaded: it can be the same connection
+
+    if (socketId >= 0) {
+        SOCKETS& current = client_socketlist.sockets[socketId];
+        current.tv_server_start = *tv_server_start;
+        current.user_timeout = *user_timeout;
+        current.Input = *client_input;
+        current.Output = *client_output;
+        current.protocol_version = environment->protocol_version;
+        current.server_version = environment->server_version;
+    }
 
     // Instance a new server if the Client has changed the host and/or port number
 
@@ -444,18 +446,6 @@ int reconnect(ENVIRONMENT* environment, XDR** client_input, XDR** client_output,
         }
 		environment->protocol_version = client_socketlist.sockets[newsocketId].protocol_version;
 		environment->server_version = client_socketlist.sockets[newsocketId].server_version;
-    }
-
-    // save Previous data if a previous socket existed
-
-    if (socketId >= 0) {
-        client_socketlist.sockets[socketId].tv_server_start = tv_server_start0;
-        client_socketlist.sockets[socketId].user_timeout = user_timeout0;
-        client_socketlist.sockets[socketId].fh = clientSocket0;
-        client_socketlist.sockets[socketId].Input = clientInput0;
-        client_socketlist.sockets[socketId].Output = clientOutput0;
-		client_socketlist.sockets[socketId].protocol_version=proto_version;
-		client_socketlist.sockets[socketId].server_version=server_version;
     }
 
     return err;

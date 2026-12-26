@@ -366,6 +366,7 @@ now used.
   connections are closed, also if the connection with TLS fails. Between servers without TLS nothing changes: each thread
   goes on with the server that it used last.
 - A server set while another thread makes a request is kept.
+- Setting the same server again between two requests no longer makes a server older than 2.10 refuse the next request.
 
 **Batch requests: a silent failure is now an error.**
 - `idamGetBatchAPI` and the policy-less `get_batch` returned success, with an empty result for the failed item, when an

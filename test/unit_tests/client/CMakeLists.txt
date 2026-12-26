@@ -74,6 +74,14 @@ if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
     ENVIRONMENT "TEST_SERVER=$<TARGET_FILE:server-exe>;TEST_PLUGIN=$<TARGET_FILE:testplugin_plugin>" )
 endif()
 
+# The same server set again
+if( NOT WIN32 AND TARGET client-static )
+  add_executable( test_same_server same_server.test.cpp )
+  target_include_directories( test_same_server PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/clientserver )
+  target_link_libraries( test_same_server PRIVATE client-static Catch2::Catch2WithMain )
+  add_test( NAME TestSameServer COMMAND test_same_server )
+endif()
+
 # A server set by one thread during the request of another
 if( NOT WIN32 AND TARGET server-exe AND TARGET testplugin_plugin )
   add_executable( test_server_race server_race.test.cpp )
